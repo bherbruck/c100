@@ -83,7 +83,8 @@ help_text() {
         'c100 llvm accepts the same options as emit-llvm' \
         'c100 emit-llvm FILE [--root DIR] [--locked PIN] [--async NAME [--input-hex HEX]] [--print-result]' \
         'c100 emit-llvm --project DIR [--locked PINS] [--async NAME [--input-hex HEX]] [--print-result]' \
-        'c100 emit-llvm FILE [--c-api | --c-imports | --transform | --transform-aarch64]' \
+        'c100 emit-llvm (FILE [--root DIR] | --project DIR) [--locked PIN_OR_DIR] (--c-api [--export NAME]... [--require-cert NAME CERT]... | --c-imports)' \
+        'c100 emit-llvm FILE [--transform | --transform-aarch64]' \
         'c100 check|build|lock FILE --freestanding [--target x86_64-pc-linux-gnu|aarch64-linux-gnu] [--root DIR] [--locked PIN] (check accepts --json, lock and build require -o FILE, build accepts --opt 0|2)' \
         'c100 check FILE [--json] [--root DIR] [--locked PIN] [--require-cert NAME[@RULE] CERT]...' \
         'c100 lock FILE [--root DIR] -o PIN' \
@@ -443,7 +444,7 @@ lock_task=
 lock_writer=--lock-project
 project_lowering=
 case $actions in
-    '130 66 68 237'|'130 68 237'|'130 61 '*)
+    '130 66 68 237'|'130 68 237'|'130 61 '*|'130 15 '*)
         actions=${actions#130 }
         lock_writer=--c-imports-lock
         project_lowering=--c-imports-project-locked ;;
@@ -2100,7 +2101,7 @@ perform() {
                 } ;;
             15) api_snapshot; snapshot_declarations ;;
             140)
-                compile --lock-project > "$work/pin"
+                compile "$lock_writer" > "$work/pin"
                 pin=$work/pin ;;
             141)
                 api_file "$pin"
@@ -2124,6 +2125,10 @@ perform() {
             21) api_inspect ;;
             142) api_validate; api_evidence compare "$@"; recheck_declarations ;;
             269) cat -- "$work/api/c100.h" ;;
+            270)
+                [ -s "$work/module.ll" ] || fail 'missing C ABI module'
+                cat -- "$work/module.ll" ;;
+            271) compile --c-imports-project-locked > "$work/module.ll" ;;
             22) publish_directory "$work/api" ;;
             24)
                 if [ -n "$pin" ]; then compile --interpret-project-locked

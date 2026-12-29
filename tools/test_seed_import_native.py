@@ -1004,6 +1004,7 @@ def project_imports(work, cli, zero):
     planner = cli.with_name("c100-plan")
     for command, plan in (
             ("c-header --project root --locked pins", [5,3,5,0,130,61,131]),
+            ("llvm --project root --locked pins --c-imports", [6,3,5,0,130,61,15,141,271,142,270]),
             ("lock --project root --entry --c-imports -o pins", [7,3,0,7,130,66,68,237]),
             ("lock --project root --c-imports --entry --verify pins", [7,3,7,0,130,68,237]),
             ("run --project root --c-declarations header --locked pins --c-object obj",
@@ -1036,6 +1037,17 @@ def project_imports(work, cli, zero):
     clean(zero, "build", entry, "--root", root, "--c-imports", adapter, "--opt", "0", "-o", reference)
     output = clean(reference, status=42)
     assert output == b"called\n"
+    capture, module = work/"capture llc", work/"imports.ll"
+    capture.write_text('#!/bin/sh\nset -eu\ncat > "$CAPTURE"\nexec "$REAL_LLC" "$@" < "$CAPTURE"\n')
+    capture.chmod(0o700)
+    with patch.dict(os.environ, C100_LLC=str(capture), REAL_LLC=LLC, CAPTURE=str(module)):
+        clean(cli, "build", *locked, "--c-object", obj, "--opt", "0", "-o", product)
+    with patch.dict(os.environ, C100_CC="/missing", C100_LLC="/missing", C100_LD="/missing"):
+        for args in (graph, locked, [entry, "--root", root], [entry, "--locked", lock]):
+            assert clean(cli, "emit-llvm", *args, "--c-imports") == module.read_bytes()
+            for invalid in (["--c-api"], ["--async", "main"], ["--print-result"], ["--export", "start"],
+                            ["--c-imports"], ["--require-cert", "main", header], [adapter]):
+                assert not run(cli, "llvm", *args, "--c-imports", *invalid, status=2)[0]
     approved = ["--c-declarations", header]
     source, prebuilt = ["--c-imports", adapter], ["--c-object", obj]
     for level, flags in [("0", source), ("2", prebuilt)]:
@@ -1069,7 +1081,8 @@ def project_imports(work, cli, zero):
         moved.rename(target)
     saved = lib.read_bytes()
     lib.write_bytes(saved.replace(b"40", b"41"))
-    for args in ([*pin, "--verify", pins], ["c-header", *locked], build, ["run", *locked, *source]):
+    for args in ([*pin, "--verify", pins], ["c-header", *locked], ["llvm", *locked, "--c-imports"],
+                 build, ["run", *locked, *source]):
         out, err = run(cli, *args, status=1)
         assert not out and b"E0304" in err, (args, out, err)
     lib.write_bytes(saved)
@@ -1093,17 +1106,19 @@ def project_imports(work, cli, zero):
         (proxy/tool.name).write_bytes(tool.read_bytes())
         (proxy/tool.name).chmod(0o700)
     driver = proxy/"c100-ir"
-    driver.write_text('#!/bin/sh\nif [ "$1" = --c-header-project-locked ]; then\n'
+    driver.write_text('#!/bin/sh\nif [ "$1" = "$INTERCEPT" ]; then\n'
                       '  [ -n "$EDIT" ] || exit 0\n'
                       '  "$REAL" "$@" || exit 1\n  printf " " >> "$EDIT"\n  exit 0\nfi\n'
                       'exec "$REAL" "$@"\n')
     driver.chmod(0o700)
     saved = entry.read_bytes()
-    for edit in ("", str(entry)):
-        with patch.dict(os.environ, REAL=str(cli.with_name("c100-ir")), EDIT=edit):
-            out, err = run(proxy/"c100", "c-header", *locked, status=2)
-            assert not out and (b"entry changed" if edit else b"missing C declarations") in err
-        entry.write_bytes(saved)
+    for command, mode, empty in ((["c-header", *locked], "--c-header-project-locked", b"missing C declarations"),
+                                 (["llvm", *locked, "--c-imports"], "--c-imports-project-locked", b"missing C ABI module")):
+        for edit in ("", str(entry)):
+            with patch.dict(os.environ, REAL=str(cli.with_name("c100-ir")), EDIT=edit, INTERCEPT=mode):
+                out, err = run(proxy/"c100", *command, status=2)
+                assert not out and (b"entry changed" if edit else empty) in err
+            entry.write_bytes(saved)
     # A header-only file can omit main. A project must have a valid entry.
     entry.write_text("module app; #extern_c i32 start(i32 n);")
     assert clean(cli, "c-header", entry)

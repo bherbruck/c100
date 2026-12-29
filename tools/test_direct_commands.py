@@ -1019,12 +1019,12 @@ int main(void) {
     print("Standalone ABI 1 passed C calls, traps, ELF checks, warnings, refusal and publication races")
 
 
-def inspect_export_header(cli, *args, status=0, **tools):
+def inspect_export(cli, *args, status=0, command='c-header', **tools):
     """Inspection shares the export checks without invoking native tools."""
     env = dict(os.environ, C100_CC="/missing", C100_CLANG="/missing", C100_LLC="/missing",
                C100_LD="/missing", C100_OPT="/missing", **tools)
     folder = cli.parent.parent
-    result = subprocess.run([cli, "c-header", *args], cwd=folder, env=env,
+    result = subprocess.run([cli, command, *args], cwd=folder, env=env,
                             capture_output=True, timeout=30)
     assert result.returncode == status, (args, result)
     assert not list(folder.rglob(".c100.*"))
@@ -1080,11 +1080,18 @@ int main(void) {
 }
 """)
     single = ("build", copy, "--root", root, "--c-api")
+    capture = folder / "capture llc"
+    module = folder / "export.ll"
+    capture.write_text('#!/bin/sh\nset -eu\ncat > "$CAPTURE"\nexec "$REAL_LLC" "$@" < "$CAPTURE"\n')
+    capture.chmod(0o700)
     for i, command in enumerate((build, (*build,"--locked",pins),
                                  single, (*single,"--locked",pin))):
         dest = folder / f"export graph {i}"
-        run(*command, "-o", dest, "--opt", "2" if i%2 else "0")
-        assert inspect_export_header(cli, *command[1:]) == (dest/"c100.h").read_bytes()
+        # Compare both spellings with the exact unoptimized input to llc.
+        tools = dict(C100_LLC=str(capture), CAPTURE=str(module), REAL_LLC=os.environ.get("C100_LLC","llc"))
+        run(*command, "-o", dest, "--opt", "2" if i%2 else "0", **(tools if i==0 else {}))
+        assert inspect_export(cli, *command[1:]) == (dest/"c100.h").read_bytes()
+        assert inspect_export(cli, *command[1:], command="emit-llvm") == module.read_bytes()
         names = interop.run("nm","-D","--defined-only",dest/"libc100.so").stdout.splitlines()
         assert len(names)==1 and names[0].endswith(" c100abi1_api_value_ii"), names
         interop.link(src, exe, dest)
@@ -1093,9 +1100,11 @@ int main(void) {
     for command in (build, single):
         for extra in (("--opt", "0"), ("--export", "value")*2, ("--async", "task"),
                       ("--c-api",), ("--c-imports", entry), ("-o", absent), ("--print-result",)):
-            inspect_export_header(cli, *command[1:], *extra, status=2)
-        inspect_export_header(cli, *command[1:], "--export", "missing", status=1)
-        inspect_export_header(cli, *command[1:-1], "--require-cert", "value", pin, status=2)
+            inspect_export(cli, *command[1:], *extra, status=2)
+            inspect_export(cli, *command[1:], *extra, command="llvm", status=2)
+        inspect_export(cli, *command[1:], "--export", "missing", status=1)
+        inspect_export(cli, *command[1:-1], "--require-cert", "value", pin, status=2)
+        inspect_export(cli, *command[1:-1], "--require-cert", "value", pin, command="llvm", status=2)
     # A lock file is not certificate evidence.
     assert run(*build, "-o", absent, "--require-cert", "value", pin,
                status=1, C100_LLC="/missing").startswith(b"E0700 ")
@@ -1109,7 +1118,9 @@ int main(void) {
     nested.write_bytes(saved+b"\n")
     assert run(*lock, "--verify", pins, status=1).startswith(b"E0304 ")
     for cmd, dependency in [(build,pins),(single,pin)]:
-        assert inspect_export_header(cli, *cmd[1:], "--locked", dependency, status=1).startswith(b"E0304 ")
+        for command in ("llvm", "c-header"):
+            error = inspect_export(cli, *cmd[1:], "--locked", dependency, command=command, status=1)
+            assert error.startswith(b"E0304 ")
         assert run(*cmd,"--locked",dependency,"-o",absent,status=1,
                    C100_LLC="/missing").startswith(b"E0304 ")
     nested.write_bytes(saved)
@@ -1141,7 +1152,7 @@ int main(void) {
         for command in (build, (*single, "--locked", pin)):
             # A late dependency edit invalidates a fully generated header
             # before a single byte reaches the caller.
-            error = inspect_export_header(cli, *command[1:], status=1, EDIT=str(nested), REAL_IR=str(real))
+            error = inspect_export(cli, *command[1:], status=1, EDIT=str(nested), REAL_IR=str(real))
             assert error.startswith(b"E0304 ") and nested.read_bytes() == saved+b"\n"
             nested.write_bytes(saved)
             error = run(*command, "-o", absent, status=1, C100_LLC="/missing",
@@ -1232,9 +1243,16 @@ int main(void) {
         header = (dest/"c100.h").read_bytes()
         assert b"c100_demo_mid(" not in header and b"c100_demo_midpoint(" in header
         assert header == (folder/"certified API 0/c100.h").read_bytes()
-        assert inspect_export_header(cli, *args, *gated) == header
+        assert inspect_export(cli, *args, *gated) == header
+        module = inspect_export(cli, *args, *gated, command="llvm")
+        assert b"@c100abi1_demo_midpoint_" in module and b"@c100abi2_demo_6_adjust_" in module
+        if i == 0:
+            first_module = module
+        assert module == first_module
         interop.link(caller,exe,dest)
         interop.run(exe)
+    selected = inspect_export(cli, *graph, "--c-api", "--export", "midpoint", *first, command="llvm")
+    assert b"@c100abi1_demo_midpoint_" in selected and b"@c100abi2_demo_6_adjust_" not in selected
     policy = ("--require-cert","midpoint@ordered-quotient-v1",public)
     other_rule = ("--require-cert","midpoint@integer-minimum-v1",public)
     pinned = folder / "pinned API"
@@ -1245,8 +1263,9 @@ int main(void) {
     for repeated in ((*first,*policy),(*policy,*first),(*policy,*other_rule)):
         run(*locked,*repeated,"-o",absent,status=2)
     assert run(*locked,*other_rule,"-o",absent,status=1,C100_LLC="/missing").startswith(b"E0700 ")
-    assert inspect_export_header(cli, *locked[1:], *policy, *second) == (pinned/"c100.h").read_bytes()
-    assert inspect_export_header(cli, *locked[1:], *other_rule, status=1).startswith(b"E0700 ")
+    assert inspect_export(cli, *locked[1:], *policy, *second) == (pinned/"c100.h").read_bytes()
+    for command in ("c-header", "llvm"):
+        assert inspect_export(cli, *locked[1:], *other_rule, status=1, command=command).startswith(b"E0700 ")
     # Requiring a private function alone leaves the default ABI intact.
     all_public = folder / "default API"
     run("build",entry,"--c-api","-o",all_public,*second)
@@ -1323,12 +1342,13 @@ exec "$REAL_IR" "$@"
         assert run(*refusal,status=1,REAL_IR=real,EDIT=dependency,**blocked).startswith(b"E0304 ")
         dependency.write_bytes(before)
         assert b"missing API proof" in run(*refusal,status=2,REAL_IR=real,EDIT="silent",**blocked)
-        assert b"missing API proof" in inspect_export_header(cli, *graph, *gated, status=2,
+        assert b"missing API proof" in inspect_export(cli, *graph, *gated, status=2,
                                                             REAL_IR=real, EDIT="silent")
         before = public.read_bytes()
-        error = inspect_export_header(cli, *graph, *gated, status=2, REAL_IR=real, EDIT=public)
-        assert b"certificate changed" in error and public.read_bytes() == before+b"\n"
-        public.write_bytes(before)
+        for command in ("c-header", "emit-llvm"):
+            error = inspect_export(cli, *graph, *gated, command=command, status=2, REAL_IR=real, EDIT=public)
+            assert b"certificate changed" in error and public.read_bytes() == before+b"\n"
+            public.write_bytes(before)
     finally:
         real.replace(engine)
     # Late replacement of either proof must cancel publication.
@@ -2414,8 +2434,8 @@ def stream_commands(folder):
                        b"i32 call(i32 n){return helper.divide(n);}")
     start = lib.read_bytes().index(b"42/d")
     listing = result([cli, "ir", source, "--root", root], 0)[0]
-    for flags in (["--root",root]*2, ["--c-api","--root",root], ["--root",root,"--transform"],
-                  ["--root",root,"--c-imports"], ["--root", root, "--print-result", "--print-result"]):
+    for flags in (["--root",root]*2, ["--c-api","--root",root,"--print-result"], ["--root",root,"--transform"],
+                  ["--root",root,"--c-imports","--transform"], ["--root", root, "--print-result", "--print-result"]):
         result([cli, "emit-llvm", source, *flags], 2)
     for flags in ([], ["--print-result"]):
         args = [source, "--root", root, *flags]
@@ -2914,7 +2934,7 @@ def project_commands(folder):
             result = subprocess.run([cli, "emit-llvm", entry, *options], env={"PATH": ""},
                                     capture_output=True, timeout=15, check=True)
             assert result.stdout == module and not result.stderr
-    for args in (["--print-result"]*2, ["--c-api"], ["--root", app], ["--locked",pins]*2):
+    for args in (["--print-result"]*2, ["--c-api"]*2, ["--root", app], ["--locked",pins]*2):
         invoke("emit-llvm", *args, status=2)
     prior = helper.read_bytes()
     helper.write_bytes(prior + b" // stale")
