@@ -13,7 +13,7 @@
     "api": 756,
     "arenaNames": 2,
     "calls": 1159,
-    "modules": 469,
+    "modules": 474,
     "projectReferences": 557,
     "standardReferences": 995,
     "symbols": 9360,
@@ -25,9 +25,9 @@
     "callers": 5,
     "inputs": 4
   },
-  "corpusSHA256": "49bc8337f0af3a2ae9389810bc406b4462e5dda5b48b6b69930031aadd2e18db",
+  "corpusSHA256": "7aa90c62250fbc7c1e155bdb0006c6912768c7584d421b784d1c4f0b21f0de73",
   "counts": {
-    "accepted": 469,
+    "accepted": 474,
     "rejected": 949
   },
   "gaps": [],
@@ -40,7 +40,7 @@
       "accepted": 43
     },
     "literal": {
-      "accepted": 394,
+      "accepted": 399,
       "rejected": 949
     },
     "std": {
@@ -51,10 +51,10 @@
       "accepted": 5
     }
   },
-  "inputs": 1418,
+  "inputs": 1423,
   "installedCLI": true,
   "libraryLLVM": {
-    "verified": 297
+    "verified": 302
   },
   "llvm": {
     "explicitAdapter": 9,
@@ -72,11 +72,11 @@
   },
   "outcomes": {
     "reference": {
-      "accepted": 469,
+      "accepted": 474,
       "rejected": 949
     },
     "standalone": {
-      "accepted": 469,
+      "accepted": 474,
       "rejected": 949
     }
   },
@@ -93,9 +93,9 @@
   "revisionMismatches": 0,
   "schema": 1,
   "tokens": {
-    "accepted": 1414,
+    "accepted": 1419,
     "rejected": 4,
-    "spans": 85276
+    "spans": 85306
   },
   "vm": {
     "matchedResult": 147,
