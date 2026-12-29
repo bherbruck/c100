@@ -2465,21 +2465,62 @@ u64 taskDestination(i32 ty) {
     /* Result */ return 4014967943890;
 }
 
-void rejectConversion(i32 t,i32 want,i32 ty) {
-    // A concrete destination is also the width expected by abs and
-    // fma. Report the incompatible operand without changing any types.
-    while (floatType(want) && floatType(ty) && (kind(t)==ABS || kind(t)==FUSED)) {
-        i32 a=io_get(RIGHT,t);
-        i32 count=1;
-        if (kind(t)==FUSED) { count=3; }
-        while (count>0 && a>t && takesHint(valueType(a),want)) {
-            a=io_get(NEXT,a);
-            count=count-1;
+// Only used on a failed conversion of abs or fma. Locate the first
+// incompatible scalar without emitting an operand or changing a type.
+// Walk the arithmetic left spine iteratively, retaining a right-hand
+// mismatch only until an earlier one is found.
+i32 floatMismatch(i32 t,i32 width,i32 depth) {
+    i32 fallback=0;
+    while (t>0 && depth<TREE_LIMIT) {
+        depth=depth+1;
+        i32 k=kind(t);
+        i32 ty=valueType(t);
+        i32 a=io_get(LEFT,t);
+        i32 b=io_get(RIGHT,t);
+        if (k==ABS || k==FUSED) {
+            i32 count=1;
+            if (k==FUSED) { count=3; }
+            while (count>0 && b>t) {
+                i32 site=floatMismatch(b,width,depth);
+                if (site!=0) { return site; }
+                b=io_get(NEXT,b);
+                count=count-1;
+            }
+            break;
         }
-        if (count==0 || a<=t || !floatType(valueType(a))) { break; }
-        while (kind(a)==45 && io_get(LEFT,a)==0 && io_get(RIGHT,a)>a) { a=io_get(RIGHT,a); }
-        t=a;
-        ty=valueType(t);
+        if (k==63 && ty==PENDING_TRY) {
+            // Only a compatible Some or Ok takes the success width.
+            // Err follows the enclosing function's error type.
+            if (a<=0 || a>=t || !positiveTag(kind(a)) ||
+                !compatibleTag(kind(a),io_get(SYMBOL,reg(CURRENT)))) { break; }
+            t=io_get(RIGHT,a);
+            continue;
+        }
+        if (precedence(k)>=5 && b>t) {
+            i32 site=floatMismatch(b,width,depth);
+            if (site!=0) { fallback=site; }
+            t=a;
+            continue;
+        }
+        if (ty!=width && scalar(ty)) { return t; }
+        break;
+    }
+    return fallback;
+}
+
+void rejectConversion(i32 t,i32 want,i32 ty) {
+    if ((kind(t)==ABS || kind(t)==FUSED) && (floatType(ty) || ty==PENDING_FMA)) {
+        // A floating destination determines the operand width. With
+        // any other destination the call must type-check on its own.
+        i32 width=ty;
+        if (floatType(want)) { width=want; }
+        if (width==PENDING_FMA) { width=F64; }
+        i32 site=floatMismatch(t,width,0);
+        if (site!=0) {
+            t=site;
+            ty=valueType(site);
+            want=width;
+        }
     }
     if (sourceDetail() || editorDetails()) {
         i32 actual=ty;
