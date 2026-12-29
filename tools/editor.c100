@@ -2584,19 +2584,23 @@ i32 qualifiedStart(i32 base,i32 previous,i32 use,i32 leaf) {
 bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool include) {
     if (kind==COMPLETION) { return completion(base,size,end,pos); }
     if (kind==SYMBOLS) { return outline(base,size,end); }
-    i32 item=symbolAt(pos,end);
+    // Stop at the first record whose end is strictly past the cursor.
+    // A hit on a member and a hit in its qualifier then share the same
+    // candidate and the same lower bound for scanning unbound trivia.
+    i32 prior=0;
+    i32 candidate=get(NAV_START);
+    while (candidate<end && coord(candidate+4)<=pos) {
+        prior=coord(candidate+4);
+        candidate=navNext(candidate);
+    }
+    i32 item=0;
+    if (candidate<end && coord(candidate+1)<=pos) { item=candidate; }
     i32 leaf=0;
     i32 qualifier=0;
-    if (item==0 && graphMode() && end>0 && pos<size && get(GRAPH_COUNT)>0) {
-        i32 previous=0;
-        i32 candidate=get(NAV_START);
-        while (candidate<end && coord(candidate+1)<=pos) {
-            previous=coord(candidate+4);
-            candidate=navNext(candidate);
-        }
+    if (graphMode() && end>0 && pos<size && get(GRAPH_COUNT)>0) {
         leaf=moduleLeaf(base,size,end,candidate);
         if (leaf!=0) {
-            qualifier=qualifiedStart(base,previous,candidate,leaf);
+            qualifier=qualifiedStart(base,prior,candidate,leaf);
             if (qualifier<=pos) { item=candidate; }
         }
     }

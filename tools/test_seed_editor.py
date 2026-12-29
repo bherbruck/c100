@@ -1029,7 +1029,7 @@ def qualifier_navigation(args, folder, direct):
     dep.write_text(library)
     dep.with_name("wrapper.c100").write_text("module pkg.wrapper; import pkg.helper; pub type Row=helper.Data;")
     first = "helper /* 🌙 .notAName */ . // line\r\n step"
-    second = "helper.step"
+    second = "helper. /* 🌙 */ step"
     text = ("module app; import pkg.helper; helper.Count pass(helper.Count x){"
             "/* helper.fake */ return " + first + "(x)+" + second + "(x)+helper.id::<i32>(x);}")
     with subprocess.Popen(args, env={"PATH": ""}, cwd=folder, stdin=subprocess.PIPE,
@@ -1045,7 +1045,22 @@ def qualifier_navigation(args, folder, direct):
             target = dict(uri=dep.as_uri(), range=span(library, step))
             uses = [dict(uri=uri, range=span(text, token)) for token in (first, second)]
             dot = span(text, ". // line")["start"]
-            for pos, site in [(span(text, first)["start"], 0), (dot, 0), (span(text, second)["start"], 1)]:
+            # Both servers include the qualifier when the cursor lands on
+            # the member itself, at either end of its identifier.
+            positions = [(span(text, first)["start"], 0), (dot, 0), (span(text, second)["start"], 1)]
+            for n in (0, 1):
+                member = span(text, "step", n)
+                last = dict(member["end"], character=member["end"]["character"]-1)
+                positions.extend([(member["start"], n), (last, n)])
+                # The C99 index also exposes the enclosing function at
+                # unbound positions. Neither server may select step here.
+                after = query("hover", member["end"])
+                if direct:
+                    assert after is None
+                else:
+                    assert after["contents"]["value"] == "helper.Count pass(helper.Count x)"
+                assert not query("references", member["end"], context=dict(includeDeclaration=False))
+            for pos, site in positions:
                 assert query("definition", pos) == [target]
                 hover = query("hover", pos)
                 assert hover["contents"]["value"] == "pub i32 step(i32 x)", hover
@@ -1057,6 +1072,8 @@ def qualifier_navigation(args, folder, direct):
                 dict(uri=dep.as_uri(), range=span(library, alias))]
             generic = query("hover", span(text, "helper.id")["start"])
             assert generic["contents"]["value"] == "pub T id<T>(T x)\n\nType arguments i32"
+            assert generic["range"] == span(text, "helper.id")
+            assert query("hover", span(text, "id::")["start"]) == generic
             assert query("definition", span(text, "pkg.helper")["start"]) == []
             if direct:
                 assert query("definition", span(text, "helper.fake")["start"]) == []
@@ -1079,6 +1096,11 @@ def qualifier_navigation(args, folder, direct):
             if direct:
                 assert not query("definition", span(local, ".step")["start"])
                 assert query("hover", span(local, ".step")["start"]) is None
+                field = span(local, "step")
+                assert query("hover", field["start"])["range"] == field
+                assert query("references", field["start"], context=dict(includeDeclaration=False)) == [
+                    dict(uri=uri, range=field)]
+                assert query("documentHighlight", field["start"]) == [dict(range=field)]
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -1115,7 +1137,9 @@ def scalar_dependency(args, folder, direct):
                         assert result is None, result
                     else:
                         assert result["contents"]["value"] == f"{ty} {word}", result
-                        if direct or word in ("count", "value", "Scale", "START"):
+                        if word in ("Count", "VALUE"):
+                            where = span(text, "scalar_alias."+word, int(word=="Count"))
+                        if direct or word != "amount":
                             assert result["range"] == where, result
             if direct:
                 symbols = c.request("textDocument/documentSymbol", textDocument=doc)
@@ -1892,8 +1916,15 @@ def open_imports(args, folder, workspace):
             c.open(dep.as_uri(), dirty)
             target = dict(uri=dep.as_uri(), range=span(dirty, declaration))
             assert definition() == [target]
+            qualified = span(source, "lib.step")
+            assert ask("hover", position=point)["range"] == qualified
             assert ask("references", position=point, context=dict(includeDeclaration=True)) == [
-                dict(uri=uri, range=span(source, "step")), target]
+                dict(uri=uri, range=qualified), target]
+            assert ask("documentHighlight", position=point) == [dict(range=qualified)]
+            assert ask("prepareRename", position=point) is None
+            c.send(dict(id=76, method="textDocument/hover",
+                        params=dict(textDocument=dict(uri=uri, version=2), position=point)))
+            assert c.receive()["error"]["code"] == -32801
             c.open(leaf.as_uri(), value)
             assert not ask("diagnostic")["items"]
             assert definition() == [target]
@@ -1906,6 +1937,8 @@ def open_imports(args, folder, workspace):
             assert issue["code"] == "E0400" and issue["relatedInformation"][0]["location"] == dict(
                 uri=leaf.as_uri(), range=span(broken, "true")), issue
             assert not definition() and ask("hover", position=point) is None
+            assert not ask("references", position=point, context=dict(includeDeclaration=True))
+            assert not ask("documentHighlight", position=qualified["start"])
             c.change(leaf.as_uri(), 2, value)  # duplicate revision is ignored
             c.notify("textDocument/didChange", textDocument=dict(uri=leaf.as_uri(), version=3),
                      contentChanges=[dict(text=value), dict(range=span(value, "get"), text="new", rangeLength=1)])
@@ -1945,6 +1978,7 @@ def open_imports(args, folder, workspace):
             close(leaf)
             close(dep)
             assert definition() == disk
+            assert ask("hover", position=point)["range"] == qualified
             assert not (workspace/"main.c100").exists() and leaf.read_text() == value
             c.request("shutdown")
             c.notify("exit")
@@ -2042,7 +2076,7 @@ def graph_session(driver, folder, zero, trace):
                     libmath = driver.parent.parent / "std/math.c100"
                     assert ask("definition", position=clamp)[0]["uri"] == libmath.as_uri()
                     assert ask("references", position=point, context={"includeDeclaration":True}) == [
-                        dict(uri=uri, range=span(source,"step")), target]
+                        dict(uri=uri, range=span(source,"helper.step")), target]
                     # Byte-for-byte comparisons are required even when the
                     # dependency path, length and mtime all look unchanged.
                     old = dep.stat()
@@ -2167,15 +2201,14 @@ def graph_session(driver, folder, zero, trace):
                         selected = span(src, "sample", i)
                         info = ask("hover", position=selected["start"])
                         assert info["contents"]["value"] == typed_signature+"\n\nType arguments "+types+"\n\nTyped 🌙.", info
-                        if direct:
-                            assert info["range"] == selected
+                        assert info["range"] == span(src, "helper.sample", i)
                     key = span(src, "sample")["start"]
                     assert ask("definition", position=key) == [dict(uri=dep.as_uri(), range=span(imported, decl))]
+                    assert ask("references", position=key, context={"includeDeclaration":False}) == [
+                        dict(uri=uri, range=span(src, "helper.sample", i)) for i in range(5)]
                     if direct:
-                        assert ask("references", position=key, context={"includeDeclaration":False}) == [
-                            dict(uri=uri, range=span(src, "sample", i)) for i in range(5)]
                         assert ask("documentHighlight", position=key) == [
-                            dict(range=span(src, "sample", i)) for i in range(5)]
+                            dict(range=span(src, "helper.sample", i)) for i in range(5)]
                     if direct:
                         # Build more than 10,000 position checkpoints.
                         # The generic tuple in the same banks must survive.
@@ -2504,6 +2537,9 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                 qualifier = span(overlay, "lib.answer")["start"]
                 assert query("definition", position=qualifier) == [definition]
                 assert query("hover", position=qualifier)["range"] == span(overlay, "lib.answer")
+                assert query("hover", position=point) == query("hover", position=qualifier)
+                assert query("references", position=point, context=dict(includeDeclaration=False)) == [
+                    dict(uri=entry.as_uri(), range=span(overlay, "lib.answer"))]
                 identity = span(overlay, "identity")["start"]
                 assert query("hover", position=identity)["contents"]["value"] == (
                     "pub T identity<T>(T x)\n\nType arguments i32")
@@ -2527,7 +2563,7 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                     rename(1)
                     denied("inlayHint", version=0)
                     denied("documentHighlight", version=2)
-                    assert query("documentHighlight", position=point) == [dict(range=span(overlay, "answer"))]
+                    assert query("documentHighlight", position=point) == [dict(range=span(overlay, "lib.answer"))]
                     hints = [dict(position=span(overlay, "got")["end"], kind=1, label=": i32")]
                     assert query("inlayHint", range=span(overlay, overlay)) == hints
                 for other in (dep.as_uri(), doc["uri"].replace("main", "%6dain")):
@@ -2645,11 +2681,11 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                         assert not edit(9, graph)
                         assert [x["name"] for x in query("documentSymbol")] == ["main"]
                         at = span(graph, "get")["start"]
-                        uses = [dict(uri=entry.as_uri(), range=span(graph, "get")),
+                        uses = [dict(uri=entry.as_uri(), range=span(graph, "leaf.get")),
                                 dict(uri=dep.as_uri(), range=span(library, "get"))]
                         target = dict(uri=leaf.as_uri(), range=span(value, "pub i32 get(){return 42;}"))
                         assert query("definition", position=at) == [target]
-                        assert query("documentHighlight", position=at) == [dict(range=span(graph, "get"))]
+                        assert query("documentHighlight", position=at) == [dict(range=span(graph, "leaf.get"))]
                         for include in (False, True):
                             found = query("references", position=at, context={"includeDeclaration": include})
                             assert found == uses + ([target] if include else []), found
