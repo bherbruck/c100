@@ -12,11 +12,11 @@ help_text() {
         'c100 --help | --version' \
         'c100 ci [--plan] [--opt 2]' \
         'c100 build --project DIR --linux-loopback-tls [--locked DIR] [--opt 0|2] -o FILE' \
-        'c100 run --project DIR --linux-loopback-tls (--tls CA CHAIN KEY | --tls-peer CA HOST PIN | --tls-listen CHAIN KEY PIN | --tls-serve CHAIN KEY PIN COUNT) [--locked DIR] [--opt 0|2]' \
+        'c100 run --project DIR --linux-loopback-tls (--tls CA CHAIN KEY | --tls-peer CA HOST PIN | --tls-listen CHAIN KEY PIN | --mtls-listen CHAIN KEY CA PIN | --tls-serve CHAIN KEY PIN COUNT) [--locked DIR] [--opt 0|2]' \
         'c100 build|run --project DIR --linux-loopback [--locked DIR] [--opt 0|2] (build requires -o FILE, run accepts --input-file PATH or --tcp-peer PIN or --udp-peer PIN or --tcp-listen PIN or --tcp-serve PIN COUNT or --dns-query PIN HOST A|AAAA)' \
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH or --tcp-peer PIN or --udp-peer PIN or --tcp-listen PIN or --tcp-serve PIN COUNT or --dns-query PIN HOST A|AAAA)' \
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
-        'c100 run FILE --linux-loopback-tls (--tls CA CHAIN KEY | --tls-peer CA HOST PIN | --tls-listen CHAIN KEY PIN | --tls-serve CHAIN KEY PIN COUNT) [--root DIR] [--locked PIN] [--opt 0|2]' \
+        'c100 run FILE --linux-loopback-tls (--tls CA CHAIN KEY | --tls-peer CA HOST PIN | --tls-listen CHAIN KEY PIN | --mtls-listen CHAIN KEY CA PIN | --tls-serve CHAIN KEY PIN COUNT) [--root DIR] [--locked PIN] [--opt 0|2]' \
         'c100 check --project DIR [--entry [--json] [--async NAME] [--require-cert NAME[@RULE] CERT]...] [--locked DIR]' \
         'c100 lock --project DIR [--entry [--c-api | --async NAME | --linux-loopback | --linux-loopback-tls]] (-o NEW_DIR | --verify DIR)' \
         'c100 interpret --project DIR [--locked DIR] [--async NAME [--input-hex HEX]]' \
@@ -402,7 +402,7 @@ directory_names() {
 project= pins= entries= proof_task= proof_ms= manifest_route= lock_task=
 lock_writer=--lock-project project_lowering= core_receipt=
 trace_seed=0 trace_steps=10000
-task= inputmode=0 script= runtime_arg= grant= peer_slot= listen_slot= serve_slot= udp_slot= dns_slot= tls_peer_slot= tls_listen_slot= tls_batch= tls_ca= tls_chain= tls_key=
+task= inputmode=0 script= runtime_arg= grant= peer_slot= listen_slot= serve_slot= udp_slot= dns_slot= tls_peer_slot= tls_listen_slot= tls_mutual= tls_batch= tls_ca= tls_chain= tls_key=
 adapter= foreign_source= declarations= strict_certificate=
 native_cache= cache_result= cache_path= proof_target= certificate=
 # C100 assigns each optional argument a role before executable actions.
@@ -426,10 +426,13 @@ while :; do
     case $slot in ''|0*|*[!0-9]*) fail 'invalid argument slot' ;; esac
     [ "$slot" -le "$argc" ] || fail 'invalid argument slot'
     # Keep only the argument position until the final launch review.
-    if [ "$role" = 317 ] || [ "$role" = 319 ]; then
+    if [ "$role" = 317 ] || [ "$role" = 319 ] || [ "$role" = 320 ]; then
         if [ "$role" = 319 ]; then
             [ "$((slot+3))" -le "$argc" ] || fail 'incomplete TLS admission grant'
             tls_batch=1
+        elif [ "$role" = 320 ]; then
+            [ "$((slot+3))" -le "$argc" ] || fail 'incomplete mutual TLS grant'
+            tls_mutual=1
         fi
         [ "$((slot+2))" -le "$argc" ] || fail 'incomplete TLS listener grant'
         tls_listen_slot=$slot
@@ -689,7 +692,8 @@ EOF
 esac
 check_listener_files() {
     shift "$((tls_listen_slot-1))"
-    for credential in "$1" "$2"; do
+    if [ -n "$tls_mutual" ]; then set -- "$1" "$2" "$3"; else set -- "$1" "$2"; fi
+    for credential in "$@"; do
         [ -f "$credential" ] && [ -r "$credential" ] || fail 'expected a readable TLS file'
     done
 }
@@ -2396,7 +2400,9 @@ perform() {
                 if [ -n "$tls_ca" ]; then "$work/product" --tls "$tls_ca" "$tls_chain" "$tls_key"
                 elif [ -n "$tls_listen_slot" ]; then
                     shift "$((tls_listen_slot-1))"
-                    if [ -n "$tls_batch" ]; then
+                    if [ -n "$tls_mutual" ]; then
+                        "$work/product" --mtls-listen "$1" "$2" "$3" "$4"
+                    elif [ -n "$tls_batch" ]; then
                         "$work/product" --tls-serve "$1" "$2" "$3" "$4"
                     else
                         "$work/product" --tls-listen "$1" "$2" "$3"

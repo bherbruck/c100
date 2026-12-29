@@ -71,6 +71,9 @@ on one pinned endpoint, use `serve_peers` with a `Service` containing
 listener retirement for the duration of the loop.
 For [one inbound TLS session](../docs/seed-tls.md#inbound-tls-listener),
 use `linux_admit` as the dial callback and complete the handshake before I/O.
+To require a [client certificate](../docs/seed-tls.md#mutual-tls-listener),
+use `linux_mtls` as the dial callback and supply the trusted client roots
+in the single-use `--mtls-listen` grant.
 For [sequential TLS sessions](../docs/seed-tls.md#bounded-tls-listener),
 use `serve_tls` with `linux_tls_next`, `linux_tls_stop` and a `TlsStages`
 record containing the handshake and shutdown callbacks. The handler

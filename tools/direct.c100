@@ -79,6 +79,7 @@ const i32 TLS_FILES = 32;
 const i32 TLS_PEER = 313;
 const i32 TLS_LISTEN = 317;
 const i32 TLS_SERVE = 319;
+const i32 TLS_MUTUAL = 320;
 const i32 REQUIRE_CERT = 33;
 
 const i32 FROM_FLAG = 146;
@@ -230,6 +231,9 @@ i32 keyword(i32 start, i32 end) {
     if (size == 20 && a == 45045108 && b == 105110117 && c == 120045108 &&
         triple(start+9,end) == 111111112 && triple(start+12,end) == 98097099 &&
         triple(start+15,end) == 107045116 && triple(start+18,end) == 108115000) { return LOOPBACK_TLS; }
+    // --mtls-listen
+    if (size==13 && a==45045109 && b==116108115 && c==45108105 &&
+        triple(start+9,end)==115116101 && io_read(start+12)==110) { return TLS_MUTUAL; }
     // --tls-serve
     if (size==11 && a==45045116 && b==108115045 && c==115101114 && triple(start+9,end)==118101000) { return TLS_SERVE; }
     // --tls-listen
@@ -3873,22 +3877,29 @@ i32 tlsEnd(i32 end,i32 endpoint) {
         i32 start=end+1;
         end=limit(start);
         if (end<0 || (io_read(start)==45 && io_read(start+1)==45)) { return -1; }
+        if (endpoint==TLS_MUTUAL && (end==start || io_read(start)==45)) { return -1; }
         if ((endpoint==TLS_LISTEN || endpoint==TLS_SERVE) && ((i<2 && io_read(start)==45) ||
                                      (i==2 && !peerPin(start,end)))) { return -1; }
         if (endpoint==TLS_PEER && ((i==0 && io_read(start)==45) || (i==1 && !tlsHost(start,end)) ||
                        (i==2 && !peerPin(start,end)))) { return -1; }
         i=i+1;
     }
+    if (endpoint==TLS_MUTUAL) {
+        i32 first=end+1;
+        i32 stop=limit(first);
+        if (stop<0 || !peerPin(first,stop)) { return -1; }
+        return stop;
+    }
     if (endpoint==TLS_SERVE) { return admissionEnd(end); }
     return end;
 }
 
 bool tlsGrant(i32 key) {
-    return key==TLS_FILES || key==TLS_PEER || key==TLS_LISTEN || key==TLS_SERVE;
+    return key==TLS_FILES || key==TLS_PEER || key==TLS_LISTEN || key==TLS_SERVE || key==TLS_MUTUAL;
 }
 
 i32 tlsFields(i32 key) {
-    if (key==TLS_SERVE) { return 4; }
+    if (key==TLS_SERVE || key==TLS_MUTUAL) { return 4; }
     return 3;
 }
 

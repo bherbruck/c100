@@ -2,8 +2,8 @@
 
 The Linux x86-64 stream compiler accepts `--linux-loopback-tls` as a
 separate explicit provider grant. Choose a loopback pair, an
-[outbound client](#outbound-tls-client), a [single listener](#inbound-tls-listener)
-or a [bounded listener](#bounded-tls-listener). The [loopback example](../examples/network/secure.c100)
+[outbound client](#outbound-tls-client), a [single listener](#inbound-tls-listener),
+a [mutual TLS listener](#mutual-tls-listener) or a [bounded listener](#bounded-tls-listener). The [loopback example](../examples/network/secure.c100)
 schedules both endpoints in C100 on one thread. It authenticates the
 server, sends a framed request in three writes, receives the response
 and exchanges authenticated shutdown alerts. It needs a local OpenSSL 3
@@ -319,6 +319,43 @@ shutdown. Expiry returns `-110` and cancellation `-125`. An interrupted
 transfer can have a committed prefix. A failed or incomplete shutdown
 does not establish a clean TLS close.
 
+## Mutual TLS listener
+
+To require a client certificate on one inbound TLS 1.3 connection,
+replace both occurrences of `linux_admit` in the [server example](#inbound-tls-listener)
+with `linux_mtls`. Its declaration is
+`#extern_c i64 linux_mtls(i64 until,i64 timer);`. Keep the same
+`net.with_peer` callback, deadline, timer and explicit handshake.
+Use a dedicated PEM file of trusted **client** CAs for this service.
+The server certificate and matching key identify the server as before.
+
+```sh
+bin/c100 run main.c100 --linux-loopback-tls --mtls-listen "$CHAIN" "$KEY" "$CLIENT_CA" 4:7f000002:9000
+bin/c100 run --project . --linux-loopback-tls --mtls-listen "$CHAIN" "$KEY" "$CLIENT_CA" 4:7f000002:9000
+```
+
+A built executable takes `--mtls-listen CHAIN KEY CA PIN`. All three
+files must remain trusted and stable through startup. This mode rejects
+other grants and incompatible imports. It consumes the grant on the
+first attempt even if the handshake fails. The client must verify the
+server and present its own certificate chain and proof of key possession.
+
+OpenSSL checks the client chain, validity and TLS client purpose against
+only the supplied trust file. Every client passing those checks can use
+the service. Choose roots accordingly. The application receives no
+client name, SAN, fingerprint or principal. Per-client authorization,
+revocation services, outbound client credentials and repeated mutual
+TLS accepts remain unsupported.
+
+Before binding, C100 requires the provider to load the CA file and
+report both `SSL_VERIFY_PEER` and `SSL_VERIFY_FAIL_IF_NO_PEER_CERT`.
+A completed handshake also requires a peer certificate and a successful
+verification result. Missing or invalid client credentials fail with
+`-71` before application I/O. A failed session must be closed.
+The connecting client can finish its local TLS 1.3 handshake before
+receiving the rejection alert. Wait for the application reply before
+assuming the server accepted the request.
+
 ## Bounded TLS listener
 
 Use `--tls-serve CHAIN KEY PIN COUNT` for sequential TLS 1.3 sessions on
@@ -390,11 +427,11 @@ Use the exact private prototypes in the examples. For a loopback pair, the compi
 The program never receives the provider pointer, descriptor, paths or key
 material. The client sends SNI and verifies the chain against the supplied
 CA file and the authorized hostname (`localhost` for the loopback pair). Wildcards and Common Name fallback are
-disabled. The server does not require a client certificate. This profile
-does not offer application-selected hosts, client authentication, certificate
+disabled. Only `linux_mtls` requires a client certificate. This profile
+does not offer application-selected hosts, certificate
 revocation services, ALPN, session tickets or earlier protocol versions.
 
-After `linux_dial`, `linux_admit` or `linux_tls_next`, or after loopback write readiness and `linux_connected`,
+After `linux_dial`, `linux_admit`, `linux_mtls` or `linux_tls_next`, or after loopback write readiness and `linux_connected`,
 drive the following operations on each stream. Try buffered operations before waiting on a socket.
 
 | Operation | Completion |
@@ -519,6 +556,7 @@ programs omit them.
 | `tlsPeerTrust` | `@clien184` | Require a single client context with TLS 1.3 and explicit trust. |
 | `tlsListenerGrant` | `@servr195` | Require the numeric listener grant and two explicit credential paths. |
 | `tlsListenerContext` | `@servr196` | Require one TLS 1.3 server context with matching chain and private key. Disable tickets and caching. |
+| `tlsClientAuth` | `@authz201` | Validate the explicit client trust file argument and require loading that file and enforcing mandatory client verification before bind. |
 | `installSession` | `@setup71` | Reserve a stream slot, attach the session, check the role and revoke on failure. |
 | `advanceTls` | `@txfer150` | Validate the stream key, authorize staging, save the retry size and dispatch one step. |
 | `tlsRequest` | `@steps31` | Check the operation and size, then stage new writes or require identical retry bytes. |
@@ -528,7 +566,12 @@ programs omit them.
 | `retireProvider` | `@purge149` | Disarm the provider, drain keys, release contexts and finish cleanup once. |
 
 The startup policy checks the argument count before the adapter reads
-the flag. For `--tls-serve` the adapter subtracts the extra count word
+the flag. For `--mtls-listen` the adapter projects away one extra CA
+argument for the arity check. The grant callback checks that argument
+and the pin separately. `SSL_CTX_get_verify_mode` reports the configured
+mode. A null borrowed pointer from `SSL_get0_peer_certificate` overrides
+even a successful `SSL_get_verify_result` before application I/O.
+For `--tls-serve` the adapter subtracts the extra count word
 from the arity checked by `authorizeTls`. The grant callback passes the
 flag, numeric pin and count to `serverGrant` and checks the credentials
 with `tlsListenerGrant`. The [same C100 policies](seed-platform.md#ownership-and-waiting)
@@ -598,7 +641,11 @@ python3 tools/test_seed_tls.py --stream "$C100_BIN/c100-ir" --cli "$C100_BIN/c10
 ```
 
 The listener tests compile the server example and connect from IPv4
-and IPv6 clients without client certificates. They check file and
+and IPv6 clients with and without client certificates. The mutual TLS
+cases reject missing credentials, a wrong client issuer, a server-only
+certificate and simulated provider errors. They check failed reads keep
+the caller's buffer intact and each failed session is freed once.
+The tests also check file and
 project launches, credential isolation, stale source or lock rejection,
 plaintext and TLS 1.2 refusal, partial input and cancellation during
 handshake, receipt and shutdown. The trace checks listener retirement
