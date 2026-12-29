@@ -1117,10 +1117,10 @@ build_facts() {
     LC_ALL=C stat -L --printf='%n\0%d %i %f %h %s %.9Y %.9Z\n' -- "$@" || return 2
     printf +
 }
+# Keep the key and binary payload separate. Only R and W open fd 4.
 build_request() {
-    printf '%s%s\n' "$1" "$key_size" > "$work/request"
-    shift
-    cat "$work/key" "$@" >> "$work/request" || fail 'cannot stage native input'
+    printf '\000%s%s\n' "$1" "$key_size" > "$work/request" || return 2
+    "$bin/c100-plan" --lock-project < "$work/request" 3< "$work/key"
 }
 # Reopen the supplied path one component at a time, independently of
 # the descriptor locked by this build. Only the C100 planner validates
@@ -1186,8 +1186,7 @@ build_lookup() {
         K?*) key_size=${admission#K} ;;
         *) fail 'missing cache key plan' ;;
     esac
-    build_request K
-    number=$("$bin/c100-plan" --compiler < "$work/request") || fail 'invalid native cache key'
+    number=$(build_request K 4<&-) || fail 'invalid native cache key'
     case $number in ''|*[!0-9]*) fail 'invalid native slot' ;; esac
     slot=$cache/c100-native-$number
     cache_result=miss
@@ -1203,8 +1202,7 @@ build_lookup() {
     candidate=$work/observed
     dd if="$slot" of="$candidate" iflag=nofollow,nonblock,fullblock conv=excl bs=1536011 count=1 status=none ||
         fail 'cannot read native cache entry'
-    build_request R "$candidate"
-    if "$bin/c100-plan" --compiler < "$work/request" > "$work/product"; then
+    if build_request R 4< "$candidate" > "$work/product"; then
         [ -s "$work/product" ] || fail 'empty native cache result'
         chmod 700 "$work/product" || fail 'cannot set product permissions'
         cache_result=hit
@@ -1219,9 +1217,8 @@ build_stage() {
         case $admission in
             B) cache_result=bypass ;;
             W) cache_staging
-               build_request W "$work/product"
                candidate=$staging/record
-               "$bin/c100-plan" --compiler < "$work/request" > "$candidate" ||
+               build_request W 4< "$work/product" > "$candidate" ||
                    fail 'invalid native executable' ;;
             *) fail 'missing cache publication plan' ;;
         esac

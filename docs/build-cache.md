@@ -128,6 +128,13 @@ An existing slot uses an ordinary rename under the lock. A writer
 ignoring the lock can still race that rename after the last check.
 
 The [C100 planner](../tools/direct.c100) selects one of 65,521 slots.
+For selection, lookup and staging, it reads the key from descriptor 3
+and takes the candidate record or new executable separately on descriptor
+4. The adapter passes only the operation and expected key size on stdin.
+A short key cannot borrow bytes from the next file. The planner hashes
+and stores the canonical decimal length, newline and raw key, preserving
+the existing slot and record format.
+
 It checks the full key, two matching copies of the executable and the
 static ELF header and load segments. A damaged copy, truncated record or
 slot collision causes a miss. These checks cannot authenticate a writer
