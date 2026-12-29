@@ -762,6 +762,21 @@ def live_source_words(folder):
                 assert ask("reload 2")["revision"] == 3
                 assert ask("call main")["value"] == 3
 
+        # Return ranges even when the declaration exceeds a command packet.
+        # Reused callers must move with trivia inserted before the callee.
+        body = "pub #pure i32 f(){" + " " * 65536 + "return 42;}i32 main(){return f();}"
+        src.write_text("module words;" + body)
+        with live_session(cli, src) as ask:
+            for rev in (1, 2):
+                if rev == 2:
+                    src.write_text("module words;   " + body)
+                    ask("reload 1")
+                listing = json.loads(subprocess.check_output([cli, "index", src], timeout=8))
+                for symbol in listing["symbols"]:
+                    item = ask(f'definition {symbol["name"]} {rev}')
+                    assert (item["start"], item["end"]) == (symbol["start"], symbol["end"])
+                    assert src.read_bytes()[item["nameStart"]:item["nameEnd"]] == symbol["name"].encode()
+
 
 def live_generic_trivia(folder):
     """Reuse a whole validated graph, preserving bindings and byte locations."""
@@ -1149,6 +1164,9 @@ i32 sync(){return 7;}
         src.write_text("module grow;" + body)
         with live_session(cli, src) as ask:
             assert ask("start job")["function_id"] == 1
+            item = ask("definition @1 1")
+            assert item["pending"] and item["async"] and item["arity"] == 0
+            assert src.read_bytes()[item["start"]:item["end"]] == body.encode()
             src.write_text("module grow;async i32 earlier(){return 41;}" + body)
             assert ask("extend 1", False)["error"] == "busy"
             assert ask("drain")["value"] == 42
@@ -2007,6 +2025,20 @@ i32 main(){return tick(40);}
 
         with shared(*backend) as initial:
             handle = client("handle", "tick")["handle"]
+            item = client("definition", "tick", "1")
+            assert item == client("definition", handle)
+            assert item["handle"] == handle and item["revision"] == 1
+            assert item["arity"] == 1 and not item["async"]
+            assert app[item["start"]:item["end"]] == "i32 tick(i32 n){return helper.next(n);}"
+            assert app[item["nameStart"]:item["nameEnd"]] == "tick"
+            for bad in ((), ("tick", "x"), ("tick", "2147483648"), ("tick", "1", "1")):
+                assert client("definition", *bad)["error"] == "invalid command"
+            for bad in ("plus", "helper.next", "@0", "@3", "@65537"):
+                assert client("definition", bad)["error"] == "unknown function"
+            # A query reads only the published image even if the source disappears.
+            entry.unlink()
+            assert client("definition", handle) == item
+            save(entry, app)
             assert client("step", handle)["value"] == 2
             assert client("call", "plus")["error"] == "unknown function"
             save(dep, base.replace("n+2", "n+3"))
@@ -2019,6 +2051,9 @@ i32 main(){return tick(40);}
             assert client("step", handle)["value"] == 5
             save(entry, app.replace("tick(i32 n)", "tick(i32 n) #requires(n>0)"))
             assert client("reload", "2")["error"] == "incompatible interface"
+            assert client("definition", handle, "2") == dict(item, revision=2)
+            stale = client("definition", "tick", "1")
+            assert stale["error"] == "stale revision" and "start" not in stale
             assert client("call", "main")["value"] == 43
             save(entry, app)
             save(dep, base)
@@ -2037,8 +2072,10 @@ i32 main(){return tick(40);}
         save(dep, base)
         issue()
         with shared(*backend, "--locked", pins) as initial:
+            old = client("definition", "main")
             save(dep, base.replace("n+2", "n+3"))
             assert client("reload", "1")["diagnostics"][0]["code"] == "E0304"
+            assert client("definition", old["handle"], "1") == old
             assert client("status") == initial and client("call", "main")["value"] == 42
             save(dep, base)
             assert client("reload", "1")["revision"] == 2
@@ -2616,6 +2653,9 @@ i32 bad(i32 n){return n/0;}
             assert pending["pending"] and pending["task"] == 0 and pending["generation"] == 1
             worker, = children(proc)
             assert fds(proc) == initial + 1
+            item = request("definition", handle, "1")
+            assert item["async"] and data[item["nameStart"]:item["nameEnd"]] == "answer"
+            assert request("status") == pending and children(proc) == [worker]
             first = request("poll")
             assert first["task"] == 1 and first["slot"] == int(handle[1:])
             edited = data.replace("a + b;", "a + b + 1;")
@@ -2996,12 +3036,17 @@ def helper_growth(folder):
                 src.write_text(base)
                 with live_session(cli,*mode,"--extend",*backend) as ask:
                     assert ask("handle main")["handle"] == "@1"
+                    old = ask("definition main")
                     src.write_text(more)
                     assert ask("reload 1")["revision"] == 2
                     assert ask("call @1")["value"] == 42
                     assert ask("handle helper")["handle"] == "@2"
+                    new = ask("definition @1 2")
+                    assert new == ask("definition main") and new["start"] > old["start"]
+                    assert more[new["start"]:new["end"]] == "i32 main(){return helper();}"
                     src.write_text(base)
                     assert ask("reload 2",False)["revision"] == 2
+                    assert ask("definition @1") == new
                     assert ask("call @2")["value"] == 42
             for watch in ([],["--watch"]):
                 name = "grow-" + uuid.uuid4().hex
