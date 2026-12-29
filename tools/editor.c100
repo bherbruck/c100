@@ -839,7 +839,7 @@ void graphUri(i32 item) {
 }
 
 // The checker emits exactly one Edddd at [a,b) diagnostic on rejection.
-// A single-file E0200 can add a bounded line naming the exhausted resource.
+// A root E0200 can add a bounded line naming the exhausted resource.
 // Treat every other child failure as an infrastructure error. Never turn
 // a broken checker invocation into an empty diagnostic list.
 struct Diagnostic { i32 code; i32 low; i32 high; };
@@ -853,7 +853,7 @@ i32 checker(i32 action,i32 base,i32 size) {
 }
 
 // Accept only this exact ASCII grammar. No raw text, quotes, control
-// characters, trailing bytes or unrelated errors enter an LSP message.
+// characters, trailing bytes or unrelated errors enter an editor message.
 bool noteWord(i32 pos,u64 word) {
     while (word>0) {
         if (io_read(pos)!=cast<i32>(word%128)) { return false; }
@@ -861,6 +861,20 @@ bool noteWord(i32 pos,u64 word) {
         word=word/128;
     }
     return true;
+}
+
+// Only canonical uint64 values may be copied from a resource note
+// into a JSON number. Check overflow before consuming each digit.
+i32 resourceNumber(i32 pos) {
+    if (!digit(io_read(pos)) || (io_read(pos)==48 && digit(io_read(pos+1)))) { return -1; }
+    u64 n=0;
+    while (digit(io_read(pos))) {
+        i32 c=io_read(pos)-48;
+        if (n>1844674407370955161 || (n==1844674407370955161 && c>5)) { return -1; }
+        n=n*10+cast<u64>(c);
+        pos=pos+1;
+    }
+    return pos;
 }
 
 bool resourceNote(i32 first,i32 note) {
@@ -874,14 +888,10 @@ bool resourceNote(i32 first,i32 note) {
         i=i+1;
     }
     if (!noteWord(i,18528209158738976)) { return false; } // " (limit "
-    i=i+8;
-    if (!digit(io_read(i))) { return false; }
-    while (i-first<126 && digit(io_read(i))) { i=i+1; }
-    if (!noteWord(i,8423868406376992812) || !noteWord(i+9,537189)) { return false; } // ", requested "
-    i=i+12;
-    if (!digit(io_read(i))) { return false; }
-    while (i-first<126 && digit(io_read(i))) { i=i+1; }
-    if (i-first>=127 || io_read(i)!=41 || io_read(i+1)!=10 || io_read(i+2)!=-1) { return false; }
+    i=resourceNumber(i+8);
+    if (i<0 || !noteWord(i,8423868406376992812) || !noteWord(i+9,537189)) { return false; } // ", requested "
+    i=resourceNumber(i+12);
+    if (i<0 || i-first>=127 || io_read(i)!=41 || io_read(i+1)!=10 || io_read(i+2)!=-1) { return false; }
     if (note!=0) {
         put(note,i+1-first);
         while (i>=first) { put(note+1+i-first,io_read(i)); i=i-1; }
@@ -979,6 +989,13 @@ void diagnosticMessage(i32 code,i32 base,i32 low,i32 high) {
     /* Source check failed */ lit(7549866059971262419); lit(7339080748027802085); lit(100);
 }
 
+void diagnosticText(i32 code,i32 base,i32 low,i32 high,i32 note) {
+    if (code==200 && byte(note)>0) {
+        i32 i=0;
+        while (i<byte(note)) { emit(byte(note+1+i)); i=i+1; }
+    } else { diagnosticMessage(code,base,low,high); }
+}
+
 void display(i32 code, i32 base, i32 size, i32 first, i32 last,i32 slot) {
     if (code==0) { return; }
     bool related=graphMode() && code>=5000;
@@ -998,16 +1015,10 @@ void display(i32 code, i32 base, i32 size, i32 first, i32 last,i32 slot) {
     emit(48+code%10);
     /* ","message":" */ lit(7477048085448267298); lit(72257893);
     if (dependency && !related) { /* Imported module:  */ lit(2362586223819372233); lit(18272984778749933); }
-    i32 note=NOTES+slot*128;
-    if (code==200 && byte(note)>0) {
-        i32 i=0;
-        while (i<byte(note)) { emit(byte(note+1+i)); i=i+1; }
-    } else {
-        i32 source=base;
-        if (related) { source=GRAPH_BYTES; }
-        else { if (dependency) { source=0; } }
-        diagnosticMessage(code,source,low,high);
-    }
+    i32 source=base;
+    if (related) { source=GRAPH_BYTES; }
+    else { if (dependency) { source=0; } }
+    diagnosticText(code,source,low,high,NOTES+slot*128);
     emit(34);
     if (related) {
         /* ,"relatedInformation":[{"location":{"uri": */ lit(7263130884582969644); lit(7631779955138475849); lit(8059345317558531951); lit(8895888507134619875); lit(2002213714594); graphUri(1);
@@ -2269,8 +2280,28 @@ i32 readSource(i32 value) {
     return io_lock(23,0,0);
 }
 
-void checked(i32 id,Diagnostic diag) {
-    if (diag.code<0) { failure(id,32603); return; }
+// resourceNote validated every byte, including both decimal fields.
+// The MCP process has no open LSP buffers, so slot zero is its scratch.
+void resourceFields() {
+    i32 i=NOTES+10; // length byte, then "Exceeded "
+    i32 end=NOTES+byte(NOTES); // closing parenthesis
+    /* ,"resource":" */ lit(7198396520901415212); lit(72257893);
+    while (i<end && byte(i+1)!=40) {
+        if (byte(i)==32) { emit(45); } else { emit(byte(i)); }
+        i=i+1;
+    }
+    i=i+8; // " (limit "
+    /* ","limit": */ lit(2515725960394348066); lit(58);
+    while (i<end && digit(byte(i))) { emit(byte(i)); i=i+1; }
+    i=i+12; // ", requested "
+    /* ,"requested": */ lit(8423868406376993068); lit(122204773);
+    while (i<end) { emit(byte(i)); i=i+1; }
+}
+
+void checked(i32 id,i32 rc,i32 size,i32 file) {
+    put(NOTES,0);
+    Diagnostic diag=diagnostic(rc,size,NOTES);
+    if (diag.code<0 || diag.code==5000 || (rc==0 && io_read(0)>=0)) { failure(id,32603); return; }
     if (diag.code==0) { /* {"schema":1,"ok":true,"diagnostics":[]} */ lit(2505047228301496699); lit(8391485245639825594); lit(7477003571466697458); lit(4198989958009911278); lit(2059995); }
     else {
         /* {"schema":1,"ok":false,"diagnostics":[{"code":"E */ lit(2505047228301496699); lit(7382678929108834490); lit(7049137351695332961); lit(2515136487691646823); lit(2507259787815611834); lit(1134906);
@@ -2279,8 +2310,18 @@ void checked(i32 id,Diagnostic diag) {
         emit(48+code/100%10);
         emit(48+code/10%10);
         emit(48+code%10);
-        /* ","start": */ lit(2515765133463557666); lit(58); number(diag.low); /* ,"end": */ lit(256282004640044); number(diag.high);
+        /* ","severity":"error","file": */ lit(7630671953172928034); lit(8063074089784884468); lit(2507294766833275250); lit(58); original(file);
+        /* ,"start": */ lit(4198994869305004332); number(diag.low); /* ,"end": */ lit(256282004640044); number(diag.high);
         if (diag.code>=5000) { /* ,"dependency":true */ lit(7334599278900875564); lit(7344187521055486446); }
+        // Only file-mode roots have the exact checked bytes in SOURCE.
+        // Project workers open the entry themselves. A dependency's span
+        // refers to the import clause, never to the rejected name.
+        i32 base=SOURCE;
+        if (mcpEntry() || diag.code>=5000) { base=0; }
+        if (byte(NOTES)>0) { resourceFields(); }
+        /* ,"message":" */ lit(7336231435998286124); lit(564514);
+        diagnosticText(code,base,diag.low,diag.high,NOTES);
+        emit(34);
         /* }]} */ lit(2060029);
     }
     report(id,diag.code==0);
@@ -2288,10 +2329,10 @@ void checked(i32 id,Diagnostic diag) {
 
 // Validate the compiler report as one compact JSON object before
 // embedding it twice. Preserve the ID before recycling the token table.
-void childReport(i32 id, i32 rc, i32 size,i32 file) {
+void childReport(i32 id, i32 rc, i32 size,i32 file,bool bindings) {
     // A completed analysis may itself report a blocked obligation.
     // Only accept a compact object consistent with the child status.
-    if (rc!=0 && (rc!=1 || io_read(0)!=123)) { checked(id,diagnostic(rc,size,0)); return; }
+    if (rc!=0 && (rc!=1 || io_read(0)!=123)) { checked(id,rc,size,file); return; }
     i32 n=0;
     i32 pos=0;
     while (n<MAX_REPORT && pos<MAX_REPORT && io_read(pos)>=32) {
@@ -2299,7 +2340,7 @@ void childReport(i32 id, i32 rc, i32 size,i32 file) {
         // Its fixed ,"file":null, token cannot appear inside a quoted
         // signature because all embedded quotes are escaped. Echo only
         // the validated file argument and parse the expanded object.
-        if (file!=0 && pos>=8 && io_read(pos)==110 &&
+        if (bindings && pos>=8 && io_read(pos)==110 &&
             noteWord(pos-8,32804130426294572) && noteWord(pos,12039437038)) {
             set(OUT,n);
             original(file);
@@ -2347,24 +2388,24 @@ void projectQuery(i32 id,i32 tool,i32 value,i32 target) {
         if (n<0) { failure(id,32602); return; }
         limit=n;
     }
-    if (tool==CHECK_TOOL) { checked(id,diagnostic(checker(22,SOURCE,n),limit,0)); return; }
+    if (tool==CHECK_TOOL) { checked(id,checker(22,SOURCE,n),limit,value); return; }
     if (tool==INDEX_TOOL && target!=0) {
-        childReport(id,checker(47,SOURCE,n),limit,value);
+        childReport(id,checker(47,SOURCE,n),limit,value,true);
         return;
     }
     if (target==0) {
         i32 action=24;
         if (tool==PROVE_TOOL) { action=44; }
         if (tool==COVERAGE_TOOL) { action=45; }
-        childReport(id,checker(action,SOURCE,n),limit,0);
+        childReport(id,checker(action,SOURCE,n),limit,value,false);
         return;
     }
     // Replay reconstructs the goal independently against the same entry
     // grant or file snapshot. Descriptor 6 supplies only the issued bytes.
     i32 issued=checker(25,SOURCE,n);
-    if (issued!=0) { checked(id,diagnostic(issued,limit,0)); return; }
+    if (issued!=0) { checked(id,issued,limit,value); return; }
     if (io_read(0)<0 || io_read(8192)>=0) { failure(id,32603); return; }
-    childReport(id,checker(26,SOURCE,n),limit,0);
+    childReport(id,checker(26,SOURCE,n),limit,value,false);
 }
 
 bool argument(i32 value) {

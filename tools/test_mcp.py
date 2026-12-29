@@ -127,7 +127,10 @@ with tempfile.TemporaryDirectory(prefix="agent queries ") as work:
     names = INSTALLED if STANDALONE else (*service.QUERIES, *service.DISCOVERY)
     assert items[2]["result"]["tools"] == [tool(cmd) for cmd in names]
     assert report(items[3])["ok"] and report(items[4])["module"]=="test" and report(items[5])["ok"]
-    assert report(items[6])["diagnostics"][0]["code"]=="E0301"
+    issue, = report(items[6])["diagnostics"]
+    assert issue["code"] == "E0301" and issue["severity"] == "error"
+    assert issue["message"] == "Unknown name 'missing'"
+    assert issue["file"] == ("bad.c100" if STANDALONE else str(root / "bad.c100"))
     assert report(items[7])["ok"]
     assert report(items[8])["capabilities"]==["core"]
     assert report(items[9])["examples"]

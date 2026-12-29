@@ -99,11 +99,33 @@ entry import through which the compiler first reached the failing file.
 The raw compiler's single-file `--symbols` option remains available for
 a source without imports.
 
+## Source diagnostics
+
+A source rejection from check, index, proof or certificate coverage
+sets `isError` and returns the first diagnostic in both `structuredContent`
+and the JSON text result. Each diagnostic includes `code`, `severity`,
+`file`, half-open byte offsets `start` and `end`, and a readable `message`.
+The file is the validated request path relative to the root, including
+`main.c100` in entry mode. For example, this is the result for a file
+containing `module bad; i32 main(){return missing;}`.
+
+```json
+{"schema":1,"ok":false,"diagnostics":[{"code":"E0301","severity":"error","file":"bad.c100","start":30,"end":37,"message":"Unknown name 'missing'"}]}
+```
+
+The editor names an unresolved identifier only when the checked root
+snapshot contains a single ASCII identifier of up to 4,096 bytes at
+that span. Project-entry workers read their own snapshots. Entry and
+dependency errors use a general message instead of reopening files.
+A root `E0200` with a compiler capacity note also includes `resource`,
+`limit` and `requested`, matching `check --json`. A malformed note or
+inconsistent worker response produces JSON-RPC error `-32603`.
+
 ## Direct profile
 
 | Tool | Required strings | Result |
 | --- | --- | --- |
-| `c100_check` | `file` | Check the import graph and report the first diagnostic code with byte span |
+| `c100_check` | `file` | Check the import graph and report the first [source diagnostic](#source-diagnostics) |
 | `c100_index` | `file` | Checked root functions by default. Set `scope` to `bindings` for declarations and bound uses |
 | `c100_prove` | `file` | Symbolic proof inventory including imported concrete functions. Supplying an optional `function` requests certificate issue and replay for that root function instead |
 | `c100_certificate_coverage` | `file` | Root function coverage with checked, unsupported, rejected and failed counts |
