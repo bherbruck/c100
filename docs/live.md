@@ -138,6 +138,9 @@ Use `serve --project DIR --session NAME` to share the
 [project entry](acceptance.md#checking-building-and-running-a-project-entry)
 across clients. The planner selects `DIR/main.c100` and resolves imports
 relative to `DIR` on every attempt. Start with a valid synchronous `main`.
+The [installed interpreter](direct-dist.md#share-a-project-entry) also
+accepts `--async NAME` after the session name to require a root task
+on each revision. Clients explicitly select a task with `start`.
 The server runs no project hooks, tests or implicit calls. The first
 publication must succeed before it serves clients.
 

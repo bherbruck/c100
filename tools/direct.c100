@@ -2372,7 +2372,7 @@ void loopbackPlan(bool secure,bool pinned,i32 credentials,i32 input,i32 argument
 // search of parent directories or execution of project configuration.
 i32 projectPlan(i32 command,i32 start) {
     i32 end=limit(start);
-    if (command==INDEX) { end=editorDirectory(start); }
+    if (command==INDEX || command==SERVE) { end=editorDirectory(start); }
     if (end<0) { return 2; }
     i32 index=3;
     i32 pin=0;
@@ -2388,7 +2388,8 @@ i32 projectPlan(i32 command,i32 start) {
     i32 opt= -1;
     i32 backend=0;
     i32 nativeCache=0;
-    bool entry=command==RUN || command==BUILD || command==INTERPRET || command==CHECKED_IR || command==EMIT_LLVM || command==LIVE || command==INDEX;
+    bool entry=command==RUN || command==BUILD || command==INTERPRET || command==CHECKED_IR || command==EMIT_LLVM ||
+        command==LIVE || command==INDEX || command==SERVE;
     bool bindings=false;
     bool watching=false;
     bool grow=false;
@@ -2456,7 +2457,8 @@ i32 projectPlan(i32 command,i32 start) {
         else { end=limit(start); }
         if (end<0) { return 2; }
         index=index+1;
-        if (key==TASK && (scripted || command==LOCK || command==CHECK || command==INDEX) && task==0 && taskName(start,end)) {
+        if (key==TASK && (scripted || command==LOCK || command==CHECK || command==INDEX || command==SERVE) &&
+            task==0 && taskName(start,end)) {
             task=index;
             continue;
         }
@@ -2474,7 +2476,7 @@ i32 projectPlan(i32 command,i32 start) {
             continue;
         }
         if (key==PIN && command!=LOCK && pin==0) {
-            if (command==INDEX && editorDirectory(start)<0) { return 2; }
+            if ((command==INDEX || command==SERVE) && editorDirectory(start)<0) { return 2; }
             pin=index;
             continue;
         }
@@ -2506,14 +2508,14 @@ i32 projectPlan(i32 command,i32 start) {
         }
         return 2;
     }
-    if (io_read(end+2)!= -1 || (!entry && guards!=0 && command!=SERVE) ||
+    if (io_read(end+2)!= -1 || (!entry && guards!=0) ||
         (command==BUILD && output==0) ||
         (command==LOCK && (pin==0)==(output==0))) { return 2; }
     if (command==FORMAT && !checkFormat) { return 2; }
     if (reportCheck && (!entry || !distinctRequirements(guards))) { return 2; }
     if (nativeCache!=0 && (api || task!=0)) { return 2; }
     if (api && (!entry || print)) { return 2; }
-    if (task!=0 && (api || (!entry && command!=TEST))) { return 2; }
+    if (task!=0 && (api || backend!=0 || (!entry && command!=TEST))) { return 2; }
     if ((credentials!=0)!=(secure && command==RUN) || (secure && input!=0)) { return 2; }
     if (local && (!entry || task!=0 || api || print || guards!=0 || nativeCache!=0 ||
         (input!=0 && (command!=RUN || input!=FILE_INPUT)))) { return 2; }
@@ -2529,6 +2531,7 @@ i32 projectPlan(i32 command,i32 start) {
     if (command==SERVE) {
         if (watching) { send(PROJECT_SERVE_WATCH); } else { send(PROJECT_SERVE); }
         send(backend);
+        taskArguments(task,0,0);
         emitRequirements(guards);
         return io_finish();
     }

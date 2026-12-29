@@ -59,7 +59,7 @@ help_text() {
         'c100 prove FILE --certify NAME -o CERT [--strict] [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME[@RULE] CERT [--root DIR] [--locked PIN] [--json]' \
         'c100 serve FILE --session NAME [--extend] [--watch] [--native /path/to/llc /path/to/ld] [--require-cert FUNCTION[@RULE] CERT]' \
-        'c100 serve --project DIR --session NAME [--extend] [--watch] [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
+        'c100 serve --project DIR --session NAME [--extend] [--watch] [--locked PINS] [--async NAME | --native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
         'c100 watch FILE [--extend] [--root DIR] [--locked PIN] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 watch --project DIR [--extend] [--locked DIR] [--async NAME | --native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 client NAME COMMAND [ARG ...]' \
@@ -597,8 +597,18 @@ EOF
         read -r op backend options <<EOF
 $actions
 EOF
+        session_task=
+        case $options in
+            '23 '*)
+                read -r start taskarg inputmode inputarg options <<EOF
+$options
+EOF
+                pick "$taskarg" "$@"; session_task=$selected ;;
+        esac
         if [ -n "$options" ]; then live_guard "$@"; fi
-        if [ "$backend" = 0 ]; then
+        if [ -n "$session_task" ]; then
+            set -- --async "$session_task"
+        elif [ "$backend" = 0 ]; then
             set --
         else
             pick "$backend" "$@"; llc=$selected

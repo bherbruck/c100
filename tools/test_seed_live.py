@@ -2812,6 +2812,94 @@ i32 bad(i32 n){return n/0;}
             assert not request("reload", "1")["ok"]
             assert request("start", "guarded")["generation"] == 1
             assert request("drain")["value"] == 42
+
+        # A selected task replaces the synchronous main requirement. It
+        # never starts implicitly or provides a script for future clients.
+        project = ["--project", root, "--session", name]
+        selector = ["--async", "read_1"]
+        body = (examples / "midpoint.c100").read_text().split("i32 main()", 1)[0] + """
+async u32 read_1(){
+    await yield_now();
+    match(await read_byte()){
+        Some(b)=>{return cast<u32>(b);}
+        None=>{return 256;}
+    }
+}
+async i32 other(){return 7;}
+async bool flag(){return true;}
+async i32 argument(i32 n){return n;}
+i32 tick(i32 n){return n+1;}
+"""
+        save(src, body)
+        native = ["--native", "/missing/llc", "/missing/ld"]
+        for flags in (["--async"], ["--async", ""], ["--async", "a.b"], [*selector, *selector],
+                      [*selector, *native], [*native, *selector], [*selector, "--input-hex", "00"],
+                      [*selector, "--stdin"]):
+            bad = subprocess.run([cli, "serve", *project, *flags], env=offline, timeout=6, capture_output=True)
+            assert bad.returncode == 2 and not bad.stdout, (flags, bad)
+        bad = subprocess.run([cli, "serve", *args, *selector], env=offline, timeout=6, capture_output=True)
+        assert bad.returncode == 2 and not bad.stdout
+        for flags in ([], ["--async", "flag"], ["--async", "absent"], ["--async", "argument"],
+                      ["--async", "tick", "--watch"]):
+            bad = subprocess.run([cli, "serve", *project, *flags], env=offline, timeout=6, capture_output=True)
+            assert bad.returncode == 1 and json.loads(bad.stdout)["diagnostics"][0]["code"] == (
+                "E0400" if flags else "E0301"), bad
+        with serve(*project, *selector, "--extend"):
+            assert not request("status").get("pending")
+            handle = request("handle", "read_1")["handle"]
+            assert request("step", "tick")["value"] == 1
+            assert request("start", handle, "--input-hex", "ff")["generation"] == 1
+            save(src, body.replace("read_1", "gone") + "i32 main(){return 0;}")
+            assert request("reload", "1")["error"] == "busy"
+            assert request("drain")["value"] == 255
+            assert not request("reload", "1", "--async", "other")["ok"]
+            rejected = request("reload", "1")
+            assert rejected["revision"] == 1 and rejected["diagnostics"][0]["code"] == "E0400"
+            assert request("start", handle, "--input-hex", "00")["generation"] == 1
+            assert request("drain")["value"] == 0
+            save(src, body.replace("return 256", "return 257"))
+            assert request("reload", "1")["revision"] == 2
+            assert request("reload", "1")["error"] == "stale revision"
+            assert request("step", "tick")["value"] == 2
+            assert request("start", handle)["generation"] == 2
+            assert request("drain")["value"] == 257
+            assert request("start", "other")["generation"] == 2
+            assert request("drain")["value"] == 7
+
+        # Entry bodies can change under a lock. A dependency edit
+        # requires explicit renewal before queued work can use its bytes.
+        helper = "module lib; pub u32 fallback(){return 256;}"
+        save(lib, helper)
+        watched = body.replace("module demo;", "module demo; import lib;")
+        save(src, watched.replace("return 256", "return lib.fallback()"))
+        task_pins = root / "task pins"
+        task_proof = root / "task proof"
+
+        def issue_task_lock(path):
+            subprocess.run([cli, "lock", "--project", root, "--entry", *selector, "-o", path],
+                           check=True, timeout=10)
+
+        issue_task_lock(task_pins)
+        subprocess.run([cli, "prove", src, "--certify", "midpoint", "-o", task_proof],
+                       check=True, timeout=10)
+        with serve(*project, "--require-cert", "midpoint", task_proof, "--locked", task_pins,
+                   "--watch", *selector):
+            assert request("start", "read_1", "--input-hex", "2a")["pending"]
+            save(lib, helper.replace("return 256", "return 259"))
+            update("queued", 1, 1)
+            assert request("drain")["value"] == 42
+            assert update("rejected", 2, 1)["diagnostics"][0]["code"] == "E0304"
+            assert request("start", "read_1")["generation"] == 1
+            fresh = root / "next task pins"
+            issue_task_lock(fresh)
+            (fresh / "main.c100.lock").replace(task_pins / "main.c100.lock")
+            update("queued", 2, 1)
+            assert request("drain")["value"] == 256
+            update("active", 3, 2)
+            assert request("start", "read_1")["generation"] == 2
+            assert request("drain")["value"] == 259
+            task_proof.unlink()
+            assert update("rejected", 4, 2)["diagnostics"][0]["code"] == "E0700"
     print("Named async sessions passed peer handoff, pinning, rollback and worker cleanup")
 
 
