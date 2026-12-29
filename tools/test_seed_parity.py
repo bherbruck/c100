@@ -705,6 +705,28 @@ def compare_index(zero, cli, source, origin, totals, flags=()):
     return expected
 
 
+def array_capacity(zero, stream, cli, source):
+    """Track the installed parameter budget separately from language errors."""
+    probes = []
+    for cells in (2047, 2048, 2049, 4096):
+        data = f"module app; void f(u8[{cells}] a){{}}".encode()
+        source.write_bytes(data)
+        revision, reference = check([zero, "check", source, "--json"])
+        assert reference is None and revision
+        actual = check([stream, "--check"], data)
+        expected = None if cells <= 2048 else ("E0200", 19, 21)
+        assert actual == expected, (cells, actual)
+        if cli:
+            messages = []
+            observed = check([cli, "check", source, "--json"], primary=messages)
+            assert observed == (revision, actual), (cells, observed)
+            if actual:
+                assert messages == [f"Exceeded cells per array (limit 2048, requested {cells})"]
+        probes.append(dict(cells=cells, sha256=hashlib.sha256(data).hexdigest(),
+                           reference=reference, standalone=list(actual) if actual else None))
+    return probes
+
+
 def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     index = Counter()
     tasks = Counter()
@@ -781,6 +803,8 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     print(sum(counts.values()), "isolated files and module literals", json.dumps(counts, sort_keys=True))
     report = dict(schema=1, installedCLI=bool(cli), corpusSHA256=corpus.hexdigest(),
                   inputs=sum(counts.values()), counts=counts, gaps=gaps, groups=groups)
+    report["arrayCapacity"] = array_capacity(zero, stream, cli, source)
+    print("Array parameter probes: both accept 2047 and 2048, only stage zero accepts 2049 and 4096")
     if cli:
         assert index["modules"] == counts["accepted"]
         print("Checked bindings", json.dumps(index, sort_keys=True))
@@ -843,6 +867,8 @@ def enforce_baseline(previous, report):
                     report["groups"].get(group), ("accepted", "rejected"))
         if report["revisionMismatches"] > previous["revisionMismatches"]:
             raise SystemExit("More import revision mismatches")
+    if "arrayCapacity" in previous and previous["arrayCapacity"] != report.get("arrayCapacity"):
+        raise SystemExit("Array capacity observations changed")
     if "messageDifferences" in previous:
         if "messageDifferences" not in report:
             raise SystemExit("Missing primary diagnostic difference inventory")
