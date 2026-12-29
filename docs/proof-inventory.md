@@ -825,6 +825,34 @@ two index bounds. Standalone-only proofs rise from 115 to 138.
 The additional cases include loop counters bounded by earlier checks
 in `certCheckCalls` and `affCheck`.
 
+### Entry guards, signed distances and negation
+
+A normal return from a direct pure call can preserve one checked entry
+predicate. It must be the only new fact at entry, and must require that
+one or two signed integer snapshots are nonnegative. The first call
+retains its precondition obligation. If a later call requires
+`x+3 >= 0`, the prior bound on `x` suffices after the addition checks
+for overflow. Taking a path that skipped the first call, replacing the
+argument, or changing the conjunction to a disjunction removes that
+justification.
+
+A selected `a <= b` proves the sign of `b-a` after successful
+subtraction. Only strict ordering excludes zero when using the
+difference as a divisor. Similarly, `-(-x)` recovers the original
+operand only if the inner negation succeeds. The checker requires a
+known destination range for the recovered operand. A narrower cast
+can introduce a new minimum, so `-cast<i8>(-x)` can still trap at
+`x=128` for an `i16` input.
+
+These rules discharge another 24 obligations on the same `8ba14685`
+input. All 24 match stage zero. The standalone checker now proves
+5,161 of 10,017 visits, with five refuted and 4,851 unknown. Of 69
+stage-zero-only proofs, 55 concern overflow, four preconditions, six
+division checks, two casts and two index bounds. The standalone-only
+count remains 138. The `entry_guards` cases check skipped calls,
+disjunctions, equal operands, changed widths and the source spans
+of the original preconditions and traps.
+
 ### Running the inventory comparisons
 
 Pass `--tools` to the inventory test to compare every C100 tool and

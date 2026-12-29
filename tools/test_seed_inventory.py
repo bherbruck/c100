@@ -2002,6 +2002,70 @@ u64 sign(i64 n){return cast<u64>(n%10);}
                 assert checks[-1]["status"] == "proved", (m, a, b, c)
 
 
+def entry_guards(path, compare, cli, zero, traps):
+    source = """module pre;
+i32 both(i32 x,i32 y) #requires(x>=0 && y>=0){return x;}
+i32 same(i32 x,i32 y){i32 a=both(x,y);return both(x+3,y);}
+i32 reversed(i32 x,i32 y){i32 a=both(x,y);return both(3+y,x);}
+i32 opposite(i32 x,i32 y){i32 a=both(x,y);return both(x-1,y);}
+i32 other(i32 x,i32 y,i32 z){i32 a=both(x,y);return both(z,y);}
+i32 branch(bool run,i32 x,i32 y){if(run){i32 a=both(x,y);}return both(x,y);}
+i32 write(i32 x,i32 y){i32 a=both(x,y);x= -1;return both(x,y);}
+i32 weak(i32 x,i32 y) #requires(x>=0 || y>=0){return y;}
+i32 choice(i32 x,i32 y){i32 a=weak(x,y);return both(x,y);}
+u64 ordered(i32 x,i32 y){if(y<x){return 0;}return cast<u64>(y-x);}
+u64 wrong(i32 x,i32 y){if(y<x){return 0;}return cast<u64>(x-y);}
+u64 revised(i32 x,i32 y){if(y<x){return 0;}y=0;return cast<u64>(y-x);}
+i32 division(i32 x,i32 y){if(y<x){return 0;}return 5/(y-x);}
+i32 strict(i32 x,i32 y){if(y<=x){return 0;}return 5/(y-x);}
+i32 triple(i32 x){return -(-(-x));}
+i8 narrow(i16 x){return -cast<i8>(-x);}
+"""
+    path.write_text(source)
+
+    def rows(data, fn):
+        return [g for g in data["obligations"] if g["function"] == fn]
+
+    for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
+        results = compare(path, *flags, status=int(bool(flags)))
+        for data in results:
+            for fn in ("same", "reversed"):
+                entry, addition, next_call = rows(data, fn)
+                assert entry["enforcement"] == addition["enforcement"] == mode
+                assert next_call["status"] == "proved"
+                graph = data["inventory"]["formulas"]
+                facts = checks.chain(graph, graph["roots"][next_call["id"]-1])
+                assert any(f["role"] == "callee-requires" and f["source"]["start"] == entry["start"]
+                           and f["basis"] == entry["clause"] for f in facts)
+            for fn in ("opposite", "other", "branch", "write", "choice", "wrong", "revised", "narrow"):
+                assert rows(data, fn)[-1]["enforcement"] == mode, fn
+            assert [g["status"] for g in rows(data, "ordered")] == ["unknown", "proved"]
+            assert rows(data, "division")[1]["enforcement"] == mode
+            assert rows(data, "strict")[1]["status"] == "proved"
+            assert [g["status"] for g in rows(data, "triple")] == ["unknown", "proved", "proved"]
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+
+    for call in ("same -1 0", "same 2147483647 0", "opposite 0 0", "other 1 1 -1",
+                 "branch false -1 1", "write 1 1", "choice 1 -1", "wrong 1 2", "ordered -2147483648 1",
+                 "revised 1 2", "division 1 1", "triple -2147483648", "narrow 128"):
+        runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True, timeout=15)
+                for cc in (cli, zero)]
+        assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr, call
+        trap = re.fullmatch(rb"(T0001|T0002|T0004|T0009) at \[(\d+),(\d+)\)", runs[0].stderr.strip())
+        assert trap, call
+        for data in results:
+            spans = [g["clause"] if trap[1] == b"T0004" and g["kind"] == "requires" else g
+                     for g in rows(data, call.split()[0]) if g["enforcement"] == "blocked"]
+            assert any((s["start"], s["end"]) == (int(trap[2]), int(trap[3])) for s in spans), call
+
+    for expr, code, fn, site in (("same(-1,1)", b"T0004", "both", "#requires(x>=0 && y>=0)"),
+                                 ("triple(-2147483648)", b"T0001", "triple", "-x")):
+        start = source.index(site, source.index("i32 " + fn + "("))
+        result = traps(source + "i32 main(){return " + expr + ";}", code)
+        assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
+
+
 def guarded_offsets(path, compare, cli, zero, traps):
     # A guard can cross a pure helper boundary in either direction, but
     # needs the same range and operands on every path reaching its use.
@@ -2876,6 +2940,7 @@ def exercise(folder, cli, zero):
     guarded_offsets(path, compare, cli, zero, traps)
     nested_casts(path, compare, cli, zero, traps)
     paired_guards(path, compare, cli, zero, traps)
+    entry_guards(path, compare, cli, zero, traps)
 
     # An exact array extent, the lengths of its projected views and
     # fresh payloads from each read are distinct pieces of evidence.
