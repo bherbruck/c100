@@ -25897,7 +25897,7 @@ bool ivUnitStep(i32 t) {
     i32 b=io_get(RIGHT,t);
     i32 ty=valueType(t);
     if (kind(a)!=ID || kind(b)!=INT || integerWidth(ty)==0 || magnitude(b,0)!=1) { return false; }
-    i32 x=io_get(VM_MID,io_get(LEFT,a));
+    i32 x=ivReadValue(io_get(LEFT,a),ty);
     if (x<=0 || ivTerm(x,0)!=IV_VAR || ivTerm(x,4)!=ty || ivTerm(x,3)!=iv(IV_CONTEXT)) { return false; }
     i32 f=iv(IV_CHAIN);
     while (f!=0) {
@@ -25986,6 +25986,40 @@ i64 ivSmallUpper(i32 ref,i32 depth) {
     return -1;
 }
 
+// Compare mathematical sums and products, retaining operand order.
+// Variable identity is the exact term, never a source spelling. Two
+// independent memory reads therefore cannot share a successful guard.
+bool ivSameMath(i32 x,i32 y,i32 depth) {
+    if (ivSameValue(x,y)) { return true; }
+    i32 op=ivTerm(x,0);
+    if (depth>=3 || (op!=43 && op!=42) || ivTerm(y,0)!=op) { return false; }
+    return ivSameMath(ivTerm(x,1),ivTerm(y,1),depth+1) &&
+        ivSameMath(ivTerm(x,2),ivTerm(y,2),depth+1);
+}
+
+// A previous successful runtime guard must dominate this site. Compare
+// both endpoints with the destination type. Limit the path search even
+// for large straight-line functions containing repeated expressions.
+bool ivEarlierGuard(i32 ty,i32 ref) {
+    i32 f=iv(IV_CHAIN);
+    i32 left=32;
+    while (f!=0 && left>0) {
+        i32 test=ivFact(f,1);
+        if (ivFact(f,0)==IV_SAFE && ivFact(f,7)==1 &&
+            ivFact(f,5)==iv(IV_CONTEXT) && ivFact(f,6)==iv(IV_OWNER) && ivTerm(test,0)==AND) {
+            i32 lo=ivTerm(test,1);
+            i32 hi=ivTerm(test,2);
+            if (ivTerm(lo,0)==LE && ivTerm(hi,0)==LE &&
+                ivTerm(ivTerm(lo,1),0)==IV_LOW && ivTerm(ivTerm(lo,1),4)==ty &&
+                ivTerm(ivTerm(hi,2),0)==IV_HIGH && ivTerm(ivTerm(hi,2),4)==ty &&
+                ivTerm(lo,2)==ivTerm(hi,1) && ivSameMath(ref,ivTerm(hi,1),0)) { return true; }
+        }
+        left=left-1;
+        f=ivFact(f,4);
+    }
+    return false;
+}
+
 // This decision applies only to the paired inequalities from ivBound.
 // Keep those inequalities in the published graph, including on success.
 bool ivFits(i32 t,i32 predicate) {
@@ -26003,6 +26037,7 @@ bool ivFits(i32 t,i32 predicate) {
     }
     i32 ref=ivTerm(upper,1);
     if (ivRangeFits(ty,ref)) { return true; }
+    if ((op==43 || op==42) && ivEarlierGuard(ty,ref)) { return true; }
     if (op==45) { return false; }
     if (op==43 && ivSpace(ty,ref,0)) { return true; }
     if (op==CAST && integerWidth(ty)==64 && ivLower(ref,0)) { return true; }
@@ -26720,7 +26755,17 @@ bool ivInside(i32 index,i32 extent) {
         ivTick();
         i32 test=ivFact(f,1);
         if (ivFact(f,0)==IV_SOURCE && ivFact(f,7)!=0 && ivTerm(test,0)==60 &&
-            ivTerm(test,1)==index && ivSpace(USIZE,ivTerm(test,2),extent)) { return true; }
+            ivTerm(test,1)==index) {
+            i32 limit=ivTerm(test,2);
+            if (ivSpace(USIZE,limit,extent)) { return true; }
+            // Zero is the unit-step query. A strict comparison with a
+            // bounded expression permits incrementing the counter. It
+            // cannot justify an access to an unrelated slice.
+            if (extent==0 && ivTerm(limit,0)==43) {
+                IvCap cap=ivUnsignedBound(limit,0);
+                if (cap.known && cap.high<=literalLimit(USIZE,0)) { return true; }
+            }
+        }
         f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
     }
     return false;
@@ -27450,7 +27495,7 @@ i32 ivExpr(i32 t,i32 depth) {
             if (ivLiteral(test)==1) { return ivOp(45,end,offset); }
             // An unknown projection still has a fixed length after
             // its guard. Never substitute the longer parent extent.
-            if (ivLiteral(test)!=0 && sliceType(ty) && integerWidth(element(ty))!=0) {
+            if (ivLiteral(test)!=0 && sliceType(ty) && (integerWidth(element(ty))!=0 || floatType(element(ty)))) {
                 return ivNew(IV_VAR,-9,t,ty,t);
             }
         }
@@ -27534,10 +27579,13 @@ i32 ivExpr(i32 t,i32 depth) {
         i32 test=ivBound(ty,x);
         // A checked integer expression can have an opaque origin (for
         // example a capture or match binding). Use a fresh typed value
-        // for this conversion only. Keep the source expression's own
-        // guards, and never attach a value fact to the original binding.
+        // for this evaluation. An unsigned widening keeps that value
+        // available to the enclosing expression. Never attach a value
+        // fact to the original binding or to another evaluation.
         if (op==CAST && x==0 && integerWidth(valueType(b))!=0 && iv(IV_OWNER)==iv(IV_CONTEXT)) {
-            test=ivBound(ty,ivNew(IV_VAR,-12,b,valueType(b),b));
+            i32 fresh=ivNew(IV_VAR,-12,b,valueType(b),b);
+            test=ivBound(ty,fresh);
+            if (integerWidth(valueType(b))>0 && integerWidth(ty)>integerWidth(valueType(b))) { x=fresh; }
         }
         if (op==45) { ivGuard(t,IV_ADD,test); }
         else { ivGuard(t,IV_CAST,test); }
@@ -27710,11 +27758,12 @@ void ivCounter(i32 root) {
     set(VM_MID,name,ivNew(IV_VAR,-7,t,valueType(t),t));
 }
 
-// Keep at most eight integer locals. Skip all exclusive loans and
-// mutable parameters. Never carry a starting value into an arbitrary
-// iteration. Two cells per tracked local per nesting level fit in the
+// Track up to 64 integer bindings without exclusive loans. A loop
+// starts with fresh terms for all values the body can assign.
+// Two cells per tracked binding per nesting level fit in the
 // 768-cell range beginning at 192, before the per-function table.
-const i32 IV_LOCAL_A=28;
+// Binding tokens use the 64 cells after the branch stack [192,960).
+const i32 IV_LOCAL_A=960;
 const i32 IV_NLOCALS=36;
 const i32 IV_LEVEL=37;
 bool ivTracks(i32 name) {
@@ -27731,6 +27780,24 @@ void ivFreshLocals() {
         set(VM_MID,iv(IV_LOCAL_A+j),0);
         j=j+1;
     }
+}
+// A tracked integer has no exclusive loans. Its only writes are
+// declarations and direct assignments. Forget every potential write,
+// including both arms and nested loops, before checking the header.
+// A large body falls back to forgetting all locals. This scan is
+// separate from the proof search and never guesses at a missing end.
+void ivLoopLocals(i32 header) {
+    if (iv(IV_NLOCALS)==0) { return; }
+    i32 token=ivEvent(header,1);
+    i32 i=header+1;
+    while (i<=ivFn(iv(IV_CONTEXT),3) && i-header<=1024) {
+        i32 op=ivEvent(i,0);
+        i32 name=ivEvent(i,1);
+        if (op== -2 && name==token) { return; }
+        if ((op== -7 || op== -4) && ivTracks(name)) { set(VM_MID,name,0); }
+        i=i+1;
+    }
+    ivFreshLocals();
 }
 void ivLocals(i32 f) {
     ivSet(IV_NLOCALS,0);
@@ -27757,13 +27824,30 @@ void ivLocals(i32 f) {
         }
         if (op== -4 && io_get(VM_LOW,t)==1 && io_get(ARITY,t)==0 &&
             integerWidth(bindingType(t))!=0) {
-            if (activeCount==8) { return; }
+            if (activeCount==64) { return; }
             ivSet(IV_LOCAL_A+activeCount,t);
             activeCount=activeCount+1;
         }
         i=i+1;
     }
     if (!loop || level!=0 || deepest*activeCount>384) { return; }
+    // A by-value unsigned parameter may be an index or mutable counter.
+    // Track its current value separately from its entry value. Keep the
+    // original locals even if there is no room for additional parameters.
+    i32 s=ivFn(f,0);
+    if (kind(s)==ID && !asyncDecl(s)) {
+        i32 p=firstType(s);
+        i32 remaining=io_get(ARITY,s);
+        while (remaining>0 && activeCount<64 && deepest*(activeCount+1)<=384) {
+            i32 name=typeEnd(p)+1;
+            if (io_get(VM_LOW,name)==1 && integerWidth(bindingType(name))>0) {
+                ivSet(IV_LOCAL_A+activeCount,name);
+                activeCount=activeCount+1;
+            }
+            p=nextType(p);
+            remaining=remaining-1;
+        }
+    }
     ivSet(IV_NLOCALS,activeCount);
     ivFreshLocals();
 }
@@ -27840,8 +27924,8 @@ void ivBindInputs(i32 s,bool straight) {
         i32 ty=bindingType(binding);
         if (floatType(ty)) { ivSet(IV_FLOAT,1); }
         if (integerWidth(ty)!=0 || ty==BOOL || enumType(ty) || tagged(ty) ||
-            (sliceType(ty) && (integerWidth(element(ty))!=0 || recordType(element(ty))))) {
-            bool assigned=straight && io_get(VM_LOW,binding)==1 && integerWidth(ty)!=0;
+            (sliceType(ty) && (integerWidth(element(ty))!=0 || recordType(element(ty)) || floatType(element(ty))))) {
+            bool assigned=(straight || ivTracks(binding)) && io_get(VM_LOW,binding)==1 && integerWidth(ty)!=0;
             if (assigned || io_get(VM_LOW,binding)==0 || (ty==BOOL && io_get(VM_LOW,binding)==2)) {
                 i32 entry=ivNew(IV_VAR,n,p,ty,binding);
                 set(VM_MID,binding,entry);
@@ -27986,7 +28070,7 @@ void ivAnalyze(i32 f) {
             ivRecord(t,t,IV_INIT,initial,0,0);
             if (recent!=0) { set(VM_MID,recent,0); }
             ivSet(IV_CHAIN,saved);
-            ivFreshLocals();
+            ivLoopLocals(i);
             i32 header=ivExpr(root,0);
             // The executable invariant guard precedes every condition,
             // including the final false test. Never assume it on entry.
@@ -28002,7 +28086,7 @@ void ivAnalyze(i32 f) {
             if (iv(IV_NLOCALS)==0) { ivCounter(root); }
             else {
                 ivForgetRead();
-                if (i-2<ivFn(f,2) || ivEvent(i-2,0)!=INVARIANT) { ivFreshLocals(); }
+                if (i-2<ivFn(f,2) || ivEvent(i-2,0)!=INVARIANT) { ivLoopLocals(i-1); }
             }
         }
         if (op==0 && root==t && kind(root)==INDEX) { ivSet(IV_PLACE,root); }
@@ -28176,7 +28260,9 @@ void ivType(i32 ty,bool atomType) {
         /* "exclusive": */ irText2(8562415666223526562,954725); ivBool(mutableSlice(ty));
         /* ,"element":" */ irText2(8421053378525221164,564514);
         if (recordType(element(ty))) { docQualified(element(ty)-STRUCT_BASE); }
-        else { i32 ignored=ivIntegerName(element(ty)); }
+        else { if (element(ty)==F32) { /* f32 */ irText(825830); }
+        else { if (element(ty)==F64) { /* f64 */ irText(858982); }
+        else { i32 ignored=ivIntegerName(element(ty)); } } }
         irByte(34); irByte(125);
         return;
     }
