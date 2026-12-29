@@ -860,3 +860,5 @@ if [ -n "${C100_OPT:-}" ]; then
     chmod a+rx "$root/opt"
     exercise_cli "$root/optimized" 1 -v "$root/opt:/bin/opt:ro"
 fi
+# Exercise the real issue 4 layouts against a separate, audited ABI caller.
+sh .github/installed-transform.sh "$root" "$image"
