@@ -2127,17 +2127,49 @@ def exercise(folder, cli, zero):
     print("Standalone obligation inventory, strict and zero budgets, typed sites, formulas and locked imports passed")
 
 
-def compiler_report(cli):
+def proofs(doc):
+    return occurrences({"obligations": [g for g in doc["obligations"] if g["status"] == "proved"]})
+
+
+def compare_tool(path, cold, new):
+    # Both must select the same operations, even when their
+    # branch traversal generates different numbers of checks.
+    def selected(doc):
+        return Counter(row[:-1] for row in sites(doc).elements())
+    assert selected(cold) == selected(new), (path, selected(cold)-selected(new),
+                                             selected(new)-selected(cold))
+    for established, peer in ((cold, new), (new, cold)):
+        denied = occurrences({"obligations": [g for g in peer["obligations"]
+                                              if g["status"] == "refuted"]})
+        overlap = proofs(established) & denied
+        assert not overlap, (path, "proved and refuted", overlap)
+    return {
+        "stageZeroOnly": sum((occurrences(cold)-occurrences(new)).values()),
+        "standaloneOnly": sum((occurrences(new)-occurrences(cold)).values()),
+        "stageZeroOnlyProved": sum((proofs(cold)-proofs(new)).values()),
+        "standaloneOnlyProved": sum((proofs(new)-proofs(cold)).values()),
+    }
+
+
+def compiler_report(cli, zero):
     """Check source-level joins at scale, including the upper VM bank columns."""
     checks.CC = cli
-    inv = checks.report(ROOT/"compiler/seed.c100", timeout=120)["inventory"]
+    path = ROOT/"compiler/seed.c100"
+    new = checks.report(path, timeout=120)
+    inv = new["inventory"]
+    result = subprocess.run([zero, "prove", path, "--json"], cwd=ROOT, capture_output=True, timeout=120)
+    assert result.returncode == 0, (result.stderr[:300], result.stdout[:300])
+    cold = json.loads(result.stdout)
+    assert cold["inventory"]["symbolic"] == checks.tally(cold["obligations"])
+    delta = compare_tool(path, cold, new)
     graph = inv["formulas"]
     assert graph["nodeLimit"] == 288000 and graph["omitted"] == 0
     assert len(graph["terms"]) > 131072 and len(graph["facts"]) > 0
     assert inv["siteCounts"]["generated"] and inv["symbolic"]["total"]
     print(json.dumps({"tree": "compiler as ordinary source", "sites": inv["siteCounts"],
                       "terms": len(graph["terms"]), "facts": len(graph["facts"]),
-                      "symbolic": inv["symbolic"]}))
+                      "standalone": inv["symbolic"], "stageZero": cold["inventory"]["symbolic"],
+                      "changes": delta}))
     # Each check adds 32 NOT nodes. Reach the term limit before any
     # other table fills and ensure no partial graph escapes.
     with TemporaryDirectory() as tmp:
@@ -2164,9 +2196,6 @@ def tooling_report(cli, zero, baseline):
     changes = Counter()
     files = {}
 
-    def proofs(doc):
-        return occurrences({"obligations": [g for g in doc["obligations"] if g["status"] == "proved"]})
-
     with TemporaryDirectory() as tmp:
         # Only rounding imports a local tool. Exposing the checkout as
         # the project root would also shadow the installed std directory.
@@ -2190,23 +2219,7 @@ def tooling_report(cli, zero, baseline):
                 reports[name] = data
             cold = reports["stageZero"]
             new = reports["standalone"]
-            # Both must select the same operations, even when their
-            # branch traversal generates different numbers of checks.
-            def selected(doc):
-                return Counter(row[:-1] for row in sites(doc).elements())
-            assert selected(cold) == selected(new), (path, selected(cold)-selected(new),
-                                                     selected(new)-selected(cold))
-            for established, peer in ((cold, new), (new, cold)):
-                denied = occurrences({"obligations": [g for g in peer["obligations"]
-                                                      if g["status"] == "refuted"]})
-                overlap = proofs(established) & denied
-                assert not overlap, (path, "proved and refuted", overlap)
-            delta = {
-                "stageZeroOnly": sum((occurrences(cold)-occurrences(new)).values()),
-                "standaloneOnly": sum((occurrences(new)-occurrences(cold)).values()),
-                "stageZeroOnlyProved": sum((proofs(cold)-proofs(new)).values()),
-                "standaloneOnlyProved": sum((proofs(new)-proofs(cold)).values()),
-            }
+            delta = compare_tool(path, cold, new)
             if baseline:
                 old = reports["baseline"]
                 delta.update(gained=sum((proofs(new)-proofs(old)).values()),
@@ -2319,5 +2332,5 @@ if __name__ == "__main__":
     if args.benchmarks:
         coverage(args.cli.resolve(), args.zero.resolve(), None, "bench")
     if args.tools:
-        compiler_report(args.cli.resolve())
+        compiler_report(args.cli.resolve(), args.zero.resolve())
         tooling_report(args.cli.resolve(), args.zero.resolve(), args.baseline.resolve() if args.baseline else None)

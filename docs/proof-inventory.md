@@ -394,7 +394,9 @@ python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100
 
 The `--tools` test also runs `c100 prove compiler/seed.c100 --json` on
 the compiler as ordinary source. It checks every formula and site
-reference, reconciles counts and requires zero omitted roots. A
+reference, reconciles counts and requires zero omitted roots. Both
+checkers must select the same source sites. A proof in one and a
+refutation for the same occurrence in the other fail the test. A
 separate generated program must fail at term 256,001 with E0200
 and no partial graph.
 
