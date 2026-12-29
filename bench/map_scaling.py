@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 
-from pool import digest, instrument, summary
+from pool import digest, instrument, native_tools, summary
 
 HERE = Path(__file__).resolve().parent
 CASES = {"tiny": [0]*3, "copy": [0]*256, "uniform": [128]*256, "skew": [0]*255+[32768]}
@@ -110,8 +110,9 @@ def build(args, root, report):
         report["unsupported"]["stage0_intervals"] = "Native process only, no batch timer"
     elif not args.standalone_only:
         report["unsupported"]["stage0"] = "No stage zero supplied"
-    for tool in ("opt", "llc", "ld"):
-        report["tools"][tool] = version(tool)
+    tools = native_tools()
+    for tool, executable in tools.items():
+        report["tools"][tool] = version(executable)
     for case in CASES:
         for width in WIDTHS:
             key = f"{case}-{width}"
@@ -132,13 +133,13 @@ def build(args, root, report):
             for mode in ("fast", "full"):
                 module = timed
                 if mode == "full":
-                    module = subprocess.check_output(["opt", "-passes=default<O2>", "-S", "-o", "-", "-"],
+                    module = subprocess.check_output([tools["opt"], "-passes=default<O2>", "-S", "-o", "-", "-"],
                                                      input=module, timeout=90)
                 obj = root/"map.o"
                 exe = root/(key+"-"+mode)
-                subprocess.run(["llc", "-O=2", "-filetype=obj", "-o", obj, "-"],
+                subprocess.run([tools["llc"], "-O=2", "-filetype=obj", "-o", obj, "-"],
                                input=module, timeout=90, check=True)
-                subprocess.run(["ld", "-static", "--build-id=none", "-e", "_start", obj, "-o", exe],
+                subprocess.run([tools["ld"], "-static", "--build-id=none", "-e", "_start", obj, "-o", exe],
                                timeout=30, check=True)
                 programs[mode] = exe
             for tag, exe in programs.items():
