@@ -384,7 +384,7 @@ The compiler checks every root and its imports before emitting Markdown.
 It prints original signatures, adjacent line comments, generic parameters,
 error alternatives and inferred effects. Async functions list creation
 and poll effects separately. Generic declarations appear once even with
-several specializations. Unused synchronous templates receive syntax
+several specializations. Unused templates receive syntax
 checks. The compiler checks each concrete use when it instantiates
 the template.
 
@@ -2159,8 +2159,25 @@ and published effects of ordinary functions before publication. Calls
 retain the last checked code and handles if any check fails. Project
 locks, required proofs and the rule against reloading during a pending
 task still apply. [Native patches](seed-live-native.md#function-level-publication)
-replace the private instances and their direct callers together. Async
-templates remain unsupported in both engines.
+replace the private instances and their direct callers together.
+
+Interpreted sessions also support async templates. Try this file with
+`start answer`, `poll` and `drain` to get 42.
+
+~~~c100
+module jobs;
+async T pause<T>(T x){await yield_now();return x;}
+async i32 answer(){return await pause::<i32>(42);}
+~~~
+
+The trace keeps `function_id` at the selected root. A private task's
+`slot` follows all ordinary declarations in specialization discovery
+order. It identifies a body within this generation only. For example,
+`pause::<i32>` runs in slot 2 here, but `start @2` fails. Watched named
+sessions queue edits while a task is pending. On drain, the old code
+finishes before checking the latest save. The VM benchmark accepts the
+same concrete roots. Native live and native edit benchmarks reject
+async templates even when unused.
 
 Run the shared syntax and live rollback tests against an installed
 compiler from a checkout. The live test compares the rejection code

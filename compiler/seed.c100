@@ -14023,18 +14023,33 @@ void livePrepare(i32 pos) {
     jobSet(LIVE_PC,vmHere()-1);
 }
 
+// Resolve slots only for a reply, never per instruction or per drained
+// dispatch. Private instances follow ordinary declarations in discovery
+// order, as for native trap owners. They have no command handles.
+i32 liveTaskSlot(i32 which) {
+    i32 count=jobGet(LIVE_COUNT);
+    i32 index=0;
+    while (index<count) {
+        if (jobGet(LIVE_NAMES+index)==which) { return liveHandle(index+1); }
+        index=index+1;
+    }
+    i32 item=reg(INSTANCE_HEAD);
+    while (item!=0) {
+        index=index+1;
+        if (io_get(VALUE,item)==which) { return index; }
+        item=io_get(OPERAND,item);
+    }
+    return 0;
+}
+
 // Mailbox 14..20 holds lifecycle, generation, root, dispatched symbol,
-// task serial and two clock limbs. Only resolve a public slot when a
-// response is needed, never per instruction or per drained dispatch.
+// task serial and two clock limbs.
 void liveProgress(bool pending) {
     if (pending) { /* ,"pending":true */ irText2(7484321941381976364,3501981506850); }
     else { /* ,"pending":false */ irText2(7484321941381976364,448183263665442); }
     /* ,"generation": */ irText2(8413791931258753324,15642376169); irNum(liveRead(15));
     /* ,"function_id": */ irText2(8058016288103567660,2002203078638); irNum(liveRead(16));
-    i32 which=liveRead(17);
-    i32 index=0;
-    while (index<jobGet(LIVE_COUNT) && jobGet(LIVE_NAMES+index)!=which) { index=index+1; }
-    /* ,"slot": */ irText(32804646634180908); irNum(liveHandle(index+1));
+    /* ,"slot": */ irText(32804646634180908); irNum(liveTaskSlot(liveRead(17)));
     /* ,"task": */ irText(32804338447225132); irNum(liveRead(18));
     /* ,"clock": */ irText(4198954775231385900); irMagnitude(cast<u64>(liveRead(19))*RADIX+cast<u64>(liveRead(20)));
 }
@@ -33620,7 +33635,7 @@ void collectTemplates() {
             // The original template has no instructions. A negative
             // VM_END at its outer brace names the lexical closing brace.
             // Never relocate a graph with private calls or task slots.
-            if (polling) { reject(700,s); }
+            if (polling && !liveSupportsTasks()) { reject(700,s); }
             set(VM_END,opening,1-at());
             set(VM_FRAME,LIVE_SIMPLE,0);
             set(VM_FRAME,LIVE_MIXED,0);
