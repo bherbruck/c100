@@ -1,4 +1,20 @@
-# Run the offline source checks with C100
+# Run offline checks with C100
+
+## Installed compiler
+
+With the standalone installation on your path, run
+
+```sh
+c100 ci --plan
+c100 ci
+```
+
+The [installed checks](direct-dist.md#validate-the-installed-toolchain)
+use the C100 planner and compiler, LLVM and GNU ld. They need no C frontend,
+Make or Python. If you built the compiler with full optimization, add
+`--opt 2` to both commands so the rebuild uses the same profile.
+
+## Reference compiler and source distribution
 
 From the root of a trusted Linux x86-64 checkout, build stage zero once.
 The validation command runs in that checkout and uses its own compiler.
@@ -9,7 +25,7 @@ PATH='' build/c100 ci --plan
 build/c100 ci
 ```
 
-An extracted distribution already contains stage zero. Use a writable
+The reference distribution already contains stage zero. Use a writable
 copy for validation. The full run rebuilds the compiler and stages and
 produces an archive in `build/`. Leave source files stable during the run.
 The command stops at the first unsuccessful job. A failed run can leave

@@ -74,6 +74,20 @@ The build uses LLVM and GNU ld. Its `bin/c100` uses the self-hosted compiler.
 ../c100-next/bin/c100 test
 ```
 
+For the [installed validation suite](docs/direct-dist.md#validate-the-installed-toolchain),
+preview the jobs with `../c100-next/bin/c100 ci --plan` and run them with
+`../c100-next/bin/c100 ci`. This path uses C100's own planner, tests,
+proofs and compiler reproduction checks. Independent comparison and
+sanitizer jobs are listed under [source checks](docs/ci.md).
+
+To compare [serial and shared-memory maps](docs/direct-dist.md#run-a-scalar-map-on-shared-memory-threads)
+from the checkout, run the same two examples under both policies.
+
+```sh
+../c100-next/bin/c100 test --serial --opt 2 examples/parallel/batch.c100 examples/parallel/try_map.c100
+../c100-next/bin/c100 test --threads --opt 2 examples/parallel/batch.c100 examples/parallel/try_map.c100
+```
+
 ### First installation from source
 
 If you have no previous C100 installation, run the cold bootstrap once
