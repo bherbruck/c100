@@ -3507,7 +3507,18 @@ isize nativePin(usize stack,usize index,usize dest,ArgumentWord word,
     if (path==0 || fetch(path,0)!=47) { return 0; }
     isize fd=pin(path);
     if (fd<3) { return 0; }
+    // The successful Linux open bounds the NUL-terminated name. Only
+    // the exact final component ld.lld requests the ELF LLD protocol.
+    usize end=1;
+    usize leaf=1;
+    while (end<4096 && fetch(path,end)!=0) {
+        if (fetch(path,end)==47) { leaf=end+1; }
+        end=end+1;
+    }
     grant(dest,fd);
+    if (end==leaf+6 && fetch(path,leaf)==108 && fetch(path,leaf+1)==100 &&
+        fetch(path,leaf+2)==46 && fetch(path,leaf+3)==108 &&
+        fetch(path,leaf+4)==108 && fetch(path,leaf+5)==100) { return 2; }
     return 1;
 }
 

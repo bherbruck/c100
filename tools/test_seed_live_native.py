@@ -1562,6 +1562,51 @@ i32 trap(i32 n) #requires(n>=0){return outer(n)/n;}
     assert record.count('"/proc/self/fd/3"') == 3
 
 
+def llvm_linker(exe, folder, tools, lld):
+    """Exercise the explicit ELF driver, including patch rollback and pinning."""
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        root = Path(temp).resolve()
+        linker = root / "ld.lld"
+        linker.symlink_to(lld)
+        alternate = {**tools, "C100_LD": str(linker)}
+        source = root / "leaf.c100"
+        incremental(exe, source, alternate)
+        trace = source.with_suffix(".reuse").read_text()
+        assert trace.count('["ld", "--threads=1", "-static", "--fatal-warnings", '
+                           '"-o", "-", "/proc/self/fd/0"]') == 4
+        assert trace.count('["ld", "--threads=1", "-r", "-x", "--fatal-warnings", '
+                           '"-o", "-", "/proc/self/fd/0", "/proc/self/fd/3"]') == 3
+        guarded(exe, source, alternate)
+
+        # Select from the supplied basename once, even after retargeting
+        # the symlink. Verify old code survives a rejected replacement.
+        initial = "module leaf;i32 leaf(i32 n){return n+1;}"
+        source.write_text(initial)
+        with subprocess.Popen(native(exe, source, alternate), stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              cwd=root, text=True, env=ENV) as proc:
+            try:
+                assert json.loads(proc.stdout.readline())["revision"] == 1
+                linker.unlink()
+                linker.symlink_to("/bin/false")
+                source.write_text(initial.replace("+1", "+4"))
+                print("reload 1", file=proc.stdin, flush=True)
+                assert json.loads(proc.stdout.readline())["revision"] == 2
+                source.write_text(initial.replace("+1", "+false"))
+                out, err = proc.communicate("reload 2\ncall leaf 6\nquit\n", timeout=20)
+                bad, value = map(json.loads, out.splitlines())
+                assert not bad["ok"] and bad["revision"] == 2
+                assert value["value"] == 10 and proc.returncode == 0 and not err
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        assert not (root / "-").exists()
+        source.write_text(initial)
+        failed, = batch(native(exe, source, alternate), "", 1)
+        assert failed["error"] == "worker failed"
+        print("LLD static link, incremental merge, spans, evidence, pin and rollback passed")
+
+
 def graph_race(exe, folder, tools):
     """An entry, import or lock replacement during linking rejects a graph patch."""
     root = folder / (exe.name + " graph race")
@@ -4701,6 +4746,11 @@ def main():
         for level in (0, 2):
             _, exe = compile_module(folder, f"live-O{level}", module, level, tools)
             exercise(exe, folder, tools)
+            lld = shutil.which("ld.lld")
+            if lld:
+                llvm_linker(exe, folder, tools, Path(lld).absolute())
+            else:
+                print("LLD live tests skipped (ld.lld missing)")
 
 
 if __name__ == "__main__":

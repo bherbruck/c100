@@ -2164,8 +2164,8 @@ replay for guarded trials.
 
 ### Measure native patches
 
-Supply absolute paths to trusted LLVM llc and GNU ld immediately after
-the replacement pair. For example, use this from a standalone installation.
+Supply absolute paths to LLVM llc and a trusted GNU ld or [ELF LLD](seed-live-native.md#select-elf-lld-for-a-session)
+immediately after the replacement pair. For example, use this from a standalone installation.
 
 ```sh
 bin/c100 bench compiler/seed.c100 --replace '48 <= c' '49 <= c' \
