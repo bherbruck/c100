@@ -136,6 +136,58 @@ i32 main() {
 """
 
 
+CALLBACK_ROW_TYPES = """module dispatch_rows;
+type Op=fn(i32 x)->i32 #requires(x>0);
+type Step=fn(i32 y)->i32 #requires(y>0);
+type Left=Option<Op>[2];
+type Right=Option<Step>[2];
+type Relay=fn(Right)->Right;
+i32 inc(i32 n) #requires(n>0){return n+1;}
+i32 dec(i32 n) #requires(n>0){return n-1;}
+Left echo(Left row){return row;}
+void fill(slice_mut<Option<Step>> slots){slots[1]=Some(inc);}
+i32 apply(Option<fn(i32 v)->i32 #requires(v>0)> entry,i32 n) {
+    match(entry){Some(f)=>{return f(n);}None=>{return -1;}}
+}
+"""
+
+CALLBACK_ROWS = CALLBACK_ROW_TYPES + """
+T id<T>(T v){return v;}
+i32 main() {
+    Left row=[Some(dec),None];
+    auto p=&mut row;
+    Right before=*p;
+    fill(view_mut(*p,0,2));
+    Relay send=echo;
+    auto saved=fn[row]()->i32{return apply(row[1],41);};
+    auto table=id::<Left>(row);
+    auto ptr=alloc(id::<Right>(table));
+    Right copy=send(*ptr);
+    free(ptr);
+    row[1]=None;
+    #check(apply(before[1],1)== -1 && apply(copy[0],43)==42);
+    #check(apply(copy[1],41)==42);
+    return saved();
+}
+"""
+
+CALLBACK_GRID = CALLBACK_ROW_TYPES + """
+i32 main() {
+    Left row=[None,Some(inc)];
+    Result<Left,u8>[2] rows=[Err(17),Ok(row)];
+    Result<Right,u8>[2] copy=rows;
+    Option<Op[2]>[2] slots=[None,Some([dec,inc])];
+    Option<Step[2]>[2] saved=slots;
+    slots[1]=None;
+    match(saved[1]) {
+        Some(pair)=>{#check(pair[0](43)==42 && pair[1](41)==42);}
+        None=>{return 1;}
+    }
+    match(copy[1]){Ok(q)=>{return apply(q[1],41);}Err(e)=>{return -1;}}
+}
+"""
+
+
 INBOX_TYPES = """module inbox;
 struct Inbox {u8 head; Grid grid; u8 tail;};
 type Grid=Row[2];
@@ -529,6 +581,19 @@ i32 main(){
 TAG_NESTED_TRAP = TAG_NESTED.replace("return step(41);}None=>{return -4;", "return step(0);}None=>{return -4;")
 
 TAG_NESTED_ERRORS = [
+    # All conversions remain invariant through a tagged array or view.
+    ("E0400", "type A=fn(i32 x)->i32 #requires(x>0);type B=fn(i32 y)->i32 #requires(y>1);"
+              "void invoke(slice_mut<Option<B>> b){}void bad(Option<A>[2] a){invoke(view_mut(a,0,2));}"),
+    ("E0400", "type A=fn(i32)->i32;type B=fn(i32)->i32 #pure;"
+              "Option<B>[2] take(Option<A>[2] a){return a;}"),
+    ("E0400", "type A=fn(i32)->i32;type B=fn(i32)->i32 #terminates;"
+              "Option<B[2]>[1] take(Option<A[2]>[1] a){return a;}"),
+    ("E0400", "type A=fn(i32)->i32;type B=async fn(i32)->i32;"
+              "type L=Option<A>[2];type R=Option<B>[2];Result<R,u8>[1] take(Result<L,u8>[1] a){return a;}"),
+    ("E0400", "type A=fn(i32)->i32;type B=fn(u32)->i32;type F=fn(Option<A>[1])->i32;"
+              "i32 run(Option<B>[1] v){return 0;}void bad(){F f=run;}"),
+    ("E0400", "type A=fn(i32)->i32;void bad(i32 n){Option<A>[1] a=[Some(fn[n](i32 v)->i32{return n+v;})];}"),
+    ("E0500", "type A=fn(i32)->i32;void bad(Option<A>[2] a){auto b=view_mut(a,0,2);a[1]=None;b[0]=None;}"),
     ("E0400", "type A=fn(i32 x)->i32 #requires(x>0);type B=fn(i32 y)->i32 #requires(y>1);"
               "Option<Option<A>> change(Option<Option<B>> z){return z;}"),
     ("E0400", "type A=fn()->i32;type B=fn()->i32 #pure;"
@@ -922,6 +987,10 @@ i32 main(){
 """, 42
     yield "nested_dispatch", DISPATCH, 42
     yield "invalid_index", DISPATCH.replace("ops[1](x)", "ops[2](1/0)"), ("T0006", "ops[2]")
+    yield "tag_rows_callback", CALLBACK_ROWS, 42
+    yield "tag_rows_callback_grid", CALLBACK_GRID, 42
+    yield "tag_rows_callback_trap", CALLBACK_ROWS.replace("apply(row[1],41)", "apply(row[1],0)"), (
+        "T0004", "#requires(n>0)")
     yield "tag_rows_inbox", INBOX_ROWS, 42
     yield "tag_rows_inbox_trap", INBOX_ROWS.replace("box.grid[1]=Err(8)", "box.grid[2]=Err(1/0)"), (
         "T0006", "box.grid[2]")

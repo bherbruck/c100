@@ -748,12 +748,12 @@ def tasks(folder, compiler, level, tools):
 
 
 def tagged_callbacks(folder, compiler, level, tools):
-    from test_seed_record_native import (TAG_CALLBACKS, TAG_CALLBACK_TRAP, TAG_CALLBACK_ERRORS,
+    from test_seed_record_native import (CALLBACK_ROWS, TAG_CALLBACKS, TAG_CALLBACK_TRAP, TAG_CALLBACK_ERRORS,
                                          TAG_INLINE, TAG_INLINE_TRAP, TAG_NESTED,
                                          TAG_NESTED_TRAP, TAG_NESTED_ERRORS)
 
     path = folder / "callbacks.c100"
-    for text, status in ((TAG_CALLBACKS, 0), (TAG_CALLBACK_TRAP, 101),
+    for text, status in ((CALLBACK_ROWS, 0), (TAG_CALLBACKS, 0), (TAG_CALLBACK_TRAP, 101),
                          (TAG_INLINE, 0), (TAG_INLINE_TRAP, 101),
                          (TAG_NESTED, 0), (TAG_NESTED_TRAP, 101)):
         path.write_text(text)
@@ -761,6 +761,12 @@ def tagged_callbacks(folder, compiler, level, tools):
         assert command([compiler, "--interpret"], text.encode(), status) == expected
         module = command([compiler, "--print-result"], text.encode())
         assert module == command([SEEDS[-1], "emit-llvm", path, "--print-result"])
+        if text == CALLBACK_ROWS:
+            # Left and Right share a single id instance. Six ordinary
+            # functions and a lifted capture make eight bodies in total.
+            assert sum(line.startswith(b"define internal ") and b" @f" in line
+                       and line.split(b" @f")[1][:1].isdigit()
+                       for line in module.splitlines()) == 8
         if text == TAG_NESTED:
             # Four ordinary functions, two id instances (shared Left/Right
             # and separate Extra), and one read instance for both loans.

@@ -2737,7 +2737,9 @@ async i32 answer(){
     match(j){Some(f)=>{return await f();}None=>{return 0;}}
 }
 """
-    for text in (saved, task):
+    task_row = task.replace("Job j=Some(step);", "Job[2] jobs=[None,Some(step)];").replace(
+        "match(j)", "match(jobs[1])")
+    for text in (saved, task, task_row):
         source.write_text(text)
         for args in (hosted, vm):
             rows = batch(args, "start answer\npoll\nreload 1\ndrain\nquit\n")
@@ -2746,8 +2748,8 @@ async i32 answer(){
             assert not rows[4]["pending"] and rows[4]["value"] == 42
         diag = batch(compiled, "", 1)[0]["diagnostics"][0]
         assert diag["code"] == "E0700"
-        if text == task:
-            marker = task.index("async")
+        if text in (task, task_row):
+            marker = text.index("async")
             assert (diag["start"], diag["end"]) == (marker, marker+5)
 
     wide = ("module test;type F=fn(i32)->i32;struct Box {Result<i32[256],F> data;};"
@@ -3396,6 +3398,18 @@ def packet_row_reload(exe, source, tools):
     ), ("rows[1][1]=Err([7,8])", "rows[1][2]=Err([7,1/0])", "rows[1][2]"), ("7,42]", "7,43]"))
 
 
+def callback_row_reload(exe, source, tools):
+    from test_seed_record_native import CALLBACK_ROWS
+
+    tagged_row_edits(exe, source, tools, CALLBACK_ROWS, (
+        ("#requires(y>0)", "#requires(y>1)", "E0400"),
+        ("#requires(y>0)", "#pure #requires(y>0)", "E0400"),
+        ("Right before", "row[1]=None;Right before", "E0500"),
+        ("Some(dec)", "Some(true)", "E0400"),
+    ), ("row[1]=None;", "row[2]=Some(dec);", "row[2]"),
+        ("apply(row[1],41)", "apply(row[1],42)"))
+
+
 def inbox_reload(exe, source, tools):
     from test_seed_record_native import INBOX_ROWS
 
@@ -3486,6 +3500,7 @@ def loan_reload(exe, source, tools):
     packet_row_reload(exe, source, tools)
     reading_reload(exe, source, tools)
     inbox_reload(exe, source, tools)
+    callback_row_reload(exe, source, tools)
     frame_reader_reload(exe, source, tools)
     original = STACK_LOANS
     hosted = [ZERO, "live", source]

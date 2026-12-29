@@ -1512,7 +1512,7 @@ const i32 TAG_LINK_RADIX = 16384;
 // every leaf is scalar. Such a tag needs at most 49 logical cells,
 // independent of the number of shared branches in its type graph.
 // The two higher classifications retain the aggregate depth limit.
-// Scalar rows have a final width immediately. Record widths may still
+// Thin callbacks and scalar rows have fixed widths. Record widths may
 // be provisional during alias collection, including through a tag.
 const i32 TAG_SCALAR = 65536;
 const i32 TAG_ROWS = 131072;
@@ -1535,12 +1535,13 @@ i32 elementClass(i32 k) {
             if (nominalTag(k)) { return TAG_RECORDS; }
             if (rowPayload(k)) { return TAG_ROWS; }
         }
-        if (scalar(k)) { return TAG_ROWS; }
+        if (scalar(k) || irThin(k)) { return TAG_ROWS; }
         if (recordType(k)) { return TAG_RECORDS; }
         return 0;
     }
     if (recordType(k)) { return TAG_RECORDS; }
     if (scalar(k)) { return TAG_SCALAR; }
+    if (irThin(k)) { return TAG_ROWS; }
     if (tagged(k)) { return io_get(PATH_BYTES,tagIndex(k)+3)%TAG_HEIGHT_UNIT/TAG_SCALAR*TAG_SCALAR; }
     return 0;
 }
@@ -1598,7 +1599,14 @@ i32 sequenceLeaf(i32 k) {
     while (sequence(k)) { k=element(k); }
     return k;
 }
-bool callbackSequence(i32 k) { return sequence(k) && sequenceLeaf(k)<0; }
+// A row of tags can depend on equivalent callback signatures even
+// when its element IDs differ. Keep these rows on the deferred
+// signature path, including through nested Result alternatives.
+bool callbackSequence(i32 k) {
+    if (!sequence(k)) { return false; }
+    k=sequenceLeaf(k);
+    return k<0 || callbackTag(k);
+}
 
 // Keep ordinary (non-callable) tags on the exact type-ID path.
 bool callbackTag(i32 k) {
@@ -2299,7 +2307,9 @@ bool sequenceConversion(i32 ty,i32 want) {
         ty=element(ty);
         want=element(want);
     }
-    return ty<0 && want<0;
+    // Only defer candidate aliases. checkEffects compares the complete
+    // nested signatures after their contracts and effects have bound.
+    return (ty<0 && want<0) || (callbackTag(ty) && callbackTag(want));
 }
 
 // The disk-free editor worker has no module table or project length
