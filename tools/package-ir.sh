@@ -80,7 +80,7 @@ else
     trap 'rm -rf "$work"' EXIT
     trap 'exit 2' HUP INT TERM
 fi
-mkdir "$work/bin" "$work/compiler" "$work/docs" "$work/examples" "$work/examples/network" "$work/std" "$work/tests" "$work/tests/cases" "$work/tools"
+mkdir "$work/bin" "$work/compiler" "$work/docs" "$work/examples" "$work/examples/network" "$work/examples/parallel" "$work/std" "$work/tests" "$work/tests/cases" "$work/tools"
 
 # Never collect paths from the environment or include an unknown source.
 # Require the entire direct library to match this explicit, ordered set.
@@ -193,6 +193,8 @@ examples/midpoint.c100
 examples/modules.c100'
 more_samples='examples/packet.c100
 examples/packets.c100
+examples/parallel/batch.c100
+examples/parallel/try_map.c100
 examples/partial.c100
 examples/positions.c100
 examples/quarter.c100
@@ -625,7 +627,7 @@ stage_installation() {
     # compilers, objects, IR, inputs and comparison tarballs private.
     dest=$1
     mkdir "$dest"
-    mkdir "$dest/bin" "$dest/compiler" "$dest/docs" "$dest/examples" "$dest/examples/network" "$dest/std" "$dest/tests" "$dest/tests/cases" "$dest/tools"
+    mkdir "$dest/bin" "$dest/compiler" "$dest/docs" "$dest/examples" "$dest/examples/network" "$dest/examples/parallel" "$dest/std" "$dest/tests" "$dest/tests/cases" "$dest/tools"
     for file in $programs $files; do
         cp -P "$work/$file" "$dest/$file"
         [ -f "$dest/$file" ] && [ ! -L "$dest/$file" ] &&

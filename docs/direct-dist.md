@@ -1347,7 +1347,7 @@ before lowering. The driver requests no fast math or reassociation.
 selection and any required passes, before each level-2 lowering. The
 schema, level, pipeline, llc version and opt version distinguish the two
 profiles. Preserve these fields with the target and exact tool identities
-in external artifact cache keys. Synchronous process-backed builds can use
+in external artifact cache keys. Synchronous application builds can use
 [`--cache DIR`](build-cache.md#standalone-builds) to reuse a checked
 artifact. Cached builds report the selected pipeline before lookup.
 The live compiler manages its own objects independently.
@@ -3839,7 +3839,7 @@ examples, including the locked import graph, then compiles
 
 The newly compiled C100 planner checks the observed programs in the
 staged `bin/` and the adapter's list of data files. It requires five
-programs and 108 data files in byte order, including all standard
+programs and 110 data files in byte order, including all standard
 modules and acceptance cases. Private object files and LLVM IR stay
 outside the package. The planner emits the manifest with executable
 modes for the programs, then verifies every byte against a second
@@ -4780,12 +4780,19 @@ the entire schedule before displaying a name or starting the first job.
    optimization levels 0 and 2. Each run also uses the interpreter.
 7. Run the channels and virtual clock tasks at O2. They exercise
    ordered joins, suspension, queue closure and 64-bit tick arithmetic.
-8. Lock and check the packet reader and gzip transform separately for
+8. Check both installed parallel map examples in the interpreter. Then
+   run them at O2 under serial execution, process workers and shared
+   threads. The first example checks every mapped element. The second
+   checks cancellation at the lowest failing index, an unchanged
+   destination and successful reuse of the destination. Each job must
+   pass before the next one starts. The host must permit the worker
+   creation and synchronization described in [parallel maps](seed-parallel-map.md).
+9. Lock and check the packet reader and gzip transform separately for
    x86-64 and AArch64. Build both x86-64 objects at O2. The AArch64
    checks lower the same programs without requiring a cross backend.
    The release suite separately executes both targets against ABI
    consumers, including QEMU for AArch64.
-9. Run `self-rebuild --verify` and compare the compiler and rebuilt tools
+10. Run `self-rebuild --verify` and compare the compiler and rebuilt tools
    with the installed bytes.
 
 For an installation built by `self-rebuild --opt 2`, use `ci --opt 2`.

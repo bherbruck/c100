@@ -24,7 +24,7 @@ def publication_manifest(install, original):
     programs = sorted(str(p) for p, (_, executable) in original.items() if executable)
     data = sorted(str(p) for p, (_, executable) in original.items() if not executable)
     assert programs == ["bin/c100", "bin/c100-fmt", "bin/c100-ir", "bin/c100-lsp", "bin/c100-plan"]
-    assert len(data) == 108 and programs + data == sorted(programs + data)
+    assert len(data) == 110 and programs + data == sorted(programs + data)
     expected = b"".join(f"{mode} {NAME}/{name}\n".encode()
                         for mode, entries in (("+", programs), ("-", data)) for name in entries)
 
@@ -47,6 +47,7 @@ def publication_manifest(install, original):
                 frame(programs[::-1], data), raw.replace(b"bin/c100-ir", b"bin/c100 ir"),
                 raw.replace(b"docs/seed-mcp.md", b"docs/../private"),
                 raw.replace(b"tests/cases/add_overflow.c100", b"tests/cases/and_skip.c100"),
+                raw.replace(b"parallel/try_map.c100", b"parallel/batch.c100"),
                 raw.replace(b"cases/lex.c100", b"cases/other.c100"),
                 raw.replace(b"cases/and_skip.c100", b"cases/zero.c100"),
                 raw.replace(b"std/math.c100", b"std/.math.c100")):
@@ -398,6 +399,7 @@ def installed_ci(folder, install, env):
     cli = install / "bin/c100"
     names = ["check-lock", "examples", "fuzz", "issue", "replay",
              "acceptance-O0", "acceptance-O2", "async-O2",
+             "maps-VM", "maps-serial-O2", "maps-pool-O2", "maps-threads-O2",
              "core-x86_64", "core-aarch64", "self-rebuild"]
 
     def invoke(*options, status=0, **overrides):
@@ -433,15 +435,27 @@ def installed_ci(folder, install, env):
     # above and require that self-verification was never entered.
     p = invoke(status=2, C100_LLC="/missing")
     assert b"CI acceptance-O0" in p.stderr and b"CI acceptance-O2" not in p.stderr
+    # Interpret reports the result on stdout. A successful worker
+    # returning a nonzero result must stop the remaining jobs.
+    cancellation = install / "examples/parallel/try_map.c100"
+    previous = cancellation.read_bytes()
+    assert previous.count(b"return 0;") == 1
+    try:
+        cancellation.write_bytes(previous.replace(b"return 0;", b"return 73;"))
+        p = invoke(status=2, C100_OPT="off")
+        assert b"CI maps-VM" in p.stderr and b"unexpected map result" in p.stderr, p.stderr[-300:]
+        assert b"CI maps-serial-O2" not in p.stderr
+    finally:
+        cancellation.write_bytes(previous)
     p = invoke(C100_OPT="off")
     observed = [line[3:] for line in p.stderr.decode().splitlines() if line.startswith("CI ")]
     assert observed == names, observed
     assert p.stdout.count(b"26 cases, 0 failures") == 2 and b"stages 2 and 3" in p.stdout, p.stdout[-500:]
     assert inventory(install) == before
-    assert b"2 passed, 0 failed, 0 errors" in p.stdout
+    assert p.stdout.count(b"2 passed, 0 failed, 0 errors") == 4, p.stdout[-500:]
     for name in (b"channels", b"clock"):
         assert b"/examples/" + name + b".c100 --async example" in p.stderr, p.stderr[-500:]
-    print("Installed CI passed lock, examples, trials, replay, O0, O2, tasks, core targets and self-verification")
+    print("Installed CI passed lock, examples, trials, replay, O0, O2, tasks, VM, serial, pooled and threaded maps, core targets and self-verification")
 
 
 def codegen_trace(folder, llc):
