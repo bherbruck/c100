@@ -269,11 +269,19 @@ The [MCP binding reference](seed-mcp.md#call-sites-and-tasks) describes
 the fields and the treatment of generic instances.
 
 Both `index --project DIR` and `status --project DIR` select this report
-directly. They accept an optional `--bindings` and `--locked PINS` in
-either order. The project entry must be `DIR/main.c100` with an
-`i32 main()` function. `PINS` names the directory containing
-`main.c100.lock`. The editor worker reads the entry and lock relative
-to directory descriptors and checks the graph again for edits before
+directly. They accept `--bindings`, `--async NAME` and `--locked PINS` in
+any order after the directory. The default entry is `i32 main()` in
+`DIR/main.c100`. Use `--async NAME` to select a zero-argument async
+function returning `i32` or `u32` in that file. The query checks the
+selected entry and reports all bindings without executing any tasks.
+An absent or incompatible task produces `E0400` even if `main` exists.
+
+`PINS` names the directory containing `main.c100.lock`. For example,
+create a lock with `c100 lock --project DIR --entry --async fetch -o PINS`
+and query it with `c100 index --project DIR --async fetch --locked PINS`.
+Locks cover the source graph. The compiler checks the task selection on
+each request. The editor worker reads the entry and lock relative to
+directory descriptors and checks the graph again for edits before
 publishing. Use a stable, trusted project tree.
 
 Use `symbols[].start` and `end` to select a reference in `main.c100`.
