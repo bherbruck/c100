@@ -2,6 +2,7 @@
 from fractions import Fraction
 import json
 from pathlib import Path
+import sys
 import tempfile
 
 from test_float_madd import BIG, EXAMPLE, FORMATS, MAX, expected, program
@@ -151,14 +152,14 @@ def dependencies(src, out):
         check(src, "E0701")
         refuse(src, out)
         dep.write_text(leaf.replace("x * y;", "x + y;"))
-        # Stage zero inspects the caller's shape first. The seed checks
-        # every product before its users, so it points to the bad helper.
+        # The proposed edge needs a product-shaped leaf. Report the
+        # importing claim, with no witness for the invalid proof shape.
         for cc in STAGES:
             data = json.loads(run(cc, "check", src, "--json", status=1)[0])
             diagnostic = data["diagnostics"][0]
-            where = src if cc == ZERO else dep
-            assert diagnostic["code"] == "E0700" and diagnostic["file"] == str(where), data
-            assert diagnostic["start"] == where.read_text().index("#ensures(abs(real")
+            assert diagnostic["code"] == "E0700" and diagnostic["file"] == str(src), data
+            assert diagnostic["start"] == src.read_text().index("#ensures(abs(real")
+            assert "witness" not in data
         dep.write_text(leaf[:leaf.index("#ensures(abs(real")] + "{return x*y;}")
         check(src, "E0700")
         # Forward local helper and direct binding after a harmless rename.
@@ -192,7 +193,44 @@ def guards(src, out):
         compare(src, out, both+"i32 main(){auto x=separate(1,1,1001);return 42;}", b"T0004")
 
 
+def benchmark_replay(before, after):
+    """Measure whole stream checks over multiple linked users of one product."""
+    import resource
+    import statistics
+    import subprocess
+    import time
+
+    def measure(stream, data):
+        first = resource.getrusage(resource.RUSAGE_CHILDREN)
+        start = time.perf_counter_ns()
+        result = subprocess.run([stream, "--check"], input=data, capture_output=True, timeout=30)
+        wall = time.perf_counter_ns() - start
+        last = resource.getrusage(resource.RUSAGE_CHILDREN)
+        assert (result.returncode, result.stdout, result.stderr) == (0, b"", b""), result
+        cpu = (last.ru_utime - first.ru_utime) + (last.ru_stime - first.ru_stime)
+        return cpu * 1000, wall / 1e6
+
+    base = IMPORT.read_text().split("pub #pure", 1)[1].replace("accuracy.product", "product")
+    product = goal(64, 1, 1000000000).split("pub #pure", 1)[1]
+    for count in (1, 32, 63):
+        callers = "".join("pub #pure" + base.replace("blend", f"b{i}") for i in range(count))
+        data = ("module demo;\n" + callers + "pub #pure" + product).encode()
+        streams = (before, after)
+        samples = [[], []]
+        for iteration in range(10):
+            for index in ((0, 1) if iteration % 2 == 0 else (1, 0)):
+                sample = measure(streams[index], data)
+                if iteration:
+                    samples[index].append(sample)
+        for stream, times in zip(streams, samples):
+            cpu, wall = map(statistics.median, zip(*times))
+            print(f"{stream} callers={count} bytes={len(data)} cpu_ms={cpu:.3f} wall_ms={wall:.3f}")
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--benchmark-replay":
+        benchmark_replay(*sys.argv[2:])
+        sys.exit(0)
     with tempfile.TemporaryDirectory(dir=BUILD) as temp:
         src, out = Path(temp)/"case.c100", Path(temp)/"app"
         boundaries(src, out)
