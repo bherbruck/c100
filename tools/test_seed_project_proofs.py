@@ -283,6 +283,8 @@ def entry_diagnostics(cli, zero, trace):
         dep.write_text(helper.replace("return 42", "return " + change))
         direct, ref = matched((), False)
         assert location(direct) == location(ref)
+        if code in ("E0001", "E0400"):
+            assert direct["diagnostics"] == ref["diagnostics"]
         actual, path, start, end = location(direct)
         assert (actual, path, dep.read_bytes()[start:end]) == (code, str(dep), token)
         assert "inventory" not in direct
