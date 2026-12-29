@@ -192,6 +192,8 @@
 - bench/mesh-results.json
 - bench/mesh-views.json
 - bench/mesh-views.md
+- bench/mesh-words.json
+- bench/mesh-words.md
 - bench/mesh.c
 - bench/mesh.c100
 - bench/mesh.md
