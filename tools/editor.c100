@@ -1014,6 +1014,39 @@ i32 scalarEnd(i32 first,bool integerOnly) {
 // A rule note carries only an ordinal in a closed, code-specific set.
 // Store a distinct marker above the maximum length of any text note.
 const i32 RULE_MARK=255;
+const i32 NAME_MARK=254;
+
+// N<offset> <length> is relative to the diagnostic span. Limit
+// decimal width before multiplication, and retain only the two
+// validated numbers. Quotes use the editor's copy of the source.
+bool nameNote(i32 first,i32 span,i32 note) {
+    i32 i=first+1;
+    i32 off=0;
+    if (!digit(io_read(i))) { return false; }
+    while (digit(io_read(i))) {
+        if (i-first>8 || (i>first+1 && off==0)) { return false; }
+        off=off*10+io_read(i)-48;
+        i=i+1;
+    }
+    if (off>=span || io_read(i)!=32) { return false; }
+    i=i+1;
+    i32 len=0;
+    if (io_read(i)==48) { return false; }
+    while (digit(io_read(i))) {
+        len=len*10+io_read(i)-48;
+        if (len>4096) { return false; }
+        i=i+1;
+    }
+    if (len==0 || len>span-off || io_read(i)!=10 || io_read(i+1)!=-1) { return false; }
+    if (note!=0) {
+        put(note,NAME_MARK);
+        i32 k=1;
+        while (k<=4) { put(note+k,off%256); off=off/256; k=k+1; }
+        put(note+5,len%256);
+        put(note+6,len/256);
+    }
+    return true;
+}
 bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
     if (code==400) { limit=25; }
@@ -1127,11 +1160,13 @@ Diagnostic diagnostic(i32 rc, i32 size,i32 note) {
     bool detailed=start>0 && io_read(3)==2;
     if (io_read(i+2)!=-1) {
         if (start>0 && !detailed) { return bad; }
-        if (code==200) { if (!resourceNote(i+2,note)) { return bad; } }
+        if (code==301 || code==302) {
+            if (io_read(i+2)!=78 || !nameNote(i+2,high-low,note)) { return bad; }
+        } else { if (code==200) { if (!resourceNote(i+2,note)) { return bad; } }
         else {
             if (io_read(i+2)==82) { if (!ruleNote(code,i+2,note)) { return bad; } }
             else { if (!conversionNote(code,i+2,note)) { return bad; } }
-        }
+        } }
     }
     if (detailed) {
         if (code>=5000 || io_read(i+2)==-1) { return bad; }
@@ -1294,6 +1329,21 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
 }
 
 void diagnosticText(i32 code,i32 base,i32 low,i32 high,i32 note) {
+    if (byte(note)==NAME_MARK && (code==301 || code==302) && base>0) {
+        i32 off=0;
+        i32 k=4;
+        while (k>0) { off=off*256+byte(note+k); k=k-1; }
+        i32 first=low+off;
+        i32 end=first+byte(note+5)+256*byte(note+6);
+        if (end<=high && unknownName(base,first,end)) {
+            if (code==301) { /* Unknown public name ' */ lit(8088952834711287637); lit(7909368807040954741); lit(643173); }
+            else { /* Name ' */ lit(1348833341646); }
+            while (first<end) { emit(byte(base+first)); first=first+1; }
+            if (code==301) { emit(39); }
+            else { /* ' is reserved or already visible */ lit(7343004371014799399); lit(7008106220223036274); lit(7632620390551484780); lit(27340092659); }
+            return;
+        }
+    }
     if (byte(note)==RULE_MARK) { ruleMessage(code,byte(note+1),base,low,high); return; }
     if ((code==200 || code==400 || code==401) && byte(note)>0) {
         i32 i=0;

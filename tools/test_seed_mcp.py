@@ -587,6 +587,10 @@ i32 main(){
                               rule+b"R0\n", rule+b"R01\n", rule+b"R32\n", rule+b"R1\nextra",
                               rule+b"R1", rule+b"R-1\n", rule+b"R1\"\n", header+b"R1\n",
                               wrong_type.split(b"\n")[0]+b"\nR26\n", b"1E0701 at [0,1)\nR5\n",
+                              b"1E0302 at [0,1)\nN0 0\n", b"1E0301 at [0,1)\nN0 2\n",
+                              b"1E0302 at [0,1)\nN01 1\n", b"1E0301 at [0,1)\nN0 01\n",
+                              b"1E0302 at [0,1)\nN0 1\nextra", b"1E0302 at [0,1)\nN-1 1\n",
+                              b"1E0302 at [0,1)\nN1234567899999 1\n", b"1E0302 at [0,1)\nN0 1",
                               b"1E0301 at [0,999)\n", header)):
         path = folder / f"case{i}.c100"
         path.write_bytes(data)

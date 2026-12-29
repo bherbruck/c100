@@ -776,6 +776,9 @@ def compiler_edit(args, folder):
 def diagnostic_details(launch, folder, reference=False):
     """Use only checked source spans and reject stale diagnostic reasons."""
     shared = [
+        ("const i32 input=1; void f(i32 /* λ */ input){}", "E0302", "i32 /* λ */ input",
+         "Name 'input' is reserved or already visible"),
+        ("const i32 f=0; i32 call(){return f();}", "E0400", "f()", "Expected a callable value"),
         ("bool f(i32[2] x) #requires(x[unknown]==1){return true;}", "E0400", "x[unknown]",
          "Forbidden expression in specification or constant"),
         ("const i32 K=missing();", "E0400", "missing()",
@@ -843,7 +846,7 @@ def diagnostic_details(launch, folder, reference=False):
                 assert c.request("textDocument/documentSymbol", textDocument=doc) == []
                 # The public stream still has the original one-line error.
                 start = text.encode().index(token.encode())
-                expected = f"{code} at [{start},{start+len(token)})\n".encode()
+                expected = f"{code} at [{start},{start+len(token.encode())})\n".encode()
                 raw = subprocess.run([launch[-1], "--check"], input=text.encode(), capture_output=True, timeout=10)
                 assert raw.returncode == 1 and not raw.stdout and raw.stderr == expected, raw
             c.change(uri, 100, source + "i32 f(){return 1;}")

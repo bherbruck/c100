@@ -239,6 +239,14 @@ now distinguish a live owner at scope exit from an owner that has
 already been consumed. Project root checks use the same protocol.
 The public `--check` stream keeps its existing output format.
 
+A declaration collision or missing public member can include a private
+`N<offset> <length>` line. Both numbers are canonical decimal byte
+counts relative to the primary diagnostic span. The editor accepts only
+an in-range nonempty slice of at most 4,096 bytes and quotes it only
+after checking identifier syntax in the retained document. No source
+bytes travel in the note. A remapped import clause or a project entry
+without the checked bytes keeps a generic message.
+
 For `E0400`, push and pull diagnostics distinguish invalid calls, generic
 applications, match subjects, C imports, callable signatures and borrow
 arguments. In specifications and constants, the compiler also reports
