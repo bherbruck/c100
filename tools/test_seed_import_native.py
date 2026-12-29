@@ -858,6 +858,75 @@ def installed_exports(work, cli, stream, zero):
     print("Installed System V record exports, register classes, padding and rollback passed")
 
 
+def installed_adapter_symbols(work, cli, locked, obj, app):
+    """Check the planner independently, then verify pre-link and rollback behavior."""
+    planner = cli.with_name("c100-plan")
+    previous = app.read_bytes()
+    raw = obj.read_bytes()
+
+    def field(offset, size):
+        return int.from_bytes(raw[offset:offset+size], "little")
+
+    def edited(offset, size, value):
+        return raw[:offset]+value.to_bytes(size, "little")+raw[offset+size:]
+
+    def inspect(data, status):
+        assert clean(planner, "--archive", isolated=True, data=data, status=status) == b""
+
+    inspect(raw, 0)
+    headers, count = field(40, 8), field(60, 2)
+    sections = [headers+64*i for i in range(count)]
+    table, = [s for s in sections if field(s+4, 4) == 2]
+    strings = sections[field(table+40, 4)]
+    names, size = field(strings+24, 8), field(strings+32, 8)
+    symbols = field(table+24, 8)
+    start, = [s for s in range(symbols, symbols+field(table+32, 8), 24)
+              if raw.startswith(b"c100_import_start\0", names+field(s, 4))]
+    text = sections[field(start+6, 2)]
+    huge = 2**64-1
+    for offset, width, invalid in (
+        (40, 8, huge), (58, 2, 63), (60, 2, 0),
+        (table+24, 8, len(raw)), (table+32, 8, 25), (table+40, 4, count),
+        (table+44, 4, 0), (table+56, 8, 16),
+        (strings+4, 4, 1), (strings+24, 8, huge), (names+size-1, 1, 1),
+        (symbols, 4, 1), (start, 4, size), (start+4, 1, 16), (start+4, 1, 17), (start+4, 1, 33),
+        (start+6, 2, count), (start+6, 2, 0xfff1), (start+8, 8, huge),
+        (start+8, 8, field(text+32, 8)), (start+16, 8, 0), (start+16, 8, len(raw)),
+        (text+4, 4, 8), (text+8, 8, 2), (text+8, 8, 4), (text+8, 8, 0x806),
+        (text+24, 8, headers), (text+24, 8, symbols), (text+24, 8, names), (text+32, 8, huge),
+    ):
+        inspect(edited(offset, width, invalid), 2)
+    # A weak function remains callable. Place the final byte of the
+    # section table exactly at the 8 MiB limit to exercise high offsets.
+    inspect(edited(start+4, 1, 34), 0)
+    tail = 8388608-64*count
+    large = edited(40, 8, tail).ljust(tail, b"\0")+raw[headers:headers+64*count]
+    inspect(large, 0)
+    inspect(large[:-1], 2)
+    inspect(large+b"\0", 2)
+    extra = work/"extra.o"
+    extra.write_bytes(large)
+    p = subprocess.run([cli, "run", *locked, "--c-object", extra], capture_output=True,
+                       env=dict(os.environ, C100_CC="/missing/cc"), timeout=45)
+    assert (p.returncode, p.stdout, p.stderr) == (42, b"done\n", b""), p
+
+    # ld can resolve an imported function to this data symbol. The
+    # planner must reject it before execution or publication.
+    clean(CC, "-x", "c", "-c", "-", "-o", extra,
+          data=b'int storage = 42; extern int c100_import_start __attribute__((alias("storage")));\n')
+    inspect(extra.read_bytes(), 2)
+    for command in ([cli, "build", *locked, "-o", app], [cli, "run", *locked]):
+        out, err = run(*command, "--c-object", extra, status=2)
+        assert not out and b"invalid x86-64 ELF adapter" in err
+    # A C asm label can avoid a C identifier collision with the forced
+    # header, so check compiled snapshots just like prebuilt ones.
+    alias = work/"alias.c"
+    alias.write_text('int storage __asm__("c100_import_start") = 42;\n')
+    out, err = run(cli, "build", *locked, "-o", app, "--c-imports", alias, status=2)
+    assert not out and b"invalid compiled adapter" in err
+    assert app.read_bytes() == previous
+
+
 def installed(work, cli, zero):
     work.mkdir()
     src, dep, pin = work/"app.c100", work/"lib dir", work/"deps.lock"
@@ -895,13 +964,19 @@ int32_t c100_import_start(int32_t x){
             clean(cli, "build", *graph, *flags, "-o", app, "--opt", opt)
             assert clean(app, status=42) == expected
     previous = app.read_bytes()
+    installed_adapter_symbols(work, cli, locked, obj, app)
     # A separately selected provider is only linked for a trusted adapter.
     consumer = work/"consumer.c"
     consumer.write_text("extern int32_t provider(int32_t);\n"
                         "int32_t c100_import_start(int32_t n){return provider(n);}\n")
     provider = work/"provider.o"
-    clean(CC, "-x", "c", "-c", "-", "-o", provider, data=b"int provider(int x){return x+2;}\n")
+    clean(CC, "-x", "c", "-c", "-", "-o", provider,
+          data=b"int delta=2; int provider(int x){return x+delta;}\n")
     clean(cli, "run", *locked, "--c-imports", consumer, "--c-object", provider, status=42)
+    # The extra object may own the import and the source may reference it.
+    reference = work/"reference.c"
+    reference.write_text("int probe(void){return c100_import_start(40);}")
+    assert clean(cli, "run", *locked, "--c-imports", reference, *prebuilt, status=42) == expected
     build = [cli, "build", *locked, "-o", app]
     run(*build, "--c-imports", consumer, status=2)
     adapter.write_text(code.replace("int32_t x", "uint32_t x"))

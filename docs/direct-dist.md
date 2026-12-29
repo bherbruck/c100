@@ -2525,7 +2525,21 @@ the generated header while compiling that file. Only this explicit
 option launches a C frontend (`C100_CC`, default `cc`). Use `--c-object`
 alongside it to supply one extra object. With `--c-object` alone the
 driver runs no C frontend. The caller must have built the adapter
-against the exact declarations. The linker cannot check C types.
+against the exact declarations.
+
+Before linking, the C100 planner checks each foreign object independently.
+Use ordinary ELF section indices and one static symbol table with its
+string table. The prefix `c100_import_` is reserved. Each nonlocal
+definition with this prefix must be a global or weak `STT_FUNC` with
+nonzero size. Its entire range must lie in an allocated, executable,
+file-backed `SHT_PROGBITS` section. A data alias or an invalid range stops
+the command with exit status 2 before execution or publication. The
+linker resolves undefined references and additional provider symbols.
+Providers may define unrelated data and functions.
+
+ELF symbol metadata cannot attest the C signature, calling convention,
+machine code or lifetime of borrowed storage. Use trusted adapters and
+providers even when these checks pass.
 
 Both forms use one link step with GNU ld to produce a dynamically
 linked executable. The link includes crt1.o, crti.o and crtn.o from

@@ -1901,7 +1901,7 @@ perform() {
                     [ "$bytes" -le 8388608 ] || fail 'adapter exceeds 8 MiB'
                     cp -P -- "$adapter" "$work/adapter.o" || fail 'cannot snapshot adapter'
                     [ -f "$work/adapter.o" ] && [ ! -L "$work/adapter.o" ] || fail 'invalid adapter snapshot'
-                    "$bin/c100-plan" --archive < "$work/adapter.o" || fail 'expected an x86-64 ELF object'
+                    "$bin/c100-plan" --archive < "$work/adapter.o" || fail 'invalid x86-64 ELF adapter or import function'
                 fi
                 if [ -n "$foreign_source" ]; then
                     # Bind the two passes to one root and identical dependencies.
