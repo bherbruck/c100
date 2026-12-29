@@ -791,6 +791,24 @@ def loop_ownership(cli, zero):
         assert run(zero, "run", src, "--async", "answer", "--input-hex", "2a",
                    "--print-result") == run(cli, "eval", src, "answer", "--input-hex", "2a") == b"42\n"
 
+        # Both branches of a loop are checked, even for while(true).
+        # A return leaking the handle on the false edge can be visited
+        # before the jump reaches its incompatible join. A read in the
+        # return expression costs another event, so a tie blames the loop.
+        worker = "async i32 id(){return 1;}"
+        pending = "auto t=id();while(true){"
+        for jump in ("continue;", "break;", ""):
+            for pause in ("", "await yield_now();"):
+                body = pending + pause + "auto n=await t;" + jump + "}"
+                for after in ("return 0;", "return x;", "return await t;", "i32 y=0;return 0;"):
+                    check(worker + "async i32 task(i32 x){" + body + after + "}", reject=True)
+                for after in ("return;", ""):
+                    check(worker + "async void task(){" + body + after + "}", reject=True)
+
+            for after in ("return 0;", "return x;"):
+                check(worker + "async i32 task(i32 x){scope{" + pending +
+                      "auto g=spawn t;" + jump + "}" + after + "}}", reject=True)
+
         # Task handles use the same linear state. The awaited handle
         # cannot be consumed a second time by a continue or fallthrough.
         start = "async bool yes(){return true;}async i32 go(){auto t=yes();while(await t){"
