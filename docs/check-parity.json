@@ -1,28 +1,28 @@
 {
   "async": {
     "explicitAdapter": 1,
-    "matchedResult": 94,
+    "matchedResult": 95,
     "matchedTrap": 14,
-    "nativeResult": 94,
+    "nativeResult": 95,
     "nativeTrap": 14,
     "unboundedLoopExcluded": 2,
-    "verified": 110
+    "verified": 111
   },
   "bindings": {
     "accuracyNames": 10,
-    "api": 2154,
+    "api": 2161,
     "arenaNames": 41,
-    "calls": 1562,
-    "modules": 861,
-    "symbols": 17255,
+    "calls": 1565,
+    "modules": 864,
+    "symbols": 17392,
     "taskEvents": 298,
     "templateNames": 105,
     "templates": 105
   },
-  "corpusSHA256": "feadcb873ae282b86a164c8caa1403bf52ea67e4a68aafa42d478fe3bd2c3c22",
+  "corpusSHA256": "e84d499fd192a0bec47b234ce75e750612b1bd03dcb2c164c25d24008ed53ccf",
   "counts": {
-    "accepted": 861,
-    "rejected": 159
+    "accepted": 864,
+    "rejected": 161
   },
   "gaps": [],
   "groups": {
@@ -30,15 +30,15 @@
       "accepted": 32
     },
     "literal": {
-      "accepted": 829,
-      "rejected": 159
+      "accepted": 832,
+      "rejected": 161
     }
   },
-  "inputs": 1020,
+  "inputs": 1025,
   "installedCLI": true,
   "libraryLLVM": {
     "explicitAdapter": 5,
-    "verified": 479
+    "verified": 482
   },
   "llvm": {
     "explicitAdapter": 14,
@@ -51,9 +51,9 @@
   },
   "schema": 1,
   "tokens": {
-    "accepted": 1019,
+    "accepted": 1024,
     "rejected": 1,
-    "spans": 96032
+    "spans": 96798
   },
   "vm": {
     "infiniteLoopDirectOnly": 1,
