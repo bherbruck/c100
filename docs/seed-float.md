@@ -428,10 +428,10 @@ have returned exactly its bits, including signed zero. If it is a NaN,
 the next arithmetic operation also produces a NaN, and a comparison
 uses only the unordered result. No status flags are observable in this
 profile. The emitter restores the canonical quiet encoding at the
-outermost observable arithmetic result, including before a call,
-unary minus, conversion, return or bit inspection. Copies and sign
-operations still preserve arbitrary input payloads. The live and
-freestanding emitters retain the individual selections.
+outermost observable arithmetic result, including before unary minus,
+conversion, bit inspection or a call or return that can expose bits.
+Copies and sign operations still preserve arbitrary input payloads.
+The live and freestanding emitters retain the individual selections.
 
 Direct C exports also allow the internal edge to cross a private
 scalar local. Every write must be a numeric literal or same-format
@@ -464,6 +464,34 @@ its arithmetic stores pack eagerly and observation passes through the
 stored bits. This matters on a loop backedge where `x` could now hold a
 signaling input NaN. A read of `y` never packs that input as an
 arithmetic result.
+
+### Private direct calls in C exports
+
+Two independent checks can extend an internal edge across a helper.
+Both require a private function and keep the declared argument and
+result types, depth and fuel accounting, order of evaluation and
+floating environment checks.
+
+* For an argument, the emitter first finishes the callee. A scalar
+  parameter is eligible only if every read consumes it as an internal
+  edge. Passing it to another proven parameter is allowed. An ordinary
+  read, address borrow or capture cancels the decision. Calls to public
+  or contracted functions, forward references, self-calls and indirect
+  calls pack as usual.
+* For a return, an eligible arithmetic local can reach one direct call
+  that initializes a fresh scalar local. This requires the entire
+  destination to pass the same no-observation test as a private
+  magnitude. A second call, taking a function pointer, an earlier
+  reference, or a contract prevents this optimization. The emitter
+  resolves a private constant after processing all bodies so a later
+  reference disables earlier selections too. An opaque return such as
+  a reconstructed NaN keeps its original bits.
+
+The checks do not infer that arithmetic is finite. An unobserved
+NaN still follows IEEE arithmetic and unordered comparison rules.
+No extra arguments or mutable flags cross a function boundary.
+The [native export tests](../tools/test_seed_import_native.py) include
+both precisions and adversarial direct and indirect callers.
 
 For example, a branch that assigns `x=x*1.0` and an alternative
 that assigns `x=x/1.0` can merge before `read(x)`. The argument

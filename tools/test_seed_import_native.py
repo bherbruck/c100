@@ -752,9 +752,103 @@ pub u64 backedge(u64 bits,i32 n){
                         assert result.value == expected, (width, level, name, bits, n, result.value)
 
 
+def export_float_arguments(folder, stream):
+    import ctypes as ct
+
+    # Only already-checked private direct callees may carry raw
+    # arithmetic NaNs across this edge. Each row checks the complete
+    # function body for an observable use, including after a branch.
+    tests = [
+        ("ordered", 0, "u64 use(f64 x){if(x<0.0){return 1;}return 0;}", "use(E)"),
+        ("relay", 0, "u64 use(i32 n,f64 x){if(abs(x)>0.0){return 1;}return 0;}u64 via(f64 x){return use(1,x);}", "via(E)"),
+        ("direct", 1, "u64 use(f64 x){return f64_bits(x);}", "use(E)"),
+        ("late", 1, "u64 use(f64 x){if(x>0.0){return 1;}return f64_bits(x);}", "use(E)"),
+        ("capture", 1, "u64 use(f64 x){auto f=fn[&x]()->u64{return f64_bits(x);};return f();}", "use(E)"),
+        ("borrow", 1, "u64 see(f64* p){return f64_bits(*p);}u64 use(f64 x){return see(&x);}", "use(E)"),
+        ("forward", 1, "", "use(E)"),
+        ("public", 1, "pub u64 use(f64 x){if(x<0.0){return 1;}return 0;}", "use(E)"),
+        ("contract", 1, "u64 use(f64 x)#requires(x!=0.0){if(x<0.0){return 1;}return 0;}", "use(E)"),
+        ("indirect", 1, "type Reader=fn(f64)->u64 #pure;u64 use(f64 x){if(x<0.0){return 1;}return 0;}", "f(E)"),
+    ]
+    for width, word, suffix, inf, canonical in [
+            (32, ct.c_uint32, "II", 0x7f800000, 0x7fc00000),
+            (64, ct.c_uint64, "LL", 0x7ff0000000000000, 0x7ff8000000000000)]:
+        for name, packs, helper, call in tests:
+            bind = "Reader f=use;" if name == "indirect" else ""
+            tail = tests[0][2] if name == "forward" else ""
+            expr = call.replace("E", "f64_from_bits(bits)/1.0")
+            source = "module checked;"+helper+"pub u64 run(u64 bits){"+bind+"return "+expr+";}"+tail
+            ir = clean(stream, "--c-api", data=source.replace("64", str(width)).encode(), isolated=True)
+            assert ir.count(b"fcmp uno") == packs, (width, name)
+
+        # The sole consumer can become an observer later. An additional
+        # direct use or a function pointer revokes the whole return edge.
+        cases = [
+            ("chain", 1, "return f64_bits(y*1.0);"),
+            ("observe", 0, "return f64_bits(y);"),
+            ("borrow", 0, "return peek(&y);"),
+            ("capture", 0, "auto f=fn[&y]()->u64{return f64_bits(y);};return f();"),
+            ("join", 0, "if(n==1){y=f64_from_bits(bits);}return f64_bits(y);"),
+            ("second", 0, "if(n==1){return f64_bits(calc(x));}return f64_bits(y*1.0);"),
+            ("indirect", 0, "F f=calc;if(n==1){return f64_bits(f(x));}return f64_bits(y*1.0);"),
+        ]
+        source = """module edges;
+type F=fn(f64)->f64 #pure;
+u64 peek(f64* p){return f64_bits(*p);}
+""" + "\n".join(
+            ("f64 calc(f64 a){f64 t=a/1.0;return t;}"
+             "pub u64 "+name+"(u64 bits,i32 n){f64 x=f64_from_bits(bits);f64 y=calc(x/1.0);"
+             +body+"}").replace("calc", "calc"+name) for name, _, body in cases)
+        ir = clean(stream, "--c-api", data=source.replace("64", str(width)).encode(), isolated=True)
+        marks = re.findall(rb"@raw\d+ = internal constant i1 ([01])", ir)
+        assert list(map(int, marks)) == [flag for _, flag, _ in cases], marks
+        sign = 1 << (width-1)
+        for level in ("0", "2"):
+            module = ir
+            if level == "2" and OPT:
+                module = clean(OPT, "-passes=default<O2>", "-S", "-o", "-", "-", data=ir)
+            obj = folder / f"returns-{width}-{level}.o"
+            library = obj.with_suffix(".so")
+            clean(LLC, "-filetype=obj", "-relocation-model=pic", "-O="+level, "-o", obj, "-", data=module)
+            clean(os.environ.get("C100_LD") or "ld", "-shared", "-z", "defs", obj, "-o", library)
+            lib = ct.CDLL(str(library.resolve()))
+            for name, _, _ in cases:
+                fn = getattr(lib, "c100abi1_edges_"+name+"_"+suffix+"i")
+                fn.argtypes = (word, ct.c_int32, ct.POINTER(word))
+                fn.restype = ct.c_int32
+                for bits in (sign | (inf+17), canonical+31, sign, sign | 1, sign | inf, inf):
+                    for n in (0, 1):
+                        expected = canonical if (bits & (sign-1)) > inf else bits
+                        if name == "join" and n:
+                            expected = bits
+                        result = word(19)
+                        assert not fn(bits, n, ct.byref(result))
+                        assert result.value == expected, (width, level, name, bits, n, result.value)
+
+    # A postcondition can inspect the value before the sole caller.
+    # An earlier address use and a recursive call also forbid deferral.
+    for start, fn, test in [
+            ("", "f64 calc(f64 a)#ensures(f64_bits(result)!=0){f64 t=a/1.0;return t;}", ""),
+            ("type F=fn(f64)->f64 #pure;f64 use(f64 x){F f=calc;return f(x);}",
+             "f64 calc(f64 a){f64 t=a/1.0;return t;}", ""),
+            ("", "f64 calc(f64 a){f64 t=a/1.0;if(a<0.0){return calc(-a);}return t;}", ""),
+            ("", "f64 calc(f64 a){f64 t=a/1.0;return t;}", "calc(x)")]:
+        argument = test or "x"
+        src = "module edges;"+start+fn+"pub f64 run(f64 x){f64 y=calc("+argument+");return y*1.0;}"
+        ir = clean(stream, "--c-api", data=src.encode(), isolated=True)
+        assert not re.search(rb"@raw\d+ = internal constant i1 1", ir)
+
+    # Even a literal-only helper needs a defined flag when there is no
+    # floating operation and hence no environment helper in the module.
+    ir = clean(stream, "--c-api", data=b"module lit;f64 one(){f64 x=1.0;return x;}"
+               b"pub f64 run(){return one();}", isolated=True)
+    clean(LLC, "-filetype=obj", "-O=0", "-o", folder/"literal.o", "-", data=ir)
+
+
 def floating_environment(folder, stream, zero):
     export_nan_edges(folder, stream)
     export_magnitude_edges(folder, stream)
+    export_float_arguments(folder, stream)
     export_guard_counts(folder, stream)
     guard_counts(folder, stream, zero)
     # A trusted C call changes just one control after an earlier valid

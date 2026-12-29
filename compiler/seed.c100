@@ -39509,17 +39509,32 @@ bool irPendingFloat(i32 name) {
 }
 
 // The link band after the disabled band represents a local
-// initialized from abs of an arithmetic local. It may carry a raw
+// initialized from abs or a private return. It may carry a raw
 // payload only when *every* read is insensitive to that payload.
 // In particular its own value must never be canonicalized on read:
 // the source may be revoked later and carry arbitrary input bits.
-bool irMagnitudeLocal(i32 name) {
+bool irUnobservedFloat(i32 name) {
     i32 link=io_get(NATIVE_NAMES,name);
     return link<= -2-3*TOKEN_CELLS && link> -2-4*TOKEN_CELLS;
 }
 
+// Private direct calls can skip packing at an argument only after
+// seeing the complete callee. Use one link band while the parameter
+// is live. An ordinary read, borrow or capture restores the plain
+// frame link. Only irFinishFrame can publish the final marker.
+const i32 IR_RAW_PARAMETER = -2-5*TOKEN_CELLS;
+
+bool irFloatParameter(i32 name) {
+    i32 link=io_get(NATIVE_NAMES,name);
+    return link<= -2-4*TOKEN_CELLS && link>IR_RAW_PARAMETER;
+}
+
 void irEagerFloat(i32 name) {
-    if (irApi() && (irPendingFloat(name) || irMagnitudeLocal(name))) {
+    if (irApi() && irFloatParameter(name)) {
+        set(NATIVE_NAMES,name,-2-4*TOKEN_CELLS-io_get(NATIVE_NAMES,name));
+        return;
+    }
+    if (irApi() && (irPendingFloat(name) || irUnobservedFloat(name))) {
         i32 prev=(-2-io_get(NATIVE_NAMES,name))%TOKEN_CELLS;
         set(NATIVE_NAMES,name,-2-prev-2*TOKEN_CELLS);
     }
@@ -39560,7 +39575,8 @@ i32 irDelayedValue(i32 name,i32 ty,i32 raw,i32 packed) {
 
 i32 irFloatStore(i32 name,i32 ty,i32 root,bool fresh) {
     i32 op=kind(root);
-    if (op==ABS && (fresh || irMagnitudeLocal(name))) {
+    if (op==40 && fresh) { return irCall(root,0,name); }
+    if (op==ABS && (fresh || irUnobservedFloat(name))) {
         i32 arg=io_get(RIGHT,root);
         if (kind(arg)==ID && irPendingFloat(io_get(LEFT,arg))) {
             // Count this as an ordinary observation of the source.
@@ -42363,7 +42379,8 @@ i32 irFloatInput(i32 t, i32 depth, i32 k) {
         return irFloatOperation(t,op,k,input,0,0);
     }
     if (op==ID && irApi() && reg(CLAUSE)!=ENSURES &&
-        (irPendingFloat(io_get(LEFT,t)) || irMagnitudeLocal(io_get(LEFT,t)))) {
+        (irPendingFloat(io_get(LEFT,t)) || irUnobservedFloat(io_get(LEFT,t)) ||
+         irFloatParameter(io_get(LEFT,t)))) {
         i32 raw=irFresh();
         irDef(raw); /* load  */ irText(8801253356); irType(k); irSlot(io_get(LEFT,t));
         return raw;
@@ -43328,7 +43345,38 @@ void irCopyRoutine() {
     irBlob(748343516769944561,12638396369469337223,15615331678316626537,7910302739253604212,17632547587038747597,9010270043101311844,10,0,0,0,0,0);
 }
 
+// A private scalar return can feed exactly one freshly initialized
+// local in a direct caller. Any other use of the function symbol
+// (including taking its address) closes this path for every return.
+// Record that decision on the declaration token. The final constant
+// is emitted after all modules, when the caller's frame has closed.
+const i32 IR_RESULT_OFF = -2-6*TOKEN_CELLS;
+const i32 IR_RESULT_PENDING = IR_RESULT_OFF-1;
+
+void irResultFlags() {
+    i32 s=1;
+    while (s<reg(LEX_NEXT)) {
+        i32 state=io_get(NATIVE_NAMES,s);
+        if (state<=IR_RESULT_OFF) {
+            /* @raw */ irText(251164992); irNum(s);
+            /*  = internal constant i1  */ irText3(7990959857038007968,7055398401200371297,1112885705326);
+            if (state<IR_RESULT_PENDING && irUnobservedFloat(IR_RESULT_PENDING-state)) { irByte(49); }
+            else { irByte(48); }
+            irByte(10);
+        }
+        s=s+1;
+    }
+}
+
 void irFunction(i32 s) {
+    if (irApi() && kind(s)==ID && io_get(PUBLIC,s)==0 && floatType(io_get(SYMBOL,s))) {
+        if (io_get(NATIVE_NAMES,s)<=IR_RESULT_OFF) { set(NATIVE_NAMES,s,IR_RESULT_OFF); }
+        else { set(NATIVE_NAMES,s,IR_RESULT_OFF+1); }
+    }
+    irFunctionName(s);
+}
+
+void irFunctionName(i32 s) {
     irByte(64);
     if (external(s) == 1) {
         i32 i = start(s);
@@ -43628,7 +43676,7 @@ i32 irIdentityCase(i32 p, i32 ty, i32 arg) {
     return leaf;
 }
 
-i32 irCall(i32 t, i32 depth) {
+i32 irCall(i32 t, i32 depth, i32 destination) {
     i32 callee = io_get(LEFT,t);
     // Evaluate a computed callee once, before its arguments.
     i32 code = 0;
@@ -43642,8 +43690,15 @@ i32 irCall(i32 t, i32 depth) {
         if (!directName(callee)) { code = irExpr(callee,depth+1); }
     }
     i32 p = io_get(RIGHT,t);
+    // A recursive or forward reference cannot use a partial proof.
+    i32 formal=0;
+    if (irApi() && code==0 && p!=0 && kind(callee)==ID && kind(s)==ID &&
+        io_get(PUBLIC,s)==0 && s<reg(CURRENT)) { formal=firstType(s); }
     while (p != 0) {
-        set(NATIVE_NAMES,p,irOwned(p,depth+1));
+        if (formal!=0 && floatType(valueType(p)) && io_get(NATIVE_NAMES,typeEnd(formal)+1)==IR_RAW_PARAMETER) {
+            set(NATIVE_NAMES,p,irFloatInput(p,depth+1,valueType(p)));
+        } else { set(NATIVE_NAMES,p,irOwned(p,depth+1)); }
+        if (formal!=0) { formal=nextType(formal); }
         p = io_get(NEXT,p);
     }
     i32 ty = valueType(t);
@@ -43668,7 +43723,17 @@ i32 irCall(i32 t, i32 depth) {
     if (irApi() && code != 0) { irFpBarrier(); }
     if (ty != VOID) { irDef(v); }
     /* call  */ irText(8818208995); irType(ty);
-    if (code == 0) { irByte(32); irFunction(s); }
+    if (code == 0) {
+        irByte(32);
+        // A nested call in an argument can invalidate the proof.
+        // Inspect the marker only after evaluating every argument.
+        if (destination!=0 && kind(callee)==ID && s<reg(CURRENT) &&
+            io_get(NATIVE_NAMES,s)==IR_RESULT_PENDING) {
+            set(NATIVE_NAMES,s,IR_RESULT_PENDING-destination);
+            set(NATIVE_NAMES,destination,-2-3*TOKEN_CELLS-io_get(NATIVE_NAMES,destination));
+            irFunctionName(s);
+        } else { irFunction(s); }
+    }
     else { irByte(32); irRef(code); }
     /* (i32 %next */ irText2(8704254294969087144,116);
     if (irTransform()) { /* , ptr %api, i64 %remaining */ irText3(8125220535809085484,8235537407511369321,58471267840849637); } else { irApiContext(); }
@@ -43797,7 +43862,7 @@ i32 irExpr(i32 t, i32 depth) {
     if (op == BATCH) { i32 v = irBatch(t,depth); irFpBarrier(); return v; }
     if (op == ERASE) { return irBorrow(t); }
     if (op == FN && closure(k)) { return irClosure(-k); }
-    if (op == 40) { return irCall(t,depth); }
+    if (op == 40) { return irCall(t,depth,0); }
     if (op == 63) { return irTry(t,depth); }
     if (op == ALLOC || op == FREE || op == SCOPED) { i32 v = irAllocation(t,depth); irFpBarrier(); return v; }
     if (op == ADDRESS) { return irAddress(t,depth); }
@@ -43858,6 +43923,7 @@ i32 irExpr(i32 t, i32 depth) {
         return v;
     }
     if (op == ID && reg(CLAUSE) == ENSURES) {
+        if (irApi() && irFloatParameter(a)) { irEagerFloat(a); }
         /* freeze  */ irText(144240784537958); irType(k); /*  %p */ irChars(32037112); irNum(a); irByte(10);
     } else {
         if (op == ID || op == RESULT) {
@@ -43867,7 +43933,7 @@ i32 irExpr(i32 t, i32 depth) {
                 irSlot(a);
                 if (irApi() && floatType(k)) {
                     if (irPendingFloat(a)) { return irObserveFloat(a,k,v); }
-                    if (irMagnitudeLocal(a)) { irEagerFloat(a); }
+                    if (irUnobservedFloat(a) || irFloatParameter(a)) { irEagerFloat(a); }
                 }
             }
         } else {
@@ -43923,11 +43989,38 @@ void irBegin(i32 s, i32 ty, i32 count) {
         if (irAggregate(k)) { irBindBuffer(name,name,true); }
         else {
             irLocal(name,k);
+            if (irApi() && floatType(k) && kind(s)==ID && io_get(PUBLIC,s)==0 && peek()==123) {
+                set(NATIVE_NAMES,name,-2-4*TOKEN_CELLS-io_get(NATIVE_NAMES,name));
+            }
             /* store  */ irText(1126864517747); irType(k); /*  %p */ irChars(32037112); irNum(name); irSlot(name);
         }
         p = nextType(p);
         i = i + 1;
     }
+}
+
+i32 irReturnedValue(i32 ty,i32 root) {
+    i32 s=reg(CURRENT);
+    if (irApi() && floatType(ty) && kind(s)==ID && io_get(PUBLIC,s)==0 &&
+        io_get(SYMBOL,s)==ty && reg(POST)==0 && io_get(ARITY,s-1)==0 &&
+        kind(root)==ID && irPendingFloat(io_get(LEFT,root)) &&
+        (io_get(NATIVE_NAMES,s)==0 || io_get(NATIVE_NAMES,s)==IR_RESULT_PENDING)) {
+        // TOKEN_LIMIT can be an EOF token but never a binding. Even a
+        // literal-only helper without an FP probe needs its flag.
+        set(NATIVE_NAMES,TOKEN_LIMIT,1);
+        set(NATIVE_NAMES,s,IR_RESULT_PENDING);
+        i32 name=io_get(LEFT,root);
+        i32 raw=irFresh();
+        irDef(raw); /* load  */ irText(8801253356); irType(ty); irSlot(name);
+        i32 observed=irObserveFloat(name,ty,raw);
+        i32 flag=irFresh();
+        irDef(flag); /* load i1, ptr @raw */ irText2(2330831928017057772,67421589227747952); irNum(s); irByte(10);
+        i32 value=irFresh();
+        irDef(value); /* select i1  */ irText2(3590076602974417651,32); irRef(flag);
+        /* ,  */ irText(4140); irValue(ty,raw); /* ,  */ irText(4140); irValue(ty,observed); irByte(10);
+        return value;
+    }
+    return irExpr(root,0);
 }
 
 void irReturn(i32 ty) {
@@ -43937,7 +44030,7 @@ void irReturn(i32 ty) {
     }
     if (irAggregate(ty)) { irCopy(0,irExpr(reg(LAST_EXPR),0),ty); }
     if (ty != VOID && !irAggregate(ty)) {
-        i32 v = irExpr(reg(LAST_EXPR),0);
+        i32 v = irReturnedValue(ty,reg(LAST_EXPR));
         /* store  */ irText(1126864517747); irValue(ty,v); /* , ptr %out\n */ irText2(8493389805346623532,1396);
     }
     /* br label %post\n */ irText2(2367089200400447842,374978902053);
@@ -43966,9 +44059,13 @@ void irFinishFrame() {
     while (name != 0) {
         irDefineLocal(name,bindingType(name));
         i32 link=io_get(NATIVE_NAMES,name);
+        if (irApi() && irFloatParameter(name)) {
+            set(NATIVE_NAMES,name,IR_RAW_PARAMETER);
+            link=-2-4*TOKEN_CELLS-link;
+        }
         if (irApi() && link<= -2) {
             irDelayName(name); /*  = or i1 false,  */ irText2(2333890482161589920,142276671779046);
-            if (irPendingFloat(name) || irMagnitudeLocal(name)) { irByte(49); } else { irByte(48); }
+            if (irPendingFloat(name) || irUnobservedFloat(name)) { irByte(49); } else { irByte(48); }
             irByte(10);
             link=(-2-link)%TOKEN_CELLS;
         }
@@ -96692,6 +96789,7 @@ void compile(i32 profileFirst,i32 profileStop) {
         if (reg(TAG_COUNT) != 0) { irTagPadding(); }
         if (io_get(NATIVE_NAMES,1) != 0) { irFloatHelpers(); }
         if (io_get(NATIVE_NAMES,1) == 2) { irFusedHelpers(); }
+        if (io_get(NATIVE_NAMES,TOKEN_LIMIT)!=0) { irResultFlags(); }
         // Only symbol registration and the C header use the text channel.
         // A negative marker replaces the final nonnegative frame list head.
         set(NATIVE_NAMES,3,-1);
