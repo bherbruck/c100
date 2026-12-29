@@ -1867,6 +1867,79 @@ def manifest_diagnostics(cli, zero):
     print("Acceptance manifest and scalar, lexical and syntax reports matched the bootstrap")
 
 
+def mixed_operands(cli, zero):
+    """Check the first failed rule in a direct initializer or return."""
+    untyped = "Expected an Option or Result type for "
+    problem = "View requires a source, lower and upper bounds"
+    cases = [
+        ("void f(){return 1+true;}", "Expected bool, got i32"),
+        ("void f(){return true+1.5;}", "Expected bool, got f64"),
+        ("void f(){return 1.5+true;}", "Expected bool, got f64"),
+        ("void f(){return f()+1;}", "Expected void, got i32"),
+        ("void f(){return 1+f();}", "Expected void, got i32"),
+        ("void f(){return true+f();}", "Expected bool, got void"),
+        ("i32 f(){return 1+true;}", "Expected i32, got bool"),
+        ("u64 f(){return true+1;}", "Expected u64, got bool"),
+        ("i32 f(){return true+true;}", "Expected i32, got bool"),
+        ("i32 f(){return true>1;}", "Expected bool, got i32"),
+        ("void f(){return [1,true];}", "Expected bool, got i32"),
+        ("void f(){return [true,1+2];}", "Expected bool, got i32"),
+        ("void f(){return [1,2,true];}", "Expected bool, got i32"),
+        ("void f(){return [1,2.5];}", "Expected i32, got f64"),
+        ("void f(){return [2.5,1];}", "Expected void, got array"),
+        ("void f(){return [1,f()];}", "Expected a value"),
+        ("void f(){auto a=[f()];}", "Expected a value"),
+        ("void f(){return Some(missing);}", untyped + "'Some'"),
+        ("void f(){return (Some(missing));}", untyped + "'Some'"),
+        ("i32 f(){return Ok(missing);}", untyped + "'Ok'"),
+        ("void f(){auto a=Err(1,missing);}", untyped + "'Err'"),
+        ("Option<i32> f(){return Err(missing);}", "Invalid alternative 'Err' for Option"),
+        ("Option<i32> f(){return Ok(1);}", "Invalid alternative 'Ok' for Option"),
+        ("Result<i32,bool> f(){return Some(missing);}", "Invalid alternative 'Some' for Result"),
+        ("Result<i32,bool> f(){return None;}", "Invalid alternative 'None' for Result"),
+        ("Option<i32> f(){return Some(missing,1);}", "'Some' requires one payload"),
+        ("Result<i32,bool> f(){return Ok();}", "'Ok' requires one payload"),
+        ("Result<i32,bool> f(){return Err(1,true);}", "'Err' requires one payload"),
+        ("void f(){i32[2] a=[1,2];return view(a);}", problem),
+        ("void f(){i32[2] a=[1,2];auto p=view(a);p[0]=1;}", problem),
+    ]
+    for op in ("+", "-", "*", "/", "%", ">", "<", ">=", "<=", "==", "!="):
+        cases.append(("void f(){return f()"+op+"f();}", f"Incompatible operands for '{op}'"))
+    for name in ("view", "view_mut"):
+        for args in ("a", "a,0", "missing", "1", "a,missing,1,2", "a,0,1,missing"):
+            cases.append(("void f(){i32[2] a=[1,2];auto p="+name+"("+args+");}", problem))
+        cases.append(("void f(){return "+name+"();}", "Missing argument to " + name))
+        cases.append(("void f(){return "+name+"(1,2,3);}", "Expected an array or slice"))
+    priority = [
+        ("void f(){return Some(1+);}", "E0100", "Expected expression"),
+        ("void f(){return view(missing,);}", "E0100", "Expected expression"),
+        ("void f(){return view(missing,0,1);}", "E0301", "Unknown name 'missing'"),
+        ("Option<i32> f(){return Some(missing);}", "E0301", "Unknown name 'missing'"),
+        ("i32 Some(i32 x){return x;} void f(){return Some(missing);}", "E0301", "Unknown name 'missing'"),
+    ]
+    with tempfile.TemporaryDirectory() as directory:
+        src = Path(directory) / "mixed.c100"
+        for body, code, message in [(b, "E0400", m) for b, m in cases] + priority:
+            src.write_text("module demo; /* α */\r\n" + body)
+            reports = [json.loads(run(tool, "check", src, "--json", status=1)) for tool in (zero, cli)]
+            assert reports[0] == reports[1], (body, reports)
+            d, = reports[0]["diagnostics"]
+            assert (d["code"], d["message"]) == (code, message), (body, d)
+
+        # Commas within nested calls and generic arguments don't separate
+        # constructor payloads or view bounds. Preserve names that shadow tags.
+        for body in (
+                "T first<T,U>(T a,U b){return a;} Option<i32> read(){return (Some(first::<i32,bool>(42,true)));}"
+                "i32 main(){match(read()){Some(x)=>{return x;}None=>{return 0;}}}",
+                "usize lo(usize a,usize b){return a;} i32 main(){i32[2] a=[42,1];"
+                "auto p=view(a,lo(0,1),2);return p[0];}",
+                "i32 Some(i32 x,i32 y){return x+y;} i32 main(){return Some(40,2);}"):
+            src.write_text("module demo; " + body)
+            for tool in (zero, cli):
+                assert json.loads(run(tool, "check", src, "--json"))["ok"]
+            assert run(zero, "run", src, "--print-result") == run(cli, "interpret", src) == b"42\n"
+
+
 def statement_errors(cli, zero):
     """Compare complete reports including syntax priority and dead statement ranges."""
     discard = "Expression statement must be a void call or void await"
@@ -2774,6 +2847,7 @@ if __name__ == "__main__":
     forbidden_expressions(args.cli.resolve(), args.zero.resolve())
     aggregate_clauses(args.cli.resolve(), args.zero.resolve())
     manifest_diagnostics(args.cli.resolve(), args.zero.resolve())
+    mixed_operands(args.cli.resolve(), args.zero.resolve())
     statement_errors(args.cli.resolve(), args.zero.resolve())
     project_main_diagnostics(args.cli.resolve(), args.zero.resolve())
     qualified_value_errors(args.cli.resolve(), args.zero.resolve())

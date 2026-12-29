@@ -3004,13 +3004,14 @@ void span(i32 t) {
 // A typed arithmetic peer fixes their width in either operand order.
 i32 valueType(i32 t) { return io_get(VALUE, t); }
 
-void untypedConstructor(i32 t) {
-    if (kind(t)==SOME) { sourceTypeError(t,CLAUSE_SOME); }
-    if (kind(t)==NONE) { sourceTypeError(t,CLAUSE_NONE); }
-    if (kind(t)==OK) { sourceTypeError(t,CLAUSE_OK); }
-    if (kind(t)==ERR) { sourceTypeError(t,CLAUSE_ERR); }
-    reject(400,t);
+i32 constructorRule(i32 k) {
+    if (k==SOME) { return CLAUSE_SOME; }
+    if (k==NONE) { return CLAUSE_NONE; }
+    if (k==OK) { return CLAUSE_OK; }
+    return CLAUSE_ERR;
 }
+
+void untypedConstructor(i32 t) { sourceTypeError(t,constructorRule(kind(t))); }
 
 // Without a destination, a bare constructor inside alloc or before
 // propagation has no payload type. Report the constructor itself.
@@ -3034,6 +3035,38 @@ i32 inferred(i32 root) {
 // A declaration stores its resolved type even if the original spelling
 // was a qualified name spread across three tokens.
 i32 bindingType(i32 s) { return valueType(s); }
+
+// Called only after an incompatible binary expression has been
+// established. A direct numeric return supplies an arithmetic hint.
+// Otherwise an untyped left operand takes its type from its peer.
+void badOperands(i32 t,i32 a,i32 z) {
+    i32 x=valueType(a);
+    i32 y=valueType(z);
+    i32 op=kind(t);
+    if (precedence(op)>=5 && kind(a-1)==RETURN && peek()==59 && reg(CURRENT)>0) {
+        i32 hint=io_get(SYMBOL,reg(CURRENT));
+        if (numberType(hint)) {
+            if (x!=hint && x!=INT && !(floatHint(x) && floatType(hint))) { rejectConversion(a,hint,x); }
+            if (y!=hint && y!=INT && !(floatHint(y) && floatType(hint))) { rejectConversion(z,hint,y); }
+        }
+    }
+    if (x!=y) {
+        if (untypedNumber(x)) { rejectConversion(a,y,x); }
+        rejectConversion(z,x,y);
+    }
+    if (op==43) { sourceTypeError(t,BAD_ADD_OPERANDS); }
+    if (op==45) { sourceTypeError(t,BAD_SUB_OPERANDS); }
+    if (op==42) { sourceTypeError(t,BAD_MUL_OPERANDS); }
+    if (op==47) { sourceTypeError(t,BAD_DIV_OPERANDS); }
+    if (op==37) { sourceTypeError(t,BAD_REM_OPERANDS); }
+    if (op==60) { sourceTypeError(t,BAD_LESS_OPERANDS); }
+    if (op==62) { sourceTypeError(t,BAD_MORE_OPERANDS); }
+    if (op==GE) { sourceTypeError(t,BAD_GE_OPERANDS); }
+    if (op==LE) { sourceTypeError(t,BAD_LE_OPERANDS); }
+    if (op==EQ) { sourceTypeError(t,BAD_EQ_OPERANDS); }
+    if (op==NE) { sourceTypeError(t,BAD_NE_OPERANDS); }
+    reject(400,t);
+}
 
 i32 commonType(i32 t, i32 a, i32 z) {
     i32 x = valueType(a);
@@ -3063,7 +3096,7 @@ i32 commonType(i32 t, i32 a, i32 z) {
         }
         reject(400,t);
     }
-    if (x == VOID || y == VOID) { reject(400, t); }
+    if (x == VOID || y == VOID) { badOperands(t,a,z); }
     if (x == y) { return x; }
     if (untypedNumber(x) && untypedNumber(y)) { return DECIMAL; }
     if ((floatHint(x) || x == INT) && (floatType(y) || y == PENDING_FMA)) {
@@ -3073,13 +3106,7 @@ i32 commonType(i32 t, i32 a, i32 z) {
     if ((floatHint(y) || y == INT) && (floatType(x) || x == PENDING_FMA)) { return x; }
     if (x == INT && integerWidth(y) != 0) { return y; }
     if (y == INT && integerWidth(x) != 0) { return x; }
-    if (enumType(x) || enumType(y)) {
-        if (untypedNumber(x)) { rejectConversion(a,y,x); }
-        rejectConversion(z,x,y);
-    }
-    if (x == INT) { reject(400, a); }
-    if (sourceDetail() && x==BOOL && y==INT) { rejectConversion(z,x,y); }
-    reject(400, z);
+    badOperands(t,a,z);
     return 0;
 }
 
@@ -3200,7 +3227,10 @@ i32 arrayLiteral() {
         if (head == 0) { head = item; }
         else { set(NEXT, last, item); }
         if (n == 1) { firstTypeHint = valueType(item); }
-        if (elem == INT && !untypedNumber(valueType(item))) { elem = valueType(item); }
+        if (elem == INT && !untypedNumber(valueType(item))) {
+            if (valueType(item)==VOID) { sourceTypeError(item,NEED_VALUE_RESULT); }
+            elem = valueType(item);
+        }
         last = item;
         if (peek() != 44) { break; }
         advance();
@@ -3761,11 +3791,40 @@ bool viewInitializer(i32 t) {
     return first==t && kind(close+1)==59;
 }
 
+// Count only top-level arguments. A generic type list or lambda can
+// contain other commas. Leave those to the ordinary expression parser.
+// No name resolution, temporary creation or loan changes occur here.
+i32 plainArity(i32 first,i32 close) {
+    if (first==close) { return 0; }
+    i32 count=1;
+    i32 depth=0;
+    i32 i=first;
+    while (i<close) {
+        i32 k=kind(i);
+        if (depth==0 && (k==APPLY || k==CAST || k==FN)) { return -1; }
+        if (k==40 || k==91 || k==123) { depth=depth+1; }
+        if (k==41 || k==93 || k==125) { depth=depth-1; }
+        if (k==44 && depth==0) { count=count+1; }
+        i=i+1;
+    }
+    return count;
+}
+
 i32 makeView() {
     i32 t = at();
     bool exclusive = peek() == MUT_VIEW;
     advance();
     expect(40);
+    // Arity precedes operand lookup, including unknown source names.
+    i32 close=exactSplit(at(),reg(LEX_NEXT),41);
+    if (close!=0) {
+        i32 count=plainArity(at(),close);
+        if (count==0) {
+            if (exclusive) { typeFailure(MUT_VIEW_EMPTY,start(t),finish(close)); }
+            typeFailure(VIEW_EMPTY,start(t),finish(close));
+        }
+        if (count>0 && count!=3) { typeFailure(VIEW_ARITY,start(t),finish(close)); }
+    }
     i32 outer = reg(HELD);
     i32 n = 0;
     if (peek() != 41) {
@@ -3774,7 +3833,7 @@ i32 makeView() {
             n = n + 1;
             if (n == 1) {
                 set(LEFT, t, arg);
-                if (!sequence(valueType(arg))) { reject(400, arg); }
+                if (!sequence(valueType(arg))) { sourceTypeError(arg,VIEW_BASE); }
                 // Keep the original lvalue for emission and reserve
                 // the entire source while evaluating the bounds.
                 i32 parent = projectedRoot(arg, exclusive, RES_VIEW);
@@ -3801,7 +3860,7 @@ i32 makeView() {
     expect(41);
     set(END, t, finish(at() - 1));
     save(HELD, outer);
-    if (n != 3) { reject(400, t); }
+    if (n != 3) { sourceTypeError(t,VIEW_ARITY); }
     i32 base = io_get(LEFT, t);
     i32 ty = SLICE_BASE + packElement(element(valueType(base)));
     if (exclusive) { ty = MUT_BASE + packElement(element(valueType(base))); }
@@ -3829,6 +3888,40 @@ bool compatibleTag(i32 k, i32 ty) {
     return k == OK || k == ERR;
 }
 
+i32 invalidAlternative(i32 k) {
+    if (k==SOME) { return INVALID_SOME; }
+    if (k==NONE) { return INVALID_NONE; }
+    if (k==OK) { return INVALID_OK; }
+    return INVALID_ERR;
+}
+
+i32 payloadRule(i32 k) {
+    if (k==SOME) { return NEED_SOME_PAYLOAD; }
+    if (k==OK) { return NEED_OK_PAYLOAD; }
+    return NEED_ERR_PAYLOAD;
+}
+
+// A direct return or local initializer has a known destination before
+// its operands are resolved. Only an entire unshadowed constructor can
+// use it. A suffix such as '?' can supply a different payload context.
+void statementConstructor(i32 want) {
+    i32 first=at();
+    i32 name=first;
+    while (kind(name)==40) { name=name+1; }
+    if (kind(name)!=ID || kind(name+1)!=40) { return; }
+    i32 k=variantName(name);
+    if (k==0 || k==NONE || lookup(name)!=0) { return; }
+    i32 close=exactSplit(name+2,reg(LEX_NEXT),41);
+    if (close==0) { return; }
+    i32 next=close+1;
+    while (first<name && kind(next)==41) { first=first+1; next=next+1; }
+    if (first!=name || kind(next)!=59) { return; }
+    if (!tagged(want)) { typeFailure(constructorRule(k),start(name),finish(close)); }
+    if (!compatibleTag(k,want)) { sourceTypeError(name,invalidAlternative(k)); }
+    i32 count=plainArity(name+2,close);
+    if (count>=0 && count!=1) { typeFailure(payloadRule(k),start(name),finish(close)); }
+}
+
 // Constructors are contextual only when the callee is the entire
 // (possibly parenthesized) identifier and no ordinary binding shadows it.
 i32 clauseCallReason(i32 first,i32 open) {
@@ -3838,9 +3931,7 @@ i32 clauseCallReason(i32 first,i32 open) {
     i32 next=first+1;
     while (kind(next)==41) { next=next+1; }
     if (next!=open || lookup(first)!=0) { return CLAUSE_CALL; }
-    if (tag==SOME) { return CLAUSE_SOME; }
-    if (tag==OK) { return CLAUSE_OK; }
-    return CLAUSE_ERR;
+    return constructorRule(tag);
 }
 
 // Stage zero rejects an outer call, index or propagation before checking
@@ -5292,7 +5383,7 @@ i32 tree(i32 min) {
         } else {
             k = commonType(t, a, z);
             if ((level <= 2 && k != BOOL) || (level >= 4 && (k == BOOL || enumType(k)))) {
-                reject(400, t);
+                badOperands(t,a,z);
             }
         }
         if (level <= 4) {
@@ -6376,7 +6467,7 @@ i32 emit(i32 root, i32 expected) {
         i32 ty = allocationType(t, want);
         if (ty == PENDING_TAG || ty == PENDING_TRY) {
             if (ty == PENDING_TAG && !compatibleTag(kind(t), want)) {
-                if (tagged(want)) { fail(400, start(t), io_get(OPERAND, t)); }
+                if (tagged(want)) { typeFailure(invalidAlternative(kind(t)),start(t),io_get(OPERAND,t)); }
                 untypedConstructor(t);
             }
             if (ty == PENDING_TRY && kind(t) != 63 && !numberType(want)) { reject(400, t); }
@@ -10163,6 +10254,25 @@ bool scopeHead(i32 t) {
         !(kind(t+2)==ID && kind(t+3)==58) && !(kind(t+2)==125 && kind(t+3)==59);
 }
 
+// A void return rejects the array before emission. Diagnose any
+// incompatible scalar element first, using the inferred element type
+// without allocating temporaries or consuming a loan a second time.
+void rejectVoidArray(i32 root) {
+    i32 elem=arrayElement(valueType(root));
+    if (kind(root)==ARRAY && (batchScalar(elem) || enumType(elem))) {
+        i32 item=io_get(LEFT,root);
+        while (item!=0) {
+            i32 actual=valueType(item);
+            if (actual!=elem && !(actual==INT && numberType(elem)) &&
+                !(floatHint(actual) && floatType(elem))) {
+                rejectConversion(item,elem,actual);
+            }
+            item=io_get(NEXT,item);
+        }
+    }
+    sourceTypeError(root,VOID_ARRAY);
+}
+
 i32 statement() {
     i32 t = at();
     i32 k = peek();
@@ -10231,6 +10341,7 @@ i32 statement() {
     if (k == RETURN) {
         advance();
         i32 ty = io_get(SYMBOL, reg(CURRENT));
+        statementConstructor(ty);
         i32 v = 0;
         if (ty == VOID) {
             // A void function cannot return even a void call. Resolve
@@ -10241,7 +10352,7 @@ i32 statement() {
                 i32 actual=valueType(root);
                 if (actual==VOID) { sourceTypeError(root,NEED_VALUE_RESULT); }
                 if (actual==PENDING_TAG) { untypedConstructor(root); }
-                if (arrayType(actual)) { sourceTypeError(root,VOID_ARRAY); }
+                if (arrayType(actual)) { rejectVoidArray(root); }
                 if (pointer(actual)) { sourceTypeError(root,VOID_POINTER); }
                 if (sliceType(actual)) { sourceTypeError(root,VOID_SLICE); }
                 rejectConversion(root,VOID,actual);
@@ -10402,6 +10513,7 @@ i32 valueStatement(i32 t, i32 k) {
         i32 s = at();
         expect(ID);
         expect(61);
+        statementConstructor(k);
         i32 root = tree(1);
         if (handle(valueType(root))) {
             if (k != AUTO) { reject(400, root); }
@@ -25125,6 +25237,28 @@ const i32 NEED_VALUE_RESULT=38;
 const i32 VOID_ARRAY=39;
 const i32 VOID_POINTER=40;
 const i32 VOID_SLICE=41;
+const i32 VIEW_ARITY=42;
+const i32 VIEW_EMPTY=43;
+const i32 MUT_VIEW_EMPTY=44;
+const i32 VIEW_BASE=45;
+const i32 INVALID_SOME=46;
+const i32 INVALID_NONE=47;
+const i32 INVALID_OK=48;
+const i32 INVALID_ERR=49;
+const i32 NEED_SOME_PAYLOAD=50;
+const i32 NEED_OK_PAYLOAD=51;
+const i32 NEED_ERR_PAYLOAD=52;
+const i32 BAD_ADD_OPERANDS=53;
+const i32 BAD_SUB_OPERANDS=54;
+const i32 BAD_MUL_OPERANDS=55;
+const i32 BAD_DIV_OPERANDS=56;
+const i32 BAD_REM_OPERANDS=57;
+const i32 BAD_LESS_OPERANDS=58;
+const i32 BAD_MORE_OPERANDS=59;
+const i32 BAD_GE_OPERANDS=60;
+const i32 BAD_LE_OPERANDS=61;
+const i32 BAD_EQ_OPERANDS=62;
+const i32 BAD_NE_OPERANDS=63;
 
 void sourceTypeError(i32 t,i32 reason) {
     typeReason(reason);
@@ -25153,6 +25287,28 @@ void conversionSpelling(i32 ty) {
 }
 
 void typeFailureMessage(i32 reason) {
+    if (reason==VIEW_ARITY) { /* View requires a source, lower and upper bounds */ irText6(8494799975723136214,8063276262069205353,8637817235902626165,8136459879992277349,7268202310417560304,115); return; }
+    if (reason==VIEW_EMPTY) { /* Missing argument to view */ irText3(7008057826979149005,8377209287218131954,4116142985327); return; }
+    if (reason==MUT_VIEW_EMPTY) { /* Missing argument to view_mut */ irText4(7008057826979149005,8377209287218131954,8492521977922031727,116); return; }
+    if (reason==VIEW_BASE) { /* Expected an array or slice */ irText3(2362586219771870277,2374390511905027937,57296988905421167); return; }
+    if (reason==INVALID_SOME) { /* Invalid alternative 'Some' for Result */ irText5(7008044461808531273,8562419377643289196,2328246035277271141,7848594568409561062,116); return; }
+    if (reason==INVALID_NONE) { /* Invalid alternative 'None' for Result */ irText5(7008044461808531273,8562419377643289196,2328246069626523749,7848594568409561062,116); return; }
+    if (reason==INVALID_OK) { /* Invalid alternative 'Ok' for Option */ irText4(7008044461808531273,8562419377643289196,8055955939866038373,62416317186297970); return; }
+    if (reason==INVALID_ERR) { /* Invalid alternative 'Err' for Option */ irText4(7008044461808531273,8562419377643289196,7368064461949227109,7989288599846140271); return; }
+    if (reason==NEED_SOME_PAYLOAD) { /* 'Some' requires one payload */ irText3(7342135397381302695,7988967505212898033,7260857475975090277); return; }
+    if (reason==NEED_OK_PAYLOAD) { /* 'Ok' requires one payload */ irText3(8494799975555458983,2363188562389203305,443167570555120); return; }
+    if (reason==NEED_ERR_PAYLOAD) { /* 'Err' requires one payload */ irText3(8199868559105237671,7340230806465197301,56725449031055392); return; }
+    if (reason==BAD_ADD_OPERANDS) { /* Incompatible operands for '+' */ irText4(7631780056875464521,7054210997222471266,2828765784671318638,5035); return; }
+    if (reason==BAD_SUB_OPERANDS) { /* Incompatible operands for '-' */ irText4(7631780056875464521,7054210997222471266,2828765784671318638,5037); return; }
+    if (reason==BAD_MUL_OPERANDS) { /* Incompatible operands for '*' */ irText4(7631780056875464521,7054210997222471266,2828765784671318638,5034); return; }
+    if (reason==BAD_DIV_OPERANDS) { /* Incompatible operands for '/' */ irText4(7631780056875464521,7054210997222471266,2828765784671318638,5039); return; }
+    if (reason==BAD_REM_OPERANDS) { /* Incompatible operands for '%' */ irText4(7631780056875464521,7054210997222471266,2828765784671318638,5029); return; }
+    if (reason==BAD_LESS_OPERANDS) { /* Incompatible operands for '<' */ irText4(7631780056875464521,7054210997222471266,2828765784671318638,5052); return; }
+    if (reason==BAD_MORE_OPERANDS) { /* Incompatible operands for '>' */ irText4(7631780056875464521,7054210997222471266,2828765784671318638,5054); return; }
+    if (reason==BAD_GE_OPERANDS) { /* Incompatible operands for '>=' */ irText4(7631780056875464521,7054210997222471266,2828765784671318638,646846); return; }
+    if (reason==BAD_LE_OPERANDS) { /* Incompatible operands for '<=' */ irText4(7631780056875464521,7054210997222471266,2828765784671318638,646844); return; }
+    if (reason==BAD_EQ_OPERANDS) { /* Incompatible operands for '==' */ irText4(7631780056875464521,7054210997222471266,2828765784671318638,646845); return; }
+    if (reason==BAD_NE_OPERANDS) { /* Incompatible operands for '!=' */ irText4(7631780056875464521,7054210997222471266,2828765784671318638,646817); return; }
     if (reason==NEED_RETURN_VALUE) { /* Return value required */ irText3(7056159264091222738,7632412998792477420,1651442); return; }
     if (reason==NEED_LOOP) { /* Expected an enclosing loop */ irText3(2362586219771870277,8349589179569026913,63542420936718185); return; }
     if (reason==DEAD_STATEMENT) { /* Unreachable statement */ irText3(7116711185901991765,7911649233099829996,1914725); return; }

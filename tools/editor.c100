@@ -1055,7 +1055,7 @@ bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
     if (code==100) { limit=21; }
     if (code==301) { limit=1; }
-    if (code==400) { limit=41; }
+    if (code==400) { limit=63; }
     if (code==500) { limit=31; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
@@ -1427,6 +1427,28 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
     }
     if (code==301 && reason==1) { /* Missing i32 main() */ lit(7584518579282572493); lit(2977366772848007475); return; }
     if (code==400) {
+        if (reason==42) { /* View requires a source, lower and upper bounds */ lit(8494799975723136214); lit(8063276262069205353); lit(8637817235902626165); lit(8136459879992277349); lit(7268202310417560304); lit(115); return; }
+        if (reason==43) { /* Missing argument to view */ lit(7008057826979149005); lit(8377209287218131954); lit(4116142985327); return; }
+        if (reason==44) { /* Missing argument to view_mut */ lit(7008057826979149005); lit(8377209287218131954); lit(8492521977922031727); lit(116); return; }
+        if (reason==45) { /* Expected an array or slice */ lit(2362586219771870277); lit(2374390511905027937); lit(57296988905421167); return; }
+        if (reason==46) { /* Invalid alternative 'Some' for Result */ lit(7008044461808531273); lit(8562419377643289196); lit(2328246035277271141); lit(7848594568409561062); lit(116); return; }
+        if (reason==47) { /* Invalid alternative 'None' for Result */ lit(7008044461808531273); lit(8562419377643289196); lit(2328246069626523749); lit(7848594568409561062); lit(116); return; }
+        if (reason==48) { /* Invalid alternative 'Ok' for Option */ lit(7008044461808531273); lit(8562419377643289196); lit(8055955939866038373); lit(62416317186297970); return; }
+        if (reason==49) { /* Invalid alternative 'Err' for Option */ lit(7008044461808531273); lit(8562419377643289196); lit(7368064461949227109); lit(7989288599846140271); return; }
+        if (reason==50) { /* 'Some' requires one payload */ lit(7342135397381302695); lit(7988967505212898033); lit(7260857475975090277); return; }
+        if (reason==51) { /* 'Ok' requires one payload */ lit(8494799975555458983); lit(2363188562389203305); lit(443167570555120); return; }
+        if (reason==52) { /* 'Err' requires one payload */ lit(8199868559105237671); lit(7340230806465197301); lit(56725449031055392); return; }
+        if (reason==53) { /* Incompatible operands for '+' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(5035); return; }
+        if (reason==54) { /* Incompatible operands for '-' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(5037); return; }
+        if (reason==55) { /* Incompatible operands for '*' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(5034); return; }
+        if (reason==56) { /* Incompatible operands for '/' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(5039); return; }
+        if (reason==57) { /* Incompatible operands for '%' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(5029); return; }
+        if (reason==58) { /* Incompatible operands for '<' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(5052); return; }
+        if (reason==59) { /* Incompatible operands for '>' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(5054); return; }
+        if (reason==60) { /* Incompatible operands for '>=' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(646846); return; }
+        if (reason==61) { /* Incompatible operands for '<=' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(646844); return; }
+        if (reason==62) { /* Incompatible operands for '==' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(646845); return; }
+        if (reason==63) { /* Incompatible operands for '!=' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(646817); return; }
         if (reason==34) { /* Return value required */ lit(7056159264091222738); lit(7632412998792477420); lit(1651442); return; }
         if (reason==35) { /* Expected an enclosing loop */ lit(2362586219771870277); lit(8349589179569026913); lit(63542420936718185); return; }
         if (reason==36) { /* Unreachable statement */ lit(7116711185901991765); lit(7911649233099829996); lit(1914725); return; }

@@ -132,7 +132,10 @@ target integer type for an out-of-range literal (`E0401`). These notes
 use a fixed grammar and scalar type list. The labels `function` and
 `void` are also fixed. A missing return value, a loop control outside
 a loop or an unreachable statement carries a closed rule number and
-the complete statement range. File requests for a single module can name
+the complete statement range. Fixed rules also identify invalid
+constructor alternatives, missing payloads, incorrect view argument
+counts and operators with incompatible operands.
+File requests for a single module can name
 a locally declared enum through an alias. The worker gives the byte
 offset of the declaration and the server validates the name in the
 retained source. Project-entry and dependency workers without this
