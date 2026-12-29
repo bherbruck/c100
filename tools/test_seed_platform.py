@@ -130,6 +130,44 @@ i32 main() {
 }
 """
 
+# An untrusted accepted address is rejected before publication. A full
+# table must close the new descriptor without consuming the listener.
+STREAM_ROLLBACK = b"module accepted;\n" + declarations(APP) + b"""
+i32 main(){
+    i64 listener=linux_listen();
+    #check(listener>0 && linux_accept(listener)==-13);
+    i64 client=linux_connect(listener);
+    #check(client>0 && linux_wait(listener,0,0,2000)==0);
+    i64[14] timers=[0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    usize count=0;
+    while(count<14){
+        timers[count]=linux_timer(60000);
+        #check(timers[count]>0);
+        count=count+1;
+    }
+    #check(linux_accept(listener)==-24);
+    while(count>0){
+        count=count-1;
+        #check(linux_close(timers[count])==0);
+    }
+    #check(linux_close(client)==0);
+    i64 next=linux_connect(listener);
+    #check(next>0 && linux_wait(listener,0,0,2000)==0);
+    i64 peer=linux_accept(listener);
+    #check(peer>0 && linux_wait(next,0,1,2000)==0 && linux_connected(next)==0);
+    u8[2] data=[42,43];
+    u8[2] saved=[7,8];
+    #check(linux_write(next,view(data,0,2))==1);
+    #check(linux_write(next,view(data,1,2))==1);
+    #check(linux_wait(peer,0,0,2000)==0);
+    #check(linux_read(peer,view_mut(saved,0,2))==-5 && saved[0]==7 && saved[1]==8);
+    #check(linux_read(peer,view_mut(saved,0,2))==1 && saved[0]==43 && saved[1]==8);
+    #check(linux_close(peer)==0 && linux_close(next)==0 && linux_close(listener)==0);
+    return 0;
+}
+"""
+
+
 # Set the initial sequence to the final usable key in the test image.
 # Each later installation must roll back despite already owning an fd.
 EXHAUSTED = b"module exhausted;\n" + declarations(APP) + b"""
@@ -375,6 +413,27 @@ def trace_rollback(folder, app):
         assert len(opened) == count and opened[::-1] == closed, (call, opened, closed)
 
 
+def trace_stream_rollback(folder, app):
+    # First accept returns no sockaddr and an unused descriptor number.
+    # The attempted close fails, preserving the original denial. Then
+    # exercise a short send and a read reporting more than requested.
+    log = folder / "stream-rollback"
+    run(shutil.which("strace"), "-qq", "-o", log,
+        "-e", "inject=accept4:retval=29:when=1",
+        "-e", "inject=sendto:retval=1:when=1",
+        "-e", "inject=read:retval=3:when=1", app)
+    calls = log.read_text()
+    assert calls.count("INJECTED") == 3 and calls.count("close(29)") == 1, calls
+    assert calls.count("sendto(") == 2 and calls.count("read(") == 2, calls
+    accepted = re.findall(r"^accept4\(.*\) += (\d+)$", calls, re.M)
+    assert len(accepted) == 2, calls
+    # The full-table rejection must retire the peer before any timer.
+    assert re.search(r"^accept4\(.*\) += (\d+)\nclose\(\1\) += 0$", calls, re.M), calls
+    opened = re.findall(r"^(?:socket|accept4|timerfd_create)\(.*\) += (\d+)$", calls, re.M)
+    closed = re.findall(r"^close\((\d+)\) += 0$", calls, re.M)
+    assert len(opened) == 19 and sorted(opened) == sorted(closed), calls
+
+
 def trace_address_rollback(folder, app):
     # Pretend success without filling the address. The first getsockname
     # belongs to send, the second to the receive whose peer is unknown.
@@ -468,6 +527,8 @@ def main():
             for program in (udp6, dns6, messages6, resources6):
                 run(program)
             if args.trace:
+                for source in (STREAM_ROLLBACK, ipv6(STREAM_ROLLBACK)):
+                    trace_stream_rollback(folder, build("stream", command([args.stream, MODE], source)))
                 for source in (MISSING_ADDRESS, ipv6(MISSING_ADDRESS)):
                     trace_address_rollback(folder, build("address", command([args.stream, MODE], source)))
                 log = folder / "exhausted.log"
