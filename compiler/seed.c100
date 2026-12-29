@@ -11538,9 +11538,7 @@ bool liveSimple(i32 t,i32 stop) {
 // starting inside a local scope must walk its prefix before using this
 // table. The index lives in otherwise unused pre-execution stack cells.
 // This optimization does not authorize reusing any type or body checks.
-void liveIndexModule() {
-    if (io_get(VM_FRAME,LIVE_SIMPLE)!=0 || io_get(VM_FRAME,LIVE_STARTED)!=0) { return; }
-    i32 first=io_get(SYMBOL,1);
+void liveIndexScope(i32 first) {
     i32 s=first;
     while (s!=0) {
         i32 bucket=liveBucket(s);
@@ -11549,7 +11547,26 @@ void liveIndexModule() {
         s=io_get(LINK,s);
     }
     set(VM_FRAME,LIVE_ROOT,first);
+}
+
+void liveIndexModule() {
+    if (io_get(VM_FRAME,LIVE_SIMPLE)!=0 || io_get(VM_FRAME,LIVE_STARTED)!=0) { return; }
+    liveIndexScope(io_get(SYMBOL,1));
     set(VM_FRAME,LIVE_STARTED,1);
+}
+
+// A scalar project borrows the table for one module and one pass.
+// Only its top-level declarations and qualifiers own these slots.
+// Their name spans and LINK chains are unchanged by body checking.
+// The separate plan markers in VM_LOW are keyed by opening braces.
+void liveReleaseScope() {
+    i32 s=io_get(VM_FRAME,LIVE_ROOT);
+    set(VM_FRAME,LIVE_ROOT,0);
+    while (s!=0) {
+        set(VM_FRAME,liveBucket(s),0);
+        set(VM_LOW,s,0);
+        s=io_get(LINK,s);
+    }
 }
 
 void liveExtend(i32 s) {
@@ -31526,7 +31543,7 @@ bool singleLiveModule() {
         !liveNative();
 }
 
-void collectDeclarations() {
+void collectDeclarations(bool projectIndex) {
     // Indexing also helps when proof obligations forbid body reuse.
     bool indexing=singleLiveModule() || (liveMode() && io_get(VM_FRAME,LIVE_MIXED)!=0);
     if (indexing) { liveIndexModule(); }
@@ -31548,7 +31565,7 @@ void collectDeclarations() {
                     set(ARITY, reg(SCOPE) + 1, first);
                 }
             }
-            if (indexing) { liveExtend(reg(SCOPE)); }
+            if (indexing || projectIndex) { liveExtend(reg(SCOPE)); }
             if (exported) { set(PUBLIC, reg(SCOPE), 1); }
         }
     }
@@ -31669,6 +31686,14 @@ void visitModules(Phase phase) {
         save(SOURCE_BASE, io_get(VALUE, m));
         save(SCOPE, io_get(SYMBOL, m));
         save(CURSOR, io_get(ARITY, m));
+        // Long declaration lists otherwise scan all preceding names at
+        // every insertion and again when each body finds its signature.
+        // Only accelerate the exact current scope. Imported names still
+        // resolve through the other module's own declaration chain.
+        bool projectIndex=(phase==Phase.Declarations || phase==Phase.Bodies) &&
+            liveProject() && reg(MODULE_HEAD)!=1 && !liveRequired() &&
+            io_get(VM_FRAME,LIVE_SIMPLE)!=0 && io_get(OPERAND,m)-m>=1024;
+        if (projectIndex) { liveIndexScope(reg(SCOPE)); }
         // The early passes have no completed type links for retry,
         // but rejected JSON checks can still inspect raw declarations.
         if (io_mode()==CHECK_JSON) { save(RETRY_SYNTAX,2); }
@@ -31680,9 +31705,10 @@ void visitModules(Phase phase) {
         if (phase == Phase.Templates) { collectTemplates(); }
         if (phase == Phase.Sequences) { resolveSequences(); }
         if (phase == Phase.Aliases || phase == Phase.Signatures) { resolveAliases(phase==Phase.Signatures); }
-        if (phase == Phase.Declarations) { collectDeclarations(); }
+        if (phase == Phase.Declarations) { collectDeclarations(projectIndex); }
         if (phase == Phase.Calls) { discoverCalls(1,0); }
         if (phase == Phase.Bodies) { checkBodies(); }
+        if (projectIndex) { liveReleaseScope(); }
         save(RETRY_SYNTAX,0);
         set(SYMBOL, m, reg(SCOPE));
         if (diagnosticOrder) {

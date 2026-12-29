@@ -1966,6 +1966,13 @@ the final function. It matches body bytes exactly, including whitespace
 inside each body. A changed body receives a fresh check. Declarations,
 constants, effects and the final interface check still run on each edit.
 
+For unguarded scalar projects with imports, modules of at least 1,024
+tokens use a temporary name index while collecting declarations and
+checking bodies. The index covers one module's exact top-level scope at
+a time. Hash collisions require a spelling comparison. Local names
+and qualified lookups in other modules still follow their own scopes.
+The checker clears the index before visiting the next module.
+
 For each match the checker relocates instruction addresses and source
 spans, remaps calls and constant references to their current declarations
 and restores reverse call edges. Callers can therefore retain checked
