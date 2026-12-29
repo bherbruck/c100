@@ -7282,7 +7282,7 @@ def ticket_policy(folder, stream, tools):
     callbacks = b"".join(line for line in source.splitlines(keepends=True)
                          if line.startswith((b"type WorkerStep =", b"type NotifyInput =", b"type SetTask =",
                                              b"type WipeSlot =", b"type SwapSlot =")))
-    probe = source[source.index(b"isize probeTicket("):source.index(b"// Raw single-module LLVM only.")]
+    probe = source[source.index(b"isize probeTicket("):source.index(b"bool threadTaskOptions(")]
     fixture = b"module tickets;\n" + callbacks + source[start:end] + reports + b"type PollInput = fn(isize timeout)->isize;\n" + probe + b"""
 isize bothReady(isize delay){#check(delay==0);return 1;}
 isize idleReady(isize delay){#check(delay==1);return 1;}
