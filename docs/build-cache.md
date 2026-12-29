@@ -135,6 +135,11 @@ A short key cannot borrow bytes from the next file. The planner hashes
 and stores the canonical decimal length, newline and raw key, preserving
 the existing slot and record format.
 
+The publication checks on either side of the output rename also use
+descriptor 3 for the saved key. The bounded reads of the candidate and
+executable remain on stdin, with a success marker after both reads.
+The planner rejects a length mismatch, missing marker or changed key.
+
 It checks the full key, two matching copies of the executable and the
 static ELF header and load segments. A damaged copy, truncated record or
 slot collision causes a miss. These checks cannot authenticate a writer
@@ -172,7 +177,8 @@ planner also checks the sibling path and suffix. The cached build
 uses that resolved linker for the actual link.
 
 Before publishing a hit, miss or bypass, the planner compares the first
-snapshot against a fresh set of observations. An incomplete or failed
+snapshot on descriptor 3 against a fresh set of observations on stdin.
+The two reports must match exactly. An incomplete or failed
 probe stops publication, even if it produces the same partial output
 twice. The file adapter still resolves paths, runs the tools and reads
 file metadata. Use a trusted adapter and utilities.

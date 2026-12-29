@@ -1144,12 +1144,12 @@ cache_slot_facts() (
 build_decision() {
     {
         case $cache_result in
-            hit) printf UH || exit 2 ;;
-            miss) printf UM || exit 2 ;;
+            hit) printf '\000h' || exit 2 ;;
+            miss) printf '\000m' || exit 2 ;;
             *) exit 2 ;;
         esac
         printf '%s\000' "$slot_before" && cache_slot_facts || exit 2
-        printf '%s\n' "$key_size" && cat "$work/key" || exit 2
+        printf '%s\n' "$key_size" || exit 2
         [ -f "$candidate" ] && [ ! -L "$candidate" ] && [ -f "$1" ] && [ ! -L "$1" ] || exit 2
         dd if="$candidate" iflag=nofollow,nonblock,fullblock bs=1536011 count=1 status=none || exit 2
         printf '\000' || exit 2
@@ -1157,7 +1157,7 @@ build_decision() {
         [ -f "$candidate" ] && [ ! -L "$candidate" ] &&
             admission=$(cache_admit P "$candidate") && [ "$admission" = P ] || exit 2
         printf +
-    } | "$bin/c100-plan" --compiler
+    } | "$bin/c100-plan" --lock-project 3< "$work/key"
 }
 build_lookup() {
     cache_level=$1
@@ -1223,7 +1223,8 @@ build_stage() {
             *) fail 'missing cache publication plan' ;;
         esac
     fi
-    verified=$({ printf IF && cat "$work/identity" && build_facts; } | "$bin/c100-plan" --compiler) ||
+    verified=$({ printf '\000F' && build_facts; } |
+        "$bin/c100-plan" --lock-project 3< "$work/identity") ||
         fail 'build tools changed'
     [ "$verified" = ok ] || fail 'missing native cache verification'
     if [ "$project" != 61 ]; then

@@ -7911,12 +7911,22 @@ i32 cacheIdentity() {
     bool final=io_read(1)==70;
     if (!final && io_read(1)!=66) { return 2; }
     i32 start=2;
-    if (final) { start=cacheHeader(start,true); }
+    if (final && io_mode()!=17) { start=cacheHeader(start,true); }
     if (start<0) { return 2; }
     i32 stop=cacheSnapshot(start);
     if (stop<0) { return 2; }
     if (final) {
-        if (!sameRange(start,stop,stop) || io_read(stop+stop-start)!= -1) { return 2; }
+        i32 other=stop;
+        if (io_mode()==17) {
+            // NUL F carries only fresh facts. The saved prefix on fd 3
+            // cannot fill gaps in the report or supply a missing '+'.
+            if (io_read(stop)!= -1) { return 2; }
+            i32 saved=plannerFile(3);
+            if (saved<0) { return 2; }
+            other=cacheHeader(saved,true);
+            if (other<0) { return 2; }
+        }
+        if (!sameRange(start,stop,other) || io_read(other+stop-start)!= -1) { return 2; }
         /* ok */ lit(13807);
     } else {
         if (io_read(stop)!= -1) { return 2; }
@@ -7984,6 +7994,8 @@ u64 cacheSlotSize(i32 stop) { return entrySize(stop-1); }
 // success byte follows the last complete read. No prefix is a plan.
 i32 cachePublication() {
     i32 op=io_read(1);
+    bool files=io_mode()==17;
+    if (files) { op=op-32; }
     i32 stop=cacheSlotStamp(2,-1);
     if (stop<0) { return 2; }
     if (op==66) {
@@ -7995,10 +8007,23 @@ i32 cachePublication() {
     if ((op!=72 && op!=77) || (op==72 && !exists) ||
         io_read(stop)!=0 || !sameRange(2,stop,stop+1)) { return 2; }
     i32 key=stop+stop-1;
-    i32 record=nativeKeyEnd(key);
-    if (record<0 || nativeSlot(1,key,record)!=natural(3,endDigits(3)) ||
-        !sameRange(key,record,record)) { return 2; }
+    // NUL h/m keep the length in the request and the exact key on
+    // fd 3. Compare the candidate's canonical length before appending
+    // the file. No byte of the descriptor may stand in for a short
+    // candidate or a partial executable.
+    i32 record=0;
+    if (files) { record=nativePrefix(key); }
+    else { record=nativeKeyEnd(key); }
+    if (record<0 || !sameRange(key,record,record)) { return 2; }
     i32 base=record+record-key;
+    if (files) {
+        i32 bytes=natural(key,record-1);
+        i32 file=plannerFile(3);
+        if (bytes<1 || file<0 || file+bytes!=io_read(-2) || base+bytes>=file ||
+            !sameRange(file,file+bytes,base)) { return 2; }
+        base=base+bytes;
+    }
+    if (nativeSlot(1,record,base)!=natural(3,endDigits(3))) { return 2; }
     i32 end=base;
     while (end-base<=3*CACHE_BYTES+2 && io_read(end)>=0) { end=end+1; }
     if (end-base<2 || (end-base-2)%3!=0 || io_read(end-1)!=43 || io_read(end)!= -1) { return 2; }
@@ -8638,6 +8663,8 @@ i32 main() {
         if (io_read(0)!=0) { return 2; }
         i32 op=io_read(1);
         if (op==75 || op==82 || op==87) { return nativeRecord(op); }
+        if (op==70) { return cacheIdentity(); }
+        if (op==104 || op==109) { return cachePublication(); }
         if (op==65) { return caseTranslation(); }
         if (io_read(1)==110) { return normalizeSchedule(); }
         if (io_read(1)==84 || io_read(1)==80) { return scheduleFiles(io_read(1)==80); }
