@@ -96,6 +96,8 @@ with tempfile.TemporaryDirectory(prefix="cancel map ") as work:
     src = Path(work)/"test.c100"
     exe = Path(work)/"out"
     compare(SAMPLE)
+    compare(SAMPLE.replace("view(input, 0, 4), view_mut(output, 0, 4)", "input, output")
+            .replace("normalize, 3", "normalize"))
     compare(SOURCE.replace("5,0,6,7", "0,99,0,98"), repeat=8)
     compare(SOURCE.replace("5,0,6,7", "5,1,6,0"), status=3)
     for width in (1, 4, 16):
@@ -147,7 +149,7 @@ i32 main() {
         (WORKER, "#pure #terminates Option<u32> job(u64 x){return None;}"),
         (WORKER, "#pure #terminates Result<u32,u32> job(u32 x){return Ok(x);}"),
         (WORKER, "#pure #terminates Option<Option<u32>> job(u32 x){return Some(Some(x));}"),
-        ("u32[6] output", "u64[6] output"), ("job,4", "job,true"), ("job,4", "job"),
+        ("u32[6] output", "u64[6] output"), ("job,4", "job,true"), (",job,4", ""),
         ("#pure ", ""), ("#terminates", ""), ("auto batch", "Result<u32,usize> batch"),
         ("auto batch", "Result<usize,u32> batch"),
         ("parallel_try_map", "parallel_map"),

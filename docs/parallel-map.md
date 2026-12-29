@@ -16,6 +16,35 @@ parallel_map(view(input, 0, 5), view_mut(output, 0, 5), add_five, 3);
 
 The [self-hosted stages](seed-parallel-map.md) can also check and build the example.
 
+## Whole arrays and slices
+
+Both map operations accept named fixed-size scalar arrays directly.
+The input is borrowed for reading and the output for writing. A
+three-argument call requests one worker. Use a fourth argument for an
+explicit worker count. The example above can also be written as
+
+```c100
+parallel_map(input, output, add_five, 3);
+```
+
+The following forms request one worker. The second call uses the
+signed arrays and worker in [try_map.c100](../examples/parallel/try_map.c100).
+
+```c100
+parallel_map(input, output, add_five);
+auto batch = parallel_try_map(input, output, normalize);
+```
+
+Each operand can independently be a named array or an existing view
+of the correct type. Use `view` and `view_mut` for subranges. The
+implicit form borrows the entire array directly. It does not copy
+the array, choose a worker count from the host, allocate a destination
+or accept a temporary array. A mutable slice is still invalid as the
+shared input. A const binding cannot serve as the destination.
+The same array cannot be borrowed for both roles.
+
+## Worker and batch limits
+
 For `parallel_map` the third argument names a synchronous `#pure #terminates` function
 taking one scalar by value and returning one scalar. Its input and result
 types must match the element types of the shared input and exclusive output.
@@ -25,7 +54,7 @@ worker count and the entire batch. All borrows end under
 the ordinary lifetime rules. No thread receives a view or capture.
 The operation may allocate, spawn, block and perform external effects.
 
-The last argument has type `usize`. Request 1 through 16 workers for
+The optional fourth argument has type `usize`. Request 1 through 16 workers for
 equally sized views of 0 through 65,536 elements. Invalid counts or lengths
 trap with T0006, even for an empty batch. A valid empty batch does no work.
 Each worker has its own machine and cleanup state. On failure the scheduler

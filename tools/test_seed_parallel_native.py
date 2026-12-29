@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, run, tool_env
-from test_seed_parallel_map import BATCH, ORDERED, TRY, TRY_WORDS, TRY_WORKER, depth_cases
+from test_seed_parallel_map import BATCH, ORDERED, TRY, TRY_WORDS, TRY_WORKER, depth_cases, whole_cases
 from test_seed_stream import adapter_probe, command, compile_module
 
 
@@ -162,6 +162,7 @@ i32 main(){
 
 def cases():
     yield from depth_cases()
+    yield from whole_cases()
     yield "packed", PACKED, 42
     yield "packed-serial", PACKED.replace(",3);", ",1);"), 42
     yield "example", TRY, 0

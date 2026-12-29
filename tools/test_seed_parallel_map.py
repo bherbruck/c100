@@ -195,14 +195,81 @@ def execute(src, out, text, trap=None, entry=None, expected=0):
                 assert run(out, status=status, env=NO_TOOLS) == reference, (cc, opt, text)
 
 
+WHOLE_MIXED = """module mixed;
+#pure #terminates u32 widen(u8 a) { return cast<u32>(a); }
+#pure #terminates u8 keep(u8 a) { return a; }
+#pure #terminates Option<u32> maybe(u8 a) {
+    if(a==2){return None;}
+    return Some(cast<u32>(a));
+}
+usize width(mut usize* seen){*seen=*seen+1;return 2;}
+void views(slice<u8> src,slice_mut<u32> dst){parallel_map(src,dst,widen);}
+i32 main(){
+    u8[3] a=[3,2,5];
+    u8[3] b=[0,0,0];
+    u32[3] out=[7,8,9];
+    match(parallel_try_map(a,out,maybe)) {
+        Ok(n)=>{return 1;}
+        Err(i)=>{#check(i==1);}
+    }
+    #check(out[0]==7 && out[1]==8 && out[2]==9);
+    (parallel_map)((a),(b),keep);
+    #check(b[0]==3 && b[1]==2 && b[2]==5);
+    usize count=0;
+    parallel_map(view(b,0,3),out,widen,width(&mut count));
+    #check(count==1 && out[0]==3 && out[1]==2 && out[2]==5);
+    b[1]=6;
+    parallel_map(b,view_mut(out,0,3),widen);
+    #check(out[1]==6);
+    views(view(a,0,3),view_mut(out,0,3));
+    #check(out[1]==2);
+    a[1]=0;
+    match(parallel_try_map(a,out,maybe,2)) {
+        Ok(n)=>{#check(n==3);}
+        Err(i)=>{return 2;}
+    }
+    #check(out[0]==3 && out[1]==0 && out[2]==5);
+    return 0;
+}
+"""
+
+
+def whole_cases():
+    # A three-argument call requests one worker. The four-argument form
+    # selects exactly the same limits, checks and publication policy as views.
+    pair = "view(input, 0, 5), view_mut(output, 0, 5)"
+    whole = BATCH.replace(pair, "(input), (output)")
+    yield "whole", whole, 0
+    yield "mixed-width", WHOLE_MIXED, 0
+    yield "one", whole.replace("add_five, 3", "add_five"), 0
+    yield "short-cancel", TRY.replace("view(input, 0, 4), view_mut(output, 0, 4)", "input, output").replace(
+        "normalize, 3", "normalize"), 0
+    yield "mixed", BATCH.replace("view(input, 0, 5)", "input").replace("add_five, 3", "add_five"), 0
+    yield "whole-width", whole.replace("add_five, 3", "add_five, 0"), "T0006"
+    mismatch = whole.replace("u32[5] output = [0, ", "u32[4] output = [").split("#check")[0]
+    yield "whole-mismatch", mismatch + "return 0;}", "T0006"
+    yield "short-trap", ORDERED.replace(pair + ", add_five, 3", "input, output, add_five"), "T0004"
+
+
 def each_invalid_map(reject):
     """Exercise the same failures in stage builds and installed diagnostics."""
+    whole = BATCH.replace("view(input, 0, 5), view_mut(output, 0, 5), add_five, 3", "input, output, add_five")
+    for old, new, code in [
+        ("input, output", "input, input", "E0500"),
+        ("input, output", "view(input, 0, 5), input", "E0500"),
+        ("u32[5] output", "const u32[5] output", "E0500"),
+        ("output, add_five", "output, add_five, cast<usize>(output[0])", "E0500"),
+        ("#pure ", "", "E0400"),
+        ("#terminates", "", "E0400"),
+    ]:
+        reject(whole.replace(old, new), code)
+    reject(TRY.replace(TRY_CALL, "parallel_try_map(input, input, normalize)"), "E0500")
     for old, new, code in [
         ("view_mut(output", "view_mut(input", "E0500"),
         ("view_mut(output", "view(output", "E0500"),
         ("view(input", "view_mut(input", "E0500"),
         ("add_five, 3", "add_five, true", "E0400"),
-        ("add_five, 3", "add_five", "E0400"),
+        (", add_five, 3", "", "E0400"),
         ("#pure ", "", "E0400"), ("#terminates", "", "E0400"),
         ("u32[5] output", "u64[5] output", "E0400"),
         ("x + 5", "x + 6", "E0700"),
@@ -244,7 +311,7 @@ def each_invalid_map(reject):
         ("view_mut(output", "view(output", "E0500"),
         ("normalize, 3", "normalize, cast<usize>(output[0])", "E0500"),
         ("normalize, 3", "normalize, true", "E0400"),
-        ("normalize, 3", "normalize", "E0400"),
+        (", normalize, 3", "", "E0400"),
         ("#pure ", "", "E0400"), ("#terminates", "", "E0400"),
         ("i32[4] output", "i64[4] output", "E0400"),
         ("i32[4] input", "i16[4] input", "E0400"),
@@ -331,6 +398,8 @@ def main():
                 execute(src, out, text, expected=expected)
             else:
                 execute(src, out, text, expected.encode())
+        for _, text, expected in whole_cases():
+            execute(src, out, text, expected.encode() if expected else None)
         execute(src, out, BATCH)
         execute(src, out, SCALARS)
         execute(src, out, RAW_BITS)

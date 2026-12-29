@@ -3607,6 +3607,13 @@ i32 twice(i32 n){return run(run(n));}
             assert bad_width[failed["start"]:failed["end"]].endswith("inc,17)")
             reload(4, shifted, 1)
             assert ask("step twice")["value"] == 10
+            short = shifted.replace("view(a,0,3),view_mut(b,0,3),inc,1", "a,b,inc")
+            reload(5, short, 1)
+            assert ask("call twice 38")["value"] == 42
+            source.write_text(short.replace("a,b,inc", "a,a,inc"))
+            denied = ask("reload 6")
+            assert not denied["ok"] and denied["diagnostics"][0]["code"] == "E0500", denied
+            assert ask("call twice 38")["value"] == 42
 
 
 def frame_reader_reload(exe, source, tools):
