@@ -23765,6 +23765,7 @@ const i32 JSON_CALLER=5122;
 const i32 JSON_EXPANSION=5123;
 const i32 JSON_REFUTATION=5124;
 const i32 JSON_LOWERING=5125;
+const i32 JSON_CORE_OPERATION=5126;
 bool jsonDiscovery() { return io_mode()==CHECK_JSON && (io_async(-2,0)<=51 || coreJson() || taskJson()); }
 
 // VM_LOW retains the parent descriptor from discovery. The
@@ -23963,7 +23964,41 @@ bool unresolvedIdentifier(i32 first,i32 end) {
     return true;
 }
 
+void coreTargetName() {
+    if (coreArm()) { /* aarch64-linux-gnu */ irText2(7807783485971411169,66352481052751721); }
+    else { /* x86_64-pc-linux-gnu */ irText3(7196951918033083512,7984521256275441197,117); }
+}
+
+void coreOperationMessage(i32 op) {
+    if (op==C_IMPORT) {
+        /* C imports require build --c-imports ADAPTER.c */ irText5(8352430730486894659,2363205971229636896,7159233596335225570,2371096374295622829,7159960540965528129);
+        return;
+    }
+    if (op==ASYNC_SIG) {
+        /* Async functions require the hosted task runtime. Use a synchronous entry on freestanding  */ irText6(7992650215785920961,7342138011141438051,7336875093246245617,8377138613275325472,7631837404455434721,7008049197140914925); irText4(7989327766524688800,8783659153426807535,8343929406814402464,18471205268599028);
+        coreTargetName();
+        return;
+    }
+    if (op==CORE_STREAM_IMPORT || op==CORE_ASYNC_IMPORT) {
+        if (op==CORE_STREAM_IMPORT) { /* std.stream */ irText2(7046949960974678643,109); }
+        else { /* std.async */ irText(7196162445765327475); }
+        /*  unavailable on freestanding  */ irText4(7050850376307423904,8272131162497447522,7985888699787047653,4199);
+        coreTargetName();
+        /* . Async functions require the hosted task runtime.  */ irText6(7368328209276882990,2371069881334953845,8377143455049872114,7263131503868523240,7992702994501630496,1112073270516);
+        if (op==CORE_STREAM_IMPORT) { /* Use std.text.parse_message on input bytes */ irText5(8385020427576637909,7343060982834216037,2363157317307430623,2371663653291702127,31083805922); }
+        else { /* Use a synchronous entry or run on hosted x86_64-pc-linux-gnu */ irText6(7994959189503474133,2371100668992468067,2370508619299764069,8057084280290654962,6876121153662450291,7985921651303471670); irText(4049834048629); }
+        return;
+    }
+    /* Freestanding code cannot use allocation, free or arenas on  */ irText6(7268114525993924934,2363144599735236457,8352633212158849251,8413726303636181093,7335179833805879273,7051959262370379680); irText(8822444147);
+    coreTargetName();
+    /* . Supply caller-owned storage */ irText4(2374438821203071022,8637542991786619107,7054255116200260334,13031);
+}
+
 void jsonMessage(i32 code,i32 first,i32 end) {
+    if (code==600 && coreJson() && io_get(VM_FRAME,JSON_CORE_OPERATION)!=0) {
+        coreOperationMessage(io_get(VM_FRAME,JSON_CORE_OPERATION));
+        return;
+    }
     if (guardDiagnostic() && io_get(VM_FRAME,2)<0) {
         /* Required certificate  */ irText3(2362586152696574674,7045783995075572451,537332);
         if (io_get(VM_FRAME,2)== -1) { /* rejected */ irText(56743210558075634); }
@@ -27789,6 +27824,13 @@ void functionBody(i32 s, i32 k, i32 count) {
     put(125); put(10);
 }
 
+const i32 CORE_ASYNC_IMPORT= -1;
+const i32 CORE_STREAM_IMPORT= -2;
+void coreRefusal(i32 coreOp,i32 begin,i32 end) {
+    if (coreJson()) { set(VM_FRAME,JSON_CORE_OPERATION,coreOp); }
+    fail(600,begin,end);
+}
+
 // Prefer the first hosted task import in module discovery order. Binding
 // has replaced SYMBOL, but the import boundaries and OPERAND links survive.
 void refuseCoreTasks() {
@@ -27802,13 +27844,15 @@ void refuseCoreTasks() {
             if (qualifier==clause+3 && word(clause+1, /* std */ 115116100,0)==1 &&
                 (word(qualifier, /* stream */ 115116114,101097109)==1 ||
                  word(qualifier, /* async */ 97115121,110099000)==1)) {
-                fail(600,start(clause),finish(qualifier+1));
+                i32 op=CORE_ASYNC_IMPORT;
+                if (word(qualifier, /* stream */ 115116114,101097109)==1) { op=CORE_STREAM_IMPORT; }
+                coreRefusal(op,start(clause),finish(qualifier+1));
             }
             clause=qualifier+2;
         }
         m=io_get(OPERAND,m);
     }
-    fail(600,0,0);
+    coreRefusal(ASYNC_SIG,0,0);
 }
 
 // Constructors copy data and thin pointers. A poll has no borrowed parameters,
@@ -33041,18 +33085,17 @@ void coreOperations(i32 first) {
         if (k==C_IMPORT) {
             save(CURSOR,t);
             skipImport(false);
-            fail(600,start(t),finish(at()-1));
+            coreRefusal(k,start(t),finish(at()-1));
         }
         if (k==ARENA && kind(t+1)==ID && kind(t+2)==123) {
             save(CURSOR,t+2);
             skipBlock();
-            fail(600,start(t),finish(at()-1));
+            coreRefusal(k,start(t),finish(at()-1));
         }
         if ((k==FREE || k==ALLOC) && kind(t+1)==40) {
             i32 end=recoverGroup(t+1,40,41);
             if (kind(end-1)!=41) { reject(100,end); }
-            if (k==FREE && kind(end)==59) { end=end+1; }
-            fail(600,start(t),finish(end-1));
+            coreRefusal(k,start(t),finish(end-1));
         }
         t=t+1;
     }
