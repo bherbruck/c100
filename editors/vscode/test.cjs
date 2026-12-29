@@ -89,6 +89,30 @@ async function test() {
   expect(forms, '=>', 'keyword.operator', 2);
   expect(forms, 'Ok', 'constant.language.variant', 2);
 
+  if (process.argv.includes('--repository')) {
+    const { execFileSync } = require('node:child_process');
+    const cwd = path.resolve(__dirname, '../..');
+    const names = execFileSync('git', ['ls-files', '-z', '--', '*.c100'], {
+      cwd, encoding: 'utf8'
+    }).split('\0').filter(Boolean);
+    assert(names.includes('compiler/seed.c100'), 'expected a full C100 checkout');
+    let count = 0;
+    for (const name of names) {
+      assert(language.extensions.includes(path.extname(name)), name);
+      const text = fs.readFileSync(path.join(cwd, name), 'utf8');
+      // Invalid programs are fixtures too. Keep lexical state within a
+      // file, including inside the compiler's packed runtime sections.
+      let state = tm.INITIAL;
+      for (const line of text.split(/\r?\n/)) {
+        const result = grammar.tokenizeLine(line, state, 10000);
+        assert(!result.stoppedEarly, name);
+        assert(result.tokens.every(token => token.scopes[0] === binding.scopeName), name);
+        count += result.tokens.length;
+        state = result.ruleStack;
+      }
+    }
+    console.log(`C100 TextMate checked ${names.length} files and ${count} tokens`);
+  }
   registry.dispose();
   console.log('C100 TextMate scopes and language configuration passed');
 }
