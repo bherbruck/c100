@@ -1021,6 +1021,12 @@ calls and postconditions on each normal exit. It tracks branch facts
 and understands comparisons, simple arithmetic and unsigned midpoints
 of ordered bounds. Runtime checks stay in the executable.
 
+An unsigned divisor guarded by `p != 0` is nonzero on the true
+edge. The false edge of `p == 0` gives the same fact. This loop-free
+rule requires a direct read of the same binding with no possible
+intervening assignment on that path. Signed division still needs the
+separate minimum-value overflow check.
+
 In loop-free code the verifier tracks upper bounds through immutable
 unsigned locals, constant division and remainder, widening and bounded
 narrowing casts, addition and multiplication. A guarded unsigned count

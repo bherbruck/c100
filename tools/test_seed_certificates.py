@@ -1635,11 +1635,11 @@ def share_oracle(scan):
     # Compute branch identity as well as the concrete quotient. A guard
     # returning 1 for q==1 has the same value but takes the wrong exit.
     rows, valid = [], []
-    for i,(guard,op,limit) in enumerate(product(("<1","<=0","<=1"),OPS,(0,1))):
+    for i,(guard,op,limit) in enumerate(product(("<1","<=0","==0","<=1"),OPS,(0,1))):
         sample = SHARE.split(b"; ",1)[1].replace(b" f(",f" f{i}(".encode())
         rows.append(sample.replace(b"p<1",("p"+guard).encode()).replace(b"q==0",f"q{op}{limit}".encode()))
         for n,p in product((0,1,2,3,9,2**64-1),repeat=2):
-            if (p<=1 if guard=="<=1" else p==0) != (p==0):
+            if OPS[guard[:-1]](p,int(guard[-1])) != (p==0):
                 break
             if p and OPS[op](n//p,limit) != (n//p==0):
                 break
@@ -1647,13 +1647,14 @@ def share_oracle(scan):
             valid.append(i)
     results = scan(b"module shares;"+b"".join(rows),1)["functions"]
     assert len(results)==len(rows) and all(row["rule"]=="guarded-share-v1" for row in results)
-    assert [i for i,r in enumerate(results) if r["ok"]]==valid and len(valid)==6
+    assert [i for i,r in enumerate(results) if r["ok"]]==valid and len(valid)==9
 
 
 def check_share(issue,replay,interchange):
     good = interchange(SHARE,"f")
     renamed = SHARE.replace(b" q",b" quotient").replace(b"(q",b"(quotient")
     assert interchange(renamed,"f")==good
+    assert interchange(SHARE.replace(b"p<1",b"p==0"),"f")!=good
     changed = SHARE.replace(b"p<1",b"p<=0").replace(b"q==0",b"q<1")
     assert interchange(changed,"f")!=good
     assert replay(changed,good,"f",1).startswith(b"E0700")

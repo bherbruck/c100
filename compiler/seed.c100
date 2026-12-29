@@ -8040,6 +8040,17 @@ bool orderFact(i32 f, i32 a, i32 b, bool strict, i32 base, i32 depth) {
         return orderFact(-io_get(LEFT, f), a, b, strict, base, depth + 1) ||
                orderFact(-io_get(RIGHT, f), a, b, strict, base, depth + 1);
     }
+    // A false equality to zero or a true disequality establishes
+    // a nonzero unsigned divisor. Match the actual read and reject
+    // every possible intervening assignment on this path.
+    if (a==0 && b>0 && strict && base==0 && kind(b)==ID && integerWidth(valueType(b))>0 &&
+        ((op==EQ && !positive) || (op==NE && positive))) {
+        i32 value=io_get(LEFT,f);
+        i32 zero=io_get(RIGHT,f);
+        if (kind(value)==INT) { zero=value; value=io_get(RIGHT,f); }
+        return kind(zero)==INT && magnitude(zero,0)==0 && kind(value)==ID &&
+               valueType(value)==valueType(b) && sameRead(value,b);
+    }
     if (op == 60 || op == 62 || op == LE || op == GE) {
         i32 lo = io_get(LEFT, f);
         i32 hi = io_get(RIGHT, f);
