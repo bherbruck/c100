@@ -333,8 +333,8 @@ contract. Each batch takes the following steps.
    avoids a fatal broken-pipe signal. Interrupted sends and reads retry.
 4. An atomic fetch-add claims consecutive indices. A trap or `None` sets
    the stop bit in that counter. All lower indices have already been
-   claimed. Each active worker finishes its claim and publishes a release
-   acknowledgment. The owner waits for every selected worker and checks
+   claimed. Each worker runs its range through its first failure or
+   the end, then publishes a release acknowledgment. The owner waits for every selected worker and checks
    the completion flags with acquire loads before reading results.
 5. The owner selects the lowest failed index. A trap retains its original
    code and span. Cancellation returns `Err(index)` relative to the input
@@ -591,7 +591,7 @@ job adapter passes the original caller depth unchanged.
 | `reapChild` | `@reaps17` | Wait for one owned PID and require a matching clean exit. |
 | `isolatedTeam` | `@gates18` | Launch an isolated batch, publish the start decision and join the started children in order. |
 | `stopChild` | `@stops19` | Shut down one pool endpoint, close it and join its worker even on error. |
-| `runClaims` | `@works20` | Claim a shared index, invoke its job and stop on exhaustion or cancellation. |
+| `runClaims` | `@works20` | Claim a shared ticket and visit its range in order until failure or exhaustion. |
 | `runSerial` | `@solos70` | Invoke each job in order and stop immediately on cancellation. |
 | `routeBatchTrap` | `@traps79` | Stop claims and publish a worker failure, or drain the owner's pool and choose the public trap number. |
 | `validBatchRanges` | `@works21` | Check nonempty addresses, alignment, exclusive end overflow and overlap. |
@@ -605,7 +605,7 @@ job adapter passes the original caller depth unchanged.
 | `launchWorker` | `@forks59` | Manage the socket pair, register every launched PID and drop inherited owner endpoints before worker readiness. |
 | `auditOutcomes` | `@audit60` | Validate every worker report and the final claim counter before ranking failures or staging output. |
 | `checkClaims` | `@audit67` | Reconcile the stop bit, terminal claims and highest reported index. |
-| `inspectBatch` | `@audit178` | Check that each positive index has one owner and validate the selected status before publication. |
+| `inspectBatch` | `@audit178` | Check unique range ownership, physical tickets and selected status before publication. |
 | `finishBatch` | `@apply179` | Check the owner's private descriptor and copy ranges, resolve the batch and route errors to the correct span. |
 
 Before dispatch, C100 computes the input and output sizes independently.
@@ -622,12 +622,13 @@ to the caller, even while a pool is idle. Both loops check the 65,536
 element bound and pass the original caller depth through the same
 descriptor. The owner resolves the result before publishing any output.
 
-Both process backends use atomic fetch-add on their shared counter.
-A claim returns a zero-extended 32-bit index. Exhaustion and claims with
-the stop bit set both finish the loop. A worker always executes an index
-it has already claimed, even after a different worker fails. This lets
-the owner observe a lower-index failure. A cancelling job publishes its
-record and stops further claims.
+Threads and processes use atomic fetch-add on their shared counter.
+The result is a zero-extended 32-bit ticket. Exhaustion and a set stop
+bit both prevent new work. A worker visits its own indices in ascending
+order, stopping at its first cancellation or trap. Even after another
+worker signals a stop, each earlier range can still report a lower
+failure. Within a range every index skipped after a failure is greater
+than that failure. The owner joins all workers before selecting a result.
 
 Both process modes share width validation, failure selection and the
 same C100 wait policy. Each wait starts with an invalid status word.
@@ -691,19 +692,21 @@ words into private scratch before releasing the mapping. A failed launch,
 join or release raises T0007 at the map call and prevents publication.
 
 Fresh and pooled teams of threads or processes audit every quiescent
-slot, including those that cannot win. Job indices must be below the
-input count and the number of claims. The worker that ran the highest
+slot, including those that cannot win. Job indices must be below the input count.
+A successful non-idle worker must have finished its last range. The worker that ran the highest
 job retains its index in its slot. Each worker that neither trapped
 nor cancelled makes one final claim after the queue empties or stops,
 even if it ran no job.
-The low 31 counter bits must therefore equal the highest index plus
-one, plus the number of workers reporting success. This rejects a
+The low 31 counter bits must equal the highest job index divided by
+the range size (rounded down), plus one, plus the number of workers
+reporting success. After validating this physical count the owner
+checks the logical index count independently. It keeps the stop bit. This rejects a
 full counter with no record of the final job before staging output.
 
 The stop bit must agree with the presence of failed jobs. Two failures
 cannot claim the same index, even when one cancelled and the other
-trapped. Idle workers may share index zero with a real job. Every
-positive index belongs to one worker, including successful jobs.
+trapped. Idle workers may share index zero with a real job. Each reported
+range has one owner, including a failure at job zero.
 For example, a five-job batch with three workers can finish with
 counter eight and indices `[4,0,0]`. The same counter and `[4,4,0]`
 would require two workers to have claimed job four. The owner checks
@@ -780,7 +783,19 @@ children use their fork snapshots. Persistent workers read only their
 current job fields and input from the shared mapping.
 Direct LLVM still handles atomic operations, memory layout and transfers,
 stack reset, individual system calls and typed job invocation.
-Each claim is one index. The scheduler does not poll CPU limits. The
+### Range claims
+
+For batches of at least 2,048 items, a direct module whose map workers
+are all simple integer expressions can claim eight consecutive indices
+with one atomic operation. This leaves at least 16 ranges per worker
+at maximum width. The last range can be short. The compiler recognizes
+a single return expression of at most 15 tokens using identifiers,
+integer literals and the operators `+`, `-` and `*`. Other bodies,
+contracts, optional results and mixed modules keep one job per claim.
+Live maps always use one job per claim. The serial loop needs no shared
+counter. No width, worker backend, loan or job guard changes.
+
+The scheduler does not poll CPU limits. The
 [opt-in policy](#opt-in-cpu-limits) can bound its request.
 
 #### Regenerate the checked functions

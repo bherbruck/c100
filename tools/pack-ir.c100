@@ -389,20 +389,31 @@ bool stopChild(i32 fd,isize pid,EndLink shutdown,EndLink finish,JoinChild join) 
 }
 
 // A private handle identifies one worker's stack-local job description.
-// The claim callback returns a zero-extended u32. All exhausted indices
-// and all claims after the stop bit is set are outside the legal range.
-// Once claimed, a job always runs even if another worker has since failed.
+// Count tickets in the shared counter. At least sixteen ranges per lane
+// remain even for 16 workers at the threshold. Already claimed ranges
+// drain in ascending order up to their own first unsuccessful index,
+// even when a higher range has signalled a stop.
 type ClaimIndex = fn(usize job)->usize;
 type InvokeJob = fn(usize job,usize index)->bool;
 type CancelJob = fn(usize job)->void;
-bool runClaims(usize count,usize job,ClaimIndex claim,InvokeJob invoke,CancelJob cancel)
+bool runClaims(usize count,usize job,usize grain,ClaimIndex claim,InvokeJob invoke,CancelJob cancel)
         #requires(count<=65536) {
+    usize step=1;
+    if (count>=2048 && grain==8) { step=8; }
     while (true) {
-        usize index=claim(job);
+        usize ticket=claim(job);
+        // Includes a set stop bit. Reject before multiplying.
+        if (ticket>=count) { return true; }
+        usize index=ticket*step;
         if (index>=count) { return true; }
-        if (!invoke(job,index)) {
-            cancel(job);
-            return false;
+        usize end=index+step;
+        if (end>count) { end=count; }
+        while (index<end) {
+            if (!invoke(job,index)) {
+                cancel(job);
+                return false;
+            }
+            index=index+1;
         }
     }
     return true;
@@ -4518,27 +4529,49 @@ bool pollResult(isize status,usize before,usize after,NotifyInput fault) {
 type CheckCounters = fn(usize count,usize width,usize claims,usize records,OutcomeWord wordAt)->bool;
 type CheckReports = fn(usize count,usize width,usize claims,usize optional,usize records,usize ranks,usize target,
                        OutcomeBound bound,OutcomeWord wordAt,SetRank rankSlot,PickRank pickRank,TakeOutcome takeRank)->usize;
-usize inspectBatch(usize count,usize width,usize claims,usize optional,usize records,usize ranks,usize target,
+usize inspectBatch(usize count,usize width,usize claims,usize optional,usize records,usize ranks,usize target,usize grain,
                    CheckCounters counters,CheckReports reports,OutcomeBound bound,OutcomeWord wordAt,
                    SetRank rankSlot,PickRank pickRank,TakeOutcome takeRank) {
     usize invalid=2147483648;
-    if (width>16 || !counters(count,width,claims,records,wordAt)) { return invalid; }
-    usize[16] last=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    if (count>65536 || width<2 || width>16 || width>count || (grain!=1 && grain!=8) ||
+        claims>4294967295 || records==0) { return invalid; }
+    usize step=1;
+    if (count>=2048 && grain==8) { step=8; }
+    usize[16] owners=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    usize highest=0;
+    usize terminal=0;
     usize i=0;
     while (i<width) {
         usize index=wordAt(records,i,0);
-        if (index!=0) {
+        if (index>=count) { return invalid; }
+        bool success=wordAt(records,i,1)==0;
+        if (success) {
+            terminal=terminal+1;
+            if (index!=0 && index+1!=count && (index+1)%step!=0) { return invalid; }
+        }
+        if (index!=0 || !success) {
+            // A failure at zero owns ticket one (one-based). A successful
+            // zero can also denote an idle worker, so it has no owner tag.
+            usize owner=index/step+1;
             usize prior=0;
             while (prior<i) {
-                if (last[prior]==index) { return invalid; }
+                if (owners[prior]==owner) { return invalid; }
                 prior=prior+1;
             }
-            last[i]=index;
+            owners[i]=owner;
+            if (index>highest) { highest=index; }
         }
         i=i+1;
     }
+    // Reconcile physical tickets including the terminal fetch by each
+    // successful worker. Then run the existing per-index checks, retaining
+    // the stop bit and the highest observed index, even for a partial range.
+    if (claims%invalid!=highest/step+1+terminal) { return invalid; }
+    usize logical=highest+1+terminal;
+    if (claims>=invalid) { logical=logical+invalid; }
+    if (!counters(count,width,logical,records,wordAt)) { return invalid; }
     // Never let a malformed status narrow to a valid u32 in the adapter.
-    usize status=reports(count,width,claims,optional,records,ranks,target,bound,wordAt,rankSlot,pickRank,takeRank);
+    usize status=reports(count,width,logical,optional,records,ranks,target,bound,wordAt,rankSlot,pickRank,takeRank);
     if ((claims>=2147483648)!=(status!=0)) { return invalid; }
     if (status>14 && !(optional==1 && status==4294967295)) { return invalid; }
     return status;
@@ -5311,7 +5344,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==175) { ints=5; limit=9; }
     if (index==176) { ints=3; limit=4; }
     if (index==177) { ints=4; limit=4; }
-    if (index==178) { ints=7; limit=14; }
+    if (index==178) { ints=8; limit=15; }
     if (index==179) { ints=11; limit=15; }
     while (i<limit) {
         if (i<ints) {
