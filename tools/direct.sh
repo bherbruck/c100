@@ -1573,7 +1573,35 @@ case_result() {
     cat "$work/stderr" >> "$work/frame"
     printf '\000' >> "$work/frame"
     printf '\001' >> "$work/results"
-    "$bin/c100-plan" --symbols < "$work/frame" >> "$work/results" || fail "tool failure testing $name"
+    "$bin/c100-plan" --symbols < "$work/frame" || fail "tool failure testing $name"
+}
+# Retain the interpreter receipt separately so the planner can bind
+# the native decision to the same fixture before calling the backend.
+case_translation() {
+    module=0
+    diagnostics=0
+    if [ -s "$work/module.ll" ]; then module=1; fi
+    if [ -s "$work/stderr" ]; then diagnostics=1; fi
+    printf '\000A%s %s %s%s %s %s %s\000\001' "$actions" "$status" "$module" "$diagnostics" \
+        "$want" "$bytes" "$name" > "$work/frame"
+    cat "$work/observation" >> "$work/frame"
+    "$bin/c100-plan" --symbols < "$work/frame" > "$work/dispatch" || fail "invalid translation for $name"
+    [ "$(wc -c < "$work/dispatch")" = 2 ] && IFS= read -r next < "$work/dispatch" ||
+        fail 'incomplete native test plan'
+    case $next in
+        C)
+            extra=$(wc -c < "$work/module.ll")
+            : > "$work/stdout"
+            case_result C "$extra" >> "$work/results"
+            return ;;
+        8) lower -O=0 ;;
+        9) lower -O=2 ;;
+        *) fail 'invalid native test action' ;;
+    esac
+    perform_link
+    status=0
+    "$work/product" < /dev/null > "$work/stdout" 2> "$work/stderr" || status=$?
+    case_result N 0 >> "$work/results"
 }
 manifest_suite() {
     scratch
@@ -1610,21 +1638,12 @@ manifest_suite() {
         bytes=$(wc -c < "$local_case")
         status=0
         "$bin/c100-ir" --test-interpret < "$local_case" > "$work/stdout" 2> "$work/stderr" || status=$?
-        case_result I 0
-        case $actions in 111|132) continue ;; esac
+        case $actions in 111|132) case_result I 0 >> "$work/results"; continue ;; esac
+        case_result I 0 > "$work/observation"
+        cat "$work/observation" >> "$work/results"
         status=0
         "$bin/c100-ir" --test-print-result < "$local_case" > "$work/module.ll" 2> "$work/stderr" || status=$?
-        if [ "$status" = 0 ]; then
-            extra=$(wc -c < "$work/stderr")
-            case $actions in 112|133) lower -O=0 ;; 113|134) lower -O=2 ;; esac
-            perform_link
-            "$work/product" < /dev/null > "$work/stdout" 2> "$work/stderr" || status=$?
-            case_result N "$extra"
-        else
-            extra=$(wc -c < "$work/module.ll")
-            : > "$work/stdout"
-            case_result C "$extra"
-        fi
+        case_translation
         rm -f "$work/product" "$work/module.o"
     done < "$work/list"
     manifest_current

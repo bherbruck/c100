@@ -3209,8 +3209,15 @@ Both commands snapshot every case before execution and compare the
 manifest, directory inventory and source bytes before reporting. The
 planner requires a complete ordered set of interpreter results and, for
 native runs, a second result per case. Successful comparisons include
-both ends of trap and diagnostic spans. A native executable cannot satisfy
-an expected compiler rejection.
+both ends of trap and diagnostic spans.
+
+Before invoking LLVM, the C100 planner checks the interpreter record
+against the fixture name, byte count and expectation. Only a successful
+translation with nonempty IR and no diagnostics can proceed to the
+selected native optimization level. Fixtures expecting rejection never
+reach LLVM, even if the compiler accepts them. Unexpected acceptance
+or mixed IR and diagnostics count as a failed test. Missing translation
+output and incomplete interpreter records stop the suite with status 2.
 
 Missing, extra or symlinked sources, invalid manifests, edits detected
 during a run and incomplete results exit 2 without a summary. Keep the

@@ -712,7 +712,7 @@ exercise_cli() {
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=25 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=5 || benchmarks!=1 ||
             llcVersions!=opt+1 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||
-            boundedVM!=78 || boundedNative!=52 || fixtures!=78 || verdicts!=136 || opt!=23 || passes!=requested*opt || links!=47 || reads!=links ||
+            boundedVM!=78 || boundedNative!=52 || fixtures!=78 || verdicts!=136+boundedNative || opt!=23 || passes!=requested*opt || links!=47 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }
 ' "$project"/trace.*

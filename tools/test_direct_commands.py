@@ -3385,6 +3385,42 @@ def manifest_commands(folder):
     finally:
         backup.replace(engine)
 
+    # Translation is still compared on rejection fixtures. Even if the
+    # compiler accepts one, no code generator, linker or program may run.
+    backend = folder / "denied backend"
+    backend.write_text("#!/bin/sh\n: > backend-started\nexit 2\n")
+    backend.chmod(0o700)
+    blocked = dict(C100_LLC=backend, C100_LD=backend, C100_OPT=backend)
+    engine.rename(backup)
+    try:
+        engine.write_text("""#!/bin/sh
+if [ "$1" = --test-print-result ]; then
+    case "$TRANSLATION" in
+        warn) printf 'diagnostic\\n' >&2 ;;
+        mixed) printf 'partial IR'; printf 'E0001 at [0,1)\\n' >&2; exit 1 ;;
+        empty) exit 0 ;;
+        failed) exit 2 ;;
+    esac
+fi
+exec "${0%/*}/c100-ir.saved" "$@"
+""")
+        engine.chmod(0o700)
+        for level in ("0", "2"):
+            for mode, expected in (("ok",1), ("warn",1), ("mixed",1), ("empty",2), ("failed",2)):
+                single()
+                if mode == "ok":
+                    manifest.write_text(valid.replace("101", '"E1000"'))
+                result = run(expected, "--opt", level, TRANSLATION=mode, **blocked)
+                assert not (folder / "backend-started").exists()
+                if expected == 1:
+                    assert result.stdout == b"1 cases, 1 failures\n"
+                    assert result.stderr == b"FAIL cases/one case.c100\n"
+                else:
+                    assert not result.stdout and result.stderr
+    finally:
+        backup.replace(engine)
+    single()
+
     # Even if a verdict worker exits successfully, it must have produced
     # its own complete record. Silently dropping a row cannot shrink the
     # suite. The final planner must not print any partial summary.
@@ -3406,6 +3442,9 @@ exec "$tool" "$@"
 """)
         planner.chmod(0o700)
         assert not run(2).stdout
+        (folder/"worker-started").unlink(missing_ok=True)
+        assert not run(2, "--opt", "0", **blocked).stdout
+        assert not (folder/"backend-started").exists()
     finally:
         actual.replace(planner)
         (folder/"worker-started").unlink(missing_ok=True)
@@ -3436,6 +3475,26 @@ exec "$tool" "$@"
     check(frame()+receipt+b"\2", 2)
     good = row()
     optimized = row(b"N")
+    # Only an exact interpreter receipt and a clean translation can
+    # request a backend. The application optimization level is fixed by
+    # the manifest action selected up front.
+    def decision(mode, flags=b"0 10", want=b"101", size=b"40", name=b"one case.c100"):
+        return b"\0A%d "%mode+flags+b" "+want+b" "+size+b" "+name+b"\0"
+
+    for mode, output in ((112,b"8\n"), (113,b"9\n"), (133,b"8\n"), (134,b"9\n")):
+        assert check(decision(mode)+good) == output
+        for flags in (b"0 11", b"1 11", b"1 01"):
+            assert check(decision(mode,flags)+good) == b"C\n"
+        for flags in (b"0 00", b"1 00", b"1 10", b"0 01", b"0 21", b"0 12", b"00 10",
+                      b"0 1", b"2 01", b"3 01", b"101 01", b"128 01", b"255 11"):
+            check(decision(mode, flags)+good, 2)
+    for bad in (decision(132), decision(111), decision(238), decision(239),
+                decision(114), decision(112,size=b"39"), decision(112,want=b"100"),
+                decision(112,name=b"other.c100"), decision(112)[:-1]):
+        check(bad+good, 2)
+    for bad in (b"", good[:-1], good[1:], good+good, good+b"\0", optimized,
+                good.replace(b"101\n", b"100\n")):
+        check(decision(112)+bad, 2)
     assert check(frame("M")) == b"101\tone case.c100\n"
     assert check(frame()+good+b"\2") == b"1 cases, 0 failures\n"
     # Two distinct names land in the same casePath bucket. Comparing
@@ -3472,6 +3531,9 @@ exec "$tool" "$@"
         return row(kind, b"20001", b"\0E0001 at [0,1)\n\0", status=b"1")
     assert check(rejected+rejection(b"I")+rejection(b"C")+b"\2") == b"1 cases, 0 failures\n"
     assert check(rejected+rejection(b"I")+rejection(b"N")+b"\2", 1) == failed
+    assert check(decision(112,want=b"20001")+rejection(b"I")) == b"C\n"
+    refused = row(b"C", b"20001", b"\0\0", status=b"0",extra=b"32")
+    assert check(rejected+rejection(b"I")+refused+b"\2", 1) == failed
     print("Direct manifest interpreter, native parity and invalid inventory tests passed")
 
 
