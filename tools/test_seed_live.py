@@ -112,6 +112,7 @@ i32 main(){return read();}
     live_source_words(folder)
     live_token_edits(folder)
     column_relocation(folder)
+    declaration_blocks(folder)
 
 
 CAPTURE_ROWS = """module rows;
@@ -224,6 +225,40 @@ def live_session(cli, *args):
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+def declaration_blocks(folder):
+    """Revisit the same opening token with a different closing token."""
+    from test_seed_native import tool_env
+    tools = tool_env()
+    native = ["--native", tools["C100_LLC"], tools["C100_LD"]]
+    base = """module braces;
+struct Pair {i32 x; i32 y;};
+i32 choose(i32 n){if(n==0){return 40;}return 7;}
+i32 main(){return choose(0)+2;}
+"""
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        src = Path(tmp)/"main.c100"
+        for backend in ([], native):
+            src.write_text(base)
+            with live_session(folder/"bin/c100", src, *backend) as ask:
+                assert ask("call main")["value"] == 42
+                longer = base.replace("return 40;", "/* } */ if(n<1){return 41;} return 8;")
+                src.write_text(longer)
+                assert ask("reload 1")["revision"] == 2
+                assert ask("call main")["value"] == 43
+                for bad in (longer.replace("return 41;}", "return 41;"),
+                            longer.replace("return 41;", "return 41;}}"),
+                            longer.replace("return 41;", "return missing;"),
+                            longer.rstrip()[:-1]):
+                    src.write_text(bad)
+                    failure = ask("reload 2", False)
+                    assert failure["revision"] == 2 and failure["diagnostics"], failure
+                    assert ask("call main")["value"] == 43
+                src.write_text(base.replace("if(n==0){return 40;}",""))
+                assert ask("reload 2")["revision"] == 3
+                assert ask("call main")["value"] == 9
+    print("Recomputed balanced blocks and rolled back failed edits in both engines")
 
 
 def column_relocation(folder):

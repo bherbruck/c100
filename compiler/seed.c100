@@ -16111,6 +16111,21 @@ void constants() {
     }
 }
 
+// The declaration passes repeatedly skip complete blocks in one
+// immutable candidate. Record only balanced blocks, keyed by opening
+// token, never by a byte offset or by a token from the old generation.
+// Live workers start with empty instruction columns. Emission writes
+// nonnegative sites, superseding any temporary negative end marker.
+// The interpreter heap uses VM_OP and VM_ARG, not VM_SITE.
+void skipDeclarationBlock() {
+    i32 open=at();
+    if (!liveMode() || peek()!=123 || open<vmHere()) { skipBlock(); return; }
+    i32 cached=io_get(VM_SITE,open);
+    if (cached<0) { save(CURSOR,-cached); return; }
+    skipBlock();
+    set(VM_SITE,open,-at());
+}
+
 void skipBlock() {
     expect(123);
     // No parsing actions occur inside a skipped block. Publish the
@@ -28669,7 +28684,8 @@ void function(i32 pass) {
             set(VM_SIZE,s+1,at());
         }
         i32 bodyStart=at();
-        skipBlock();
+        if (pass==0) { skipDeclarationBlock(); }
+        else { skipBlock(); }
         if (polling) { taskSignature(s, first, k, count); }
         if (irTransform() && reg(MODULE_ID) == 1) { irTransformSignature(s,first,k,count); }
         if (reg(MODULE_ID) == 1 && mainName(s)) {
@@ -29420,7 +29436,7 @@ void resolveLayouts(bool define) {
                 skipType();
             } else { recordLayout(); }
         } else {
-            if (peek() == 123) { skipBlock(); }
+            if (peek() == 123) { skipDeclarationBlock(); }
             else { advance(); }
         }
     }
@@ -29471,7 +29487,7 @@ void collectTypes() {
             if (peek() == 123) {
                 // An opening brace cannot start a parameter list.
                 if (kind(at()-1)==40) { reject(100,at()); }
-                skipBlock();
+                skipDeclarationBlock();
             }
             else { advance(); }
         }
@@ -29520,7 +29536,7 @@ void collectTemplates() {
                 if (peek() == 40) { skipGroup(); }
                 else { advance(); }
             }
-            skipBlock();
+            skipDeclarationBlock();
             continue;
         }
         save(CURSOR, s + 2);
@@ -29552,7 +29568,7 @@ void collectTemplates() {
             if (polling) { set(VM_SIZE,s,1); }
         }
         i32 opening=at();
-        skipBlock();
+        skipDeclarationBlock();
         if (liveMode()) {
             // The original template has no instructions. A negative
             // VM_END at its outer brace names the lexical closing brace.
@@ -30629,7 +30645,7 @@ void resolveSequences() {
     while (peek() != 0) {
         if (peek()==TYPE && largeArray(io_get(TYPE_BINDING,at()+1))) { skipType(); continue; }
         if (skipTemplate()) { continue; }
-        if (peek() == 123) { skipBlock(); }
+        if (peek() == 123) { skipDeclarationBlock(); }
         else {
             if (peek() == REQUIRES || peek() == ENSURES) {
                 advance();
@@ -30661,7 +30677,7 @@ void resolveAliases(bool predicates) {
                 skipType();
             }
         } else {
-            if (peek() == 123) { skipBlock(); }
+            if (peek() == 123) { skipDeclarationBlock(); }
             else { advance(); }
         }
     }

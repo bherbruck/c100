@@ -28,7 +28,7 @@ def finish(child):
             child.returncode = os.waitstatus_to_exitcode(status)
             if child.returncode:
                 raise subprocess.CalledProcessError(child.returncode, child.args)
-            return usage.ru_maxrss
+            return usage
         time.sleep(0.01)
     raise subprocess.TimeoutExpired(child.args, 5)
 
@@ -40,7 +40,7 @@ def measure(path, original, rounds, reuse=False, reuse_both=False):
     counts = {}
     count = None
     cold = {}
-    peak = {}
+    usage = {}
     rejected = {}
     samples = {key: [] for key in path}
     order = list(path)
@@ -91,14 +91,18 @@ def measure(path, original, rounds, reuse=False, reuse_both=False):
                 assert exchange(child,"call digit 48")["value"] == 1-rounds%2
                 child.stdin.write(b"quit\n")
                 child.stdin.flush()
-                peak[key] = finish(child)
+                usage[key] = finish(child)
         finally:
             for child in servers.values():
                 if child.poll() is None:
                     child.kill()
                     child.wait()
     rows = {key:dict(checked=counts[key][0], reused=counts[key][1],
-                     cold_ms=cold[key], peak_process_kib=peak[key], rejected_ms=rejected[key],
+                     cold_ms=cold[key], peak_process_kib=usage[key].ru_maxrss, rejected_ms=rejected[key],
+                     # wait4 covers the entire session including cold start,
+                     # two warmups, rejection and all reaped worker processes.
+                     session_user_ms=usage[key].ru_utime*1000,
+                     session_system_ms=usage[key].ru_stime*1000,
                      median_ms=statistics.median(v),p95_ms=sorted(v)[(95*rounds-1)//100],
                      sha256=hashlib.sha256(path[key].read_bytes()).hexdigest(),samples_ms=v)
             for key,v in samples.items()}
