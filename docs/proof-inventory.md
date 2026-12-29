@@ -919,6 +919,64 @@ The `guarded_intervals` tests check stale and skipped guards, strict
 diagnostics, original trap spans, and all 65,536 input pairs for each
 of 20 two-variable signed byte expressions.
 
+### Products bounded through another signed snapshot
+
+The standalone checker now retries a signed product with the same
+one-link rule used for sums and differences. For example, given
+`x>=-1073741824`, `x<y` and `y<=1073741824`, the product `2*x` fits
+in `i32`. Allowing equality in the second comparison admits
+`x=y=1073741824`, which traps. The product uses the existing rectangle
+of possible operand values and checks all four corners. Its proof
+does not use the offset rule.
+
+On `8ba14685` the retry adds nine standalone proofs and loses none.
+The report has 5,170 proved, five refuted and 4,842 unknown out of
+10,017 visits. All nine additional formulas pass the same independent
+satisfiability and implication checks. These are loop products in
+`certCheckCuts`, `certCheckWindow`, `certCheckFold` and `certCheckCalls`.
+Stage zero still cannot establish those bounds. The comparison now
+has 80 stage-zero-only and 51 standalone-only proofs.
+
+### Signed quotient and remainder bounds
+
+For an exact positive divisor the standalone checker divides the
+known lower and upper bounds of the signed dividend by that constant.
+Truncation toward zero preserves their order. A dividend in
+[−1289, 1279] therefore fits an `i8` cast after division by ten.
+Either −1290 or 1280 can make the cast trap. A negative quotient
+divisor cannot use the same ordering.
+
+For a signed remainder, the bound uses the magnitude of an exact
+nonzero divisor up to `UINT32_MAX`. For instance, `x % -128` is in
+[−127, 127] whenever the remainder succeeds. `MIN % -1` retains its
+signed division trap, and the result of `-1 % -128` cannot be cast
+to `u8`. The tests also exercise an unknown divisor, an overwritten
+dividend and divisors outside the small constant range.
+
+On the same input this adds six standalone proofs, five matching
+stage zero. All six pass the independent graph checks above. Of
+10,017 visits, 5,176 are proved, five refuted and 4,836 unknown.
+The remaining differences are 75 stage-zero-only proofs and 52
+standalone-only proofs.
+
+### Unsigned dimensions in the matrix benchmark
+
+If `i<dim` and `dim` is a checked widening of an unsigned byte,
+the original type bounds `dim` by 255 and `i` by 254. The standalone
+checker now uses that type bound on an exact snapshot. It still
+requires the comparison on the selected path. The tests change either
+operand, skip the comparison, allow equality or widen the source type
+and check that the first unsafe operation remains guarded.
+
+On `bench/combined.c100` at `fffcabb6`, this raises standalone proofs
+from 29 to 35 of 56. The six additional formulas for the two index
+expressions pass the same independent satisfiability and implication
+checks. Across the six benchmark inputs with ordinary reports,
+standalone proves 617 of 771 visits and stage zero proves 597.
+Every stage-zero proof has a standalone match. The two inputs that
+require explicit foreign adapters still produce the expected refusal.
+The frozen compiler input retains the preceding counts.
+
 ### Running the inventory comparisons
 
 Pass `--tools` to the inventory test to compare every C100 tool and
