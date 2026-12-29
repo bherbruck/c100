@@ -1357,6 +1357,74 @@ def aggregate_clauses(cli, zero):
             assert json.loads(run(compiler, "check", path, "--json"))["ok"]
 
 
+def freestanding(cli, zero):
+    """Exercise the transform checker with JSON as its only output."""
+    def compare(*args, code=None):
+        reports = [json.loads(run(exe, "check", *args, status=int(code is not None)))
+                   for exe in (cli, zero)]
+        for report in reports:
+            assert report["ok"] == (code is None)
+            if code:
+                first, = report["diagnostics"]
+                assert first["code"] == code and first.pop("message")
+        assert reports[0] == reports[1], (args, reports)
+        return reports[0]
+
+    compare(ROOT / "examples/packet.c100", "--json", "--freestanding")
+    with tempfile.TemporaryDirectory() as name:
+        tmp = Path(name)
+        source = tmp / "unit.c100"
+        root = tmp / 'different "root"'
+        root.mkdir()
+        dep = root / "helper.c100"
+        valid = "module helper; pub i32 n(){return 1;}"
+        dep.write_text(valid)
+        source.write_text("module sample; import helper; "
+                          "i32 transform_main(slice<u8> a,slice_mut<u8> b){return helper.n();}")
+        targets = ("x86_64-pc-linux-gnu", "aarch64-linux-gnu")
+        for target, other in (targets, targets[::-1]):
+            pin = tmp / target
+            flags = ("--root", root, "--freestanding")
+            run(zero, "lock", source, *flags, "--target", target, "-o", pin)
+            unlocked = compare(source, "--target", target, "--json", *flags)
+            locked = ("--locked", pin, *flags, "--json")
+            assert compare(source, *locked, "--target", target) == unlocked
+            compare(source, *locked, "--target", other, code="E0304")
+            dep.write_text(valid.replace("return 1", "return 2"))
+            compare(source, "--target", target, *locked, code="E0304")
+            dep.write_text(valid.replace("return 1", "return missing"))
+            report = compare(source, *flags, "--json", "--target", target, code="E0301")
+            assert report["diagnostics"][0]["file"] == str(dep)
+            dep.write_text(valid)
+
+        flags = ("--freestanding", "--json")
+        for body, code in (("i32 helper(){return 0;}", "E0301"),
+                           ("i32 bytes_main(i32 x){return x;}", "E0400"),
+                           ("i32 bytes_main(slice<u8> a){i32 x=;return 1;}", "E0100")):
+            source.write_text("module sample; " + body)
+            compare(source, *flags, code=code)
+
+        # The standalone profile accepts only slice entries. A hosted
+        # main must not pass through an ordinary JSON check by mistake.
+        source.write_text("module sample; i32 main(){return 0;}")
+        report = json.loads(run(cli, "check", source, *flags, status=1))
+        assert report["diagnostics"][0]["code"] == "E0400"
+
+        # A hosted check accepts this helper. The direct transform
+        # emitter rejects its layout while charging the function frame.
+        data = ("module sample; i32 helper(slice<i32> words){return 0;}"
+                "i32 bytes_main(slice<u8> a){return 1;}")
+        source.write_text(data)
+        assert json.loads(run(cli, "check", source, "--json"))["ok"]
+        report = json.loads(run(cli, "check", source, *flags, status=1))
+        first, = report["diagnostics"]
+        assert first["code"] == "E0700" and data[first["start"]:first["end"]] == "words"
+        for extra in (("--json",), ("--target", "invalid"), ("--require-cert", "helper", pin)):
+            p = subprocess.run([cli, "check", source, *flags, *extra], capture_output=True, timeout=10)
+            assert p.returncode == 2 and not p.stdout, (extra, p)
+    print("Standalone freestanding reports checked both targets, pins, imports and lowering failures")
+
+
 def compare(cli, zero):
     def check(*args, status=0):
         standalone, reference = [json.loads(run(exe, "check", *args, "--json", status=status))
@@ -1598,4 +1666,5 @@ if __name__ == "__main__":
     numerical_witnesses(args.cli.resolve(), args.zero.resolve())
     guarded_checks(args.cli.resolve(), args.zero.resolve())
     aggregate_clauses(args.cli.resolve(), args.zero.resolve())
+    freestanding(args.cli.resolve(), args.zero.resolve())
     compare(args.cli.resolve(), args.zero.resolve())

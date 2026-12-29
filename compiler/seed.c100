@@ -23341,11 +23341,17 @@ bool namedEntry() { return io_mode()==PROVE_ENTRY && io_async(-2,-2)>4; }
 i32 jsonTable() { if (namedEntry()) { return 326000; } return 0; }
 i32 jsonNames() { if (namedEntry()) { return 4; } return 2; }
 
+// T/U select an unlocked/locked x86-64 transform. V/W select
+// AArch64. The low bit identifies a pin, as in the ordinary modes.
+bool coreJson() {
+    return io_mode()==CHECK_JSON && io_async(-2,0)>=84 && io_async(-2,0)<=87;
+}
+
 bool jsonArgs() {
     i32 size=io_async(-2,-2);
     // Private '.' and '/' are unlocked and locked suite diagnostics.
     if (size<8 || io_async(-2,1)!=0 || io_async(-2,0)<46 ||
-        (io_async(-2,0)>53 && !certificateDiagnostic() && !guardDiagnostic())) { return false; }
+        (io_async(-2,0)>53 && !certificateDiagnostic() && !guardDiagnostic() && !coreJson())) { return false; }
     return jsonFieldArgs(jsonNames(),size);
 }
 
@@ -23412,7 +23418,8 @@ const i32 JSON_TEMPLATE=5121;
 const i32 JSON_CALLER=5122;
 const i32 JSON_EXPANSION=5123;
 const i32 JSON_REFUTATION=5124;
-bool jsonDiscovery() { return io_mode()==CHECK_JSON && io_async(-2,0)<=51; }
+const i32 JSON_LOWERING=5125;
+bool jsonDiscovery() { return io_mode()==CHECK_JSON && (io_async(-2,0)<=51 || coreJson()); }
 
 // VM_LOW retains the parent descriptor from discovery. The
 // application can be checked later, in a lifted lambda.
@@ -23778,6 +23785,7 @@ void jsonInstanceError(i32 code,i32 begin,i32 end,i32 item) {
 }
 
 void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
+    if (coreJson()) { set(VM_FRAME,JSON_LOWERING,0); }
     // Suite checks use the same graph as check --json. Only the
     // failing root emits text, directly to the diagnostic descriptor.
     if (io_async(-2,0)<48) {
@@ -31739,11 +31747,16 @@ const i32 CORE_PROJECT_LOCKED = 133;
 const i32 CORE_PROJECT_ARM = 134;
 const i32 CORE_PROJECT_ARM_LOCKED = 135;
 const i32 CORE_LOCK_ARM = 136;
-bool coreProject() { return io_mode() >= CORE_PROJECT && io_mode() <= CORE_PROJECT_ARM_LOCKED; }
+bool coreProject() {
+    i32 active=io_mode();
+    return (active >= CORE_PROJECT && active <= CORE_PROJECT_ARM_LOCKED) ||
+           (active==CHECK_JSON && coreJson());
+}
 bool irTransform() { return io_mode() == IR_TRANSFORM || io_mode() == IR_TRANSFORM_ARM || coreProject(); }
 bool coreArm() {
     return io_mode() == IR_TRANSFORM_ARM || io_mode() == CORE_PROJECT_ARM ||
-           io_mode() == CORE_PROJECT_ARM_LOCKED || io_mode() == CORE_LOCK_ARM;
+           io_mode() == CORE_PROJECT_ARM_LOCKED || io_mode() == CORE_LOCK_ARM ||
+           (coreJson() && io_async(-2,0)>=86);
 }
 bool irTransformName(i32 t) {
     i32 p = start(t);
@@ -31872,9 +31885,10 @@ const i32 IR_API_STREAM = 31;
 const i32 IR_API_HEADER = 32;
 const i32 IR_API_PROJECT_PIN = 117;
 const i32 IR_API_HEADER_PIN = 118;
-bool irApiHeader() {
+bool irMuted() {
     i32 active=io_mode();
-    return active==IR_API_HEADER || active==IR_API_HEADER_PIN;
+    return active==IR_API_HEADER || active==IR_API_HEADER_PIN ||
+           (active==CHECK_JSON && io_get(VM_FRAME,JSON_LOWERING)!=0 && coreJson());
 }
 bool irApiProject() { return io_mode()==IR_API_PROJECT_PIN || io_mode()==IR_API_HEADER_PIN; }
 bool irApi() {
@@ -32296,7 +32310,7 @@ void apiFunction(i32 s) {
 // The standalone binary emits either IR or the matching header on stdout.
 // File builds instead use the host's separate, unpublished header channel.
 i32 apiChannel(i32 n) {
-    if (irApiHeader()) { return 0; }
+    if (irMuted()) { return 0; }
     return io_write(n);
 }
 
@@ -32382,7 +32396,7 @@ void cApi() {
         if (views) { irApiClaimRuntime(); }
         return;
     }
-    while (i > 0) { i = i-1; encodeApi(reg(API_NAMES+i),!irApiHeader()); }
+    while (i > 0) { i = i-1; encodeApi(reg(API_NAMES+i),!irMuted()); }
     i32 channel = apiChannel(256);
     apiHeader();
     i = 0;
@@ -32402,7 +32416,7 @@ void cApi() {
         channel = apiChannel(256);
         apiDeclaration(s);
         channel = apiChannel(257);
-        if (irApiHeader()) { continue; }
+        if (irMuted()) { continue; }
         if (irApi()) { if (irApiWrapper(s)) { views = true; } }
         else { apiFunction(s); }
     }
@@ -32481,7 +32495,7 @@ bool makePin() {
            io_mode() == LOOPBACK_LOCK || io_mode() == TLS_LOCK;
 }
 bool checkingOnly() {
-    if (io_mode()==CHECK_JSON) { return true; }
+    if (io_mode()==CHECK_JSON) { return !coreJson(); }
     if (reportGraph()) { return true; }
     return inventoryMode() || certificateMode() || navigating() || indexQuery() || io_mode() == EDITOR_CHECK || io_mode() == 1 || io_mode() == CHECK_MODULES || io_mode() == CHECK_LOCKED || io_mode() == CHECK_PROJECT || io_mode() == CHECK_PROJECT_LOCKED;
 }
@@ -32489,8 +32503,8 @@ bool pinnedStream() { return io_mode() == IR_LOCKED || io_mode() == CHECK_LOCKED
 bool isolatedBatches() { return io_mode() == 142 || io_mode() == 143; }
 bool moduleStream() { return !isolatedBatches() && io_mode() >= IR_MODULES && io_mode() != NAV_SINGLE && io_mode() != SYMBOL_INDEX && !directoryMode() && !irApi() && !interpreting() && !certificateMode(); }
 bool irMode() { return isolatedBatches() || (loopbackMode() && !makePin()) || foreignProgram() || irTransform() || irApi() || io_mode() == 8 || io_mode() == 9 || io_mode() == IR_MODULES || io_mode() == IR_LOCKED || io_mode() == IR_PROJECT || io_mode() == PROJECT_LOCKED; }
-void irByte(i32 c) { if (!irApiHeader()) { i32 ignored = io_write(c); } }
-void irNum(i32 n) { if (!irApiHeader()) { i32 ignored = io_number(n); } }
+void irByte(i32 c) { if (!irMuted()) { i32 ignored = io_write(c); } }
+void irNum(i32 n) { if (!irMuted()) { i32 ignored = io_number(n); } }
 // Longer fragments store up to nine nonzero 7-bit characters, low
 // character first. Keep the readable spelling alongside packed literals.
 // Fewer calls here keep the compiler editable within the LSP arena budget.
@@ -59923,6 +59937,9 @@ i32 main() {
     if (io_mode()==COMPILER_VERSION) { return versionReport(); }
     if (io_mode() == 57 || io_mode() == 70 || io_mode() == 80) { return 2; }
     if (io_mode()==CHECK_JSON && !jsonArgs()) { return 2; }
+    // Run the actual transform lowering, including profile, entry,
+    // layout and scratch checks. Only the JSON writer may emit bytes.
+    if (coreJson()) { set(VM_FRAME,JSON_LOWERING,1); }
     if (ivNamedReport() && (io_async(-2,0)!=48 || !jsonArgs())) { return 2; }
     if (io_mode()==CLI_BINDINGS && (io_async(-2,-2)!=2 || (io_async(-2,0)!=48 && io_async(-2,0)!=49))) { return 2; }
     // Only the archive writer and project joins may consume a wide binary stream.

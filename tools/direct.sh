@@ -73,7 +73,7 @@ help_text() {
         'c100 emit-llvm FILE [--root DIR] [--locked PIN] [--print-result]' \
         'c100 emit-llvm --project DIR [--locked PINS] [--print-result]' \
         'c100 emit-llvm FILE [--c-api | --c-imports | --transform | --transform-aarch64]' \
-        'c100 check|build|lock FILE --freestanding [--target x86_64-pc-linux-gnu|aarch64-linux-gnu] [--root DIR] [--locked PIN] (lock and build require -o FILE, build accepts --opt 0|2)' \
+        'c100 check|build|lock FILE --freestanding [--target x86_64-pc-linux-gnu|aarch64-linux-gnu] [--root DIR] [--locked PIN] (check accepts --json, lock and build require -o FILE, build accepts --opt 0|2)' \
         'c100 check FILE [--json] [--root DIR] [--locked PIN] [--require-cert NAME[@RULE] CERT]...' \
         'c100 lock FILE [--root DIR] -o PIN' \
         'c100 build --project DIR --c-api [--locked PINS] [--opt 0|2] -o NEW_DIR' \
@@ -1837,6 +1837,14 @@ perform() {
                     fi
                     printf '\000%s\000' "$status"
                 ) | "$bin/c100-plan" --interpret >&2 ;;
+            250|251|252|253)
+                case $action in
+                    250) check_kind=T ;;
+                    251) check_kind=U ;;
+                    252) check_kind=V ;;
+                    253) check_kind=W ;;
+                esac
+                compile --check-json "$check_kind" "$source" "$root" "$bin/.." ;;
             164)
                 check_kind=0
                 if [ "$project" = 61 ]; then check_kind=2; fi
