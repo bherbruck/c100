@@ -189,6 +189,7 @@
 - bench/pool_policy.py
 - bench/pool_policy_one.json
 - bench/pool_policy_three.json
+- bench/project-qualified.json
 - bench/project-reuse.json
 - bench/project-reuse.md
 - bench/project-reuse.py
