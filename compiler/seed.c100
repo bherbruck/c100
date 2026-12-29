@@ -265,7 +265,7 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
         }
     }
     // Give syntax errors priority over secondary name and type failures.
-    // Only the failure path parses twice. Disable retry before entering it.
+    // Disable recursive recovery before starting the terminal grammar pass.
     // Array widths can exceed the materialization budget before the
     // declaration reaches its initializer. Keep a syntax failure first.
     if ((code==301 || code==302 || code==400 || id==CAP_POSTFIX_DEPTH ||
@@ -283,7 +283,10 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
             save(FAIL_SCOPE,0);
             save(FAIL_ARENA,0);
         }
-        if (reg(RETRY_SYNTAX)!=0) { syntaxRetry(reg(MODULE_ID)); }
+        // Task reclassification uses extra scratch state. A grammar-only
+        // retry can start somewhat deeper. Beyond that point, rely on
+        // the structural scan rather than nesting two full traversals.
+        if (reg(DEPTH)<=24) { syntaxRetry(reg(MODULE_ID)); }
         if (reg(RETRY_SYNTAX)==RETRY_TASK && reg(FAIL_REASON)!=0) {
             code=400;
             begin=reg(FAIL_START);
@@ -20728,6 +20731,11 @@ void skipBlock() {
     // cursor once, retaining the exact EOF token for unbalanced input.
     i32 depth = 1;
     i32 pos = at();
+    i32 groups=0;
+    i32 cost=0;
+    i32[24] parent=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    bool previousId=false;
+    bool scanDepth=reg(RETRY_SYNTAX)==SCAN_BODIES;
     while (depth > 0) {
         i32 k = kind(pos);
         if (k == 0) {
@@ -20746,6 +20754,40 @@ void skipBlock() {
         }
         if (k == 123) { depth = depth + 1; }
         if (k == 125) { depth = depth - 1; }
+        // Bound outstanding recursive operands during the structural
+        // pass. Save outer operators across groups. Sibling arguments
+        // and new statements start again at the current group. The
+        // two lowest precedence operators leave at most one or two
+        // pending right operands. Adjacent IDs include await/spawn.
+        if (scanDepth) {
+            if (k==40 || k==91 || k==123) {
+                groups=groups+1;
+                parent[cast<usize>(groups)]=cost;
+            } else {
+                if (k==41 || k==93 || k==125) {
+                    cost=parent[cast<usize>(groups)];
+                    if (groups>0) { groups=groups-1; }
+                } else {
+                    if (k==44 || k==59) { cost=parent[cast<usize>(groups)]; }
+                    else {
+                        if (k==OR || k==AND) {
+                            cost=parent[cast<usize>(groups)]+precedence(k);
+                        }
+                        else {
+                            if (k==33 || k==38 || k==MOVE || (k==ID && previousId) ||
+                                precedence(k)!=0) { cost=cost+1; }
+                        }
+                    }
+                }
+            }
+            previousId=k==ID;
+            // The enclosing body costs one level. Stop before another
+            // group could exceed the fixed scratch array, even on bad input.
+            if (groups+cost>=23) {
+                save(RETRY_SYNTAX,DEEP_BODY);
+                scanDepth=false;
+            }
+        }
         pos = pos+1;
     }
     save(CURSOR,pos);
@@ -39364,6 +39406,8 @@ void syntaxPrimary() {
 // registers are free. Track original token ranges, including grouping,
 // without reading lowered links or allocating unchecked expression nodes.
 const i32 RETRY_TASK=3;
+const i32 SCAN_BODIES=4;
+const i32 DEEP_BODY=5;
 const i32 FAIL_START=65;
 const i32 FAIL_STOP=66;
 const i32 FAIL_REASON=67;
@@ -40365,7 +40409,18 @@ void visitModules(Phase phase) {
         bool defer=phase==Phase.Layouts || phase==Phase.Aliases ||
                     phase==Phase.Sequences || phase==Phase.Declarations;
         if (defer) { set(PUBLIC,m,-1-io_get(PUBLIC,m)); }
-        if (phase == Phase.Types) { collectTypes(); }
+        if (phase == Phase.Types) {
+            save(RETRY_SYNTAX,SCAN_BODIES);
+            collectTypes();
+            // Successful checks never re-lex a partially lowered tree.
+            // Run the grammar from the untouched declarations while the
+            // checker stack is shallow, before resolving expressions.
+            if (reg(RETRY_SYNTAX)==DEEP_BODY) {
+                save(RETRY_SYNTAX,2);
+                save(CURSOR,io_get(ARITY,m));
+                syntaxDeclarations(true);
+            }
+        }
         // At this point the scope contains only import qualifiers and
         // the types just collected from this snapshot. A qualifier is
         // always before the first declaration. With no local types these

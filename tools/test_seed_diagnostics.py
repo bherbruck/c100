@@ -4464,6 +4464,40 @@ def body_directives(cli, zero):
     print("Body directive errors, syntax recovery and import precedence matched the bootstrap")
 
 
+def nested_error_priority(cli, zero):
+    """Later syntax errors precede a bad name inside a deeply nested operand."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "entry.c100"
+        simple = (("!", ""), ("(", ")"), ("f(", ")"), ("*", ""), ("[", "]"))
+        mixed = (("!!!!(", ")"), ("!!f(", ")"), ("1+1*(", ")"))
+        for head, tail in simple + mixed:
+            depths = ((8, 10, 17, 23, 24, 25, 34, 125, 126)
+                      if (head, tail) in simple else (5, 8, 10, 12))
+            for depth in depths:
+                expr = head * depth + "missing" + tail * depth
+                first = "module entry;i32 f(i32 x){return x;} async i32 test(){return " + expr + ";}"
+                for suffix in ("", " i32 g(){return ; +;}"):
+                    source = first + suffix
+                    path.write_text(source)
+                    a, b = (json.loads(run(c, "check", path, "--json", status=1))
+                            for c in (zero, cli))
+                    assert a == b, (source, a, b)
+                    first_error = a["diagnostics"][0]
+                    assert first_error["code"] == ("E0100" if suffix else "E0301"), (source, a)
+
+        dep = path.with_name("dep.c100")
+        path.write_text("module entry;import dep;i32 main(){return dep.value();}")
+        for n in (7, 24, 125):
+            dep.write_text("module dep; /* λ */ pub i32 value(){return " + "(" * n
+                           + "missing" + ")" * n + ";} i32 g(){return ; +;}")
+            a, b = (json.loads(run(c, "check", path, "--root", tmp, "--json", status=1))
+                    for c in (zero, cli))
+            assert a == b, (n, a, b)
+            row = a["diagnostics"][0]
+            assert row["code"] == "E0100" and row["file"].endswith("dep.c100"), row
+    print("Deep operand and later syntax priorities matched the bootstrap")
+
+
 def incomplete_files(cli, zero):
     """The parser must retain the original error and its file while editing."""
     def compare(src, *args):
@@ -5081,6 +5115,7 @@ if __name__ == "__main__":
     imported_names(args.cli.resolve(), args.zero.resolve())
     declaration_modifiers(args.cli.resolve(), args.zero.resolve())
     body_directives(args.cli.resolve(), args.zero.resolve())
+    nested_error_priority(args.cli.resolve(), args.zero.resolve())
     incomplete_files(args.cli.resolve(), args.zero.resolve())
     ownership_messages(args.cli.resolve(), args.zero.resolve())
     borrowed_operands(args.cli.resolve(), args.zero.resolve())
