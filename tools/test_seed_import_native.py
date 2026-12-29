@@ -404,6 +404,22 @@ pub f64 test(i32 n) {
 }
 pub u64 bits64(f64 x, f64 y) { return f64_bits(x / y); }
 pub u32 bits32(f32 x, f32 y) { return f32_bits(x / y); }
+pub void update32(slice_mut<f32> values,i32 failAt) {
+    usize i=0;
+    while(i<values.len){
+        values[i]=values[i]/1.0;
+        #check(cast<i32>(i)!=failAt);
+        i=i+1;
+    }
+}
+pub void update64(slice_mut<f64> values,i32 failAt) {
+    usize i=0;
+    while(i<values.len){
+        values[i]=values[i]*1.0;
+        #check(cast<i32>(i)!=failAt);
+        i=i+1;
+    }
+}
 pub u64 chain64(u64 bits,i32 n) {
     f64 x = f64_from_bits(bits);
     f64 v = 1.0;
@@ -468,6 +484,9 @@ pub u64 sign(u64 bits) {
     assert re.search(rb"br i1 %x\d+, label %b\d+, label %b\d+, !prof !23", ir)
     for nan in (b"i32 2143289344", b"i64 9221120237041090560"):
         assert re.search(rb"select i1 %x\d+, " + nan + rb", i\d+ %x\d+, !prof !26", ir)
+    for ty, nan in [(b"float", b"i32 2143289344"), (b"double", b"i64 9221120237041090560")]:
+        assert re.search(rb"select i1 %x\d+, " + ty + rb" bitcast \(" + nan + b" to " +
+                         ty + rb"\), " + ty + rb" %x\d+, !prof ", ir)
     marker = b"define internal i1 @fpEnv() {\n"
     assert ir.count(marker) == 1
     ir = ir.replace(marker, b"@probe_count = global i32 0\n" + marker + b"""
@@ -489,6 +508,24 @@ pub u64 sign(u64 bits) {
         fn.argtypes = (ct.c_int32, ct.POINTER(ct.c_double))
         fn.restype = ct.c_int32
         probes = ct.c_int32.in_dll(lib, "probe_count")
+        # Fail after writing the last staged word, then retry. A successful
+        # call publishes canonical arithmetic NaNs, the smallest subnormal
+        # and negative zero without touching either guard word.
+        for update, word, inf, nan in [
+                (lib.c100abi2_checks_8_update32_vMfi, ct.c_uint32, 0x7f800000, 0x7fc00000),
+                (lib.c100abi2_checks_8_update64_vMdi, ct.c_uint64, 0x7ff0000000000000,
+                 0x7ff8000000000000)]:
+            update.argtypes = (ct.c_void_p, ct.c_size_t, ct.c_int32)
+            update.restype = ct.c_int32
+            sign = 1 << (ct.sizeof(word)*8-1)
+            raw = [19, inf+1, 1, sign, sign | (nan+33), 27]
+            data = (word * len(raw))(*raw)
+            start = ct.byref(data, ct.sizeof(word))
+            probes.value = 0
+            assert update(start, 4, 3) == 3 and probes.value == 1
+            assert list(data) == raw
+            assert update(start, 4, -1) == 0 and probes.value == 2
+            assert list(data) == [19, nan, 1, sign, nan, 27]
         # The indirect call at n=3 must clear readiness on both sides.
         # Consecutive public invocations must never inherit the bit.
         for n, expected, count in ((0, 1, 0), (8, 512, 1), (8, 512, 1),
