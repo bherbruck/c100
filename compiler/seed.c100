@@ -29407,13 +29407,33 @@ bool ivEnumPath(i32 test) {
     return false;
 }
 
-// Preserve only a simple lower bound on a signed integer snapshot,
-// or a conjunction of two such bounds. No field, conditional operand,
-// mutable name, exit condition or callee result is substituted here.
+// Recognize only a signed snapshot or its checked addition by
+// a nonnegative literal. Compare the original term ID, never a
+// mutable name, another evaluation of a call or a later field read.
+IvLine ivEntryOffset(i32 x) {
+    if (ivTerm(x,0)==IV_VAR && integerWidth(ivTerm(x,4))<0) {
+        return IvLine{atom:x,offset:0};
+    }
+    if (ivTerm(x,0)==43) {
+        IvLine moved=ivSignedShift(ivTerm(x,5),x);
+        if (moved.atom>0 && moved.offset>=0 && ivTerm(moved.atom,0)==IV_VAR) { return moved; }
+    }
+    return IvLine{atom:-1,offset:0};
+}
+
 bool ivEntryLower(i32 test) {
-    i32 x=ivTerm(test,2);
     return ivTerm(test,0)==LE && ivKnown(ivTerm(test,1))==0 &&
-        ivTerm(x,0)==IV_VAR && integerWidth(ivTerm(x,4))<0;
+        ivEntryOffset(ivTerm(test,2)).atom>0;
+}
+
+// On a normal continuation, 0<=x+k implies 0<=x+m for m>=k.
+// Both additions and the first call still have independent guards.
+bool ivEntryCovers(i32 test,IvLine moved) {
+    if (ivTerm(test,0)==AND) {
+        return ivEntryCovers(ivTerm(test,1),moved) || ivEntryCovers(ivTerm(test,2),moved);
+    }
+    IvLine prior=ivEntryOffset(ivTerm(test,2));
+    return prior.atom>0 && prior.atom==moved.atom && prior.offset<=moved.offset;
 }
 bool ivEntryRange(i32 test) {
     return ivEntryLower(test) || (ivTerm(test,0)==AND &&
@@ -29470,7 +29490,8 @@ bool ivCan(i32 test,i32 depth) {
                     if (ivKnown(ivTerm(y,1))>=0) { base=ivTerm(y,2); }
                     else { if (ivKnown(ivTerm(y,2))>=0) { base=ivTerm(y,1); } }
                 }
-                if (ivLowerFact(prior,true,base,0,0,false)) { return true; }
+                if (ivLowerFact(prior,true,base,0,0,false) ||
+                    ivEntryCovers(prior,ivEntryOffset(y))) { return true; }
             }
             // A fresh usize result bounded above by zero is zero.
             // Match the exact call, even when several share a callee.
@@ -31480,7 +31501,11 @@ bool ivReturnGuards(i32 saved,i32 child) {
             ivFact(f,5)!=iv(IV_CONTEXT) || ivFact(f,6)!=child) { return false; }
         i32 source=ivFact(f,3);
         i32 op=kind(source);
-        if ((op!=43 && op!=45 && op!=42) || integerWidth(valueType(source))==0 ||
+        // A successful unsigned-to-signed conversion on the only
+        // return path also bounds the original unsigned snapshot.
+        bool converted=op==CAST && integerWidth(valueType(source))<0 &&
+            integerWidth(valueType(io_get(RIGHT,source)))>0;
+        if ((!converted && op!=43 && op!=45 && op!=42) || integerWidth(valueType(source))==0 ||
             ivLiteral(ivFact(f,1))==0) { return false; }
         left=left-1;
         f=ivFact(f,4);

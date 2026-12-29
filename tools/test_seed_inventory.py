@@ -2066,6 +2066,77 @@ i8 narrow(i16 x){return -cast<i8>(-x);}
         assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
 
 
+def returned_guards(path, compare, cli, zero, traps):
+    source = """module costs;
+i32 both(i32 x,i32 y) #requires(x>=0 && y>=0){return x;}
+i32 kept(i32 x,i32 y){i32 a=both(x+3,y);return both(x+4,y);}
+i32 same(i32 x,i32 y){i32 a=both(x+3,y);return both(3+x,y);}
+i32 earlier(i32 x,i32 y){i32 a=both(x+3,y);return both(x+2,y);}
+i32 less(i32 x,i32 y){i32 a=both(x+3,y);return both(x,y);}
+i32 skip(i32 x,i32 y,bool run){if(run){i32 a=both(x+3,y);}return both(x+4,y);}
+i32 stale(i32 x,i32 y,i32 z){i32 a=both(x+3,y);x=z;return both(x+4,y);}
+i32 staleY(i32 x,i32 y,i32 z){i32 a=both(x+3,y);y=z;return both(x+4,y);}
+i32 short(i32 x,i32 y,bool run){if(run && both(x+3,y)>0){return 0;}return both(x+4,y);}
+i32 weak(i32 x,i32 y) #requires(x>=0 || y>=0){return x;}
+i32 disj(i32 x,i32 y){i32 a=weak(x+3,y);return both(x+4,y);}
+i64 low(u64 u){return -1-cast<i64>(u);}
+i64 lift(u64 u,i64 n){if(n<1){return 0;}return low(u)+n;}
+i64 wrong(u64 u,i64 n){if(n< -1){return 0;}return low(u)+n;}
+i64 bare(u64 u,i64 n,bool run){if(n<1){return 0;}if(run){i64 a=low(u);}return cast<i64>(u)+n;}
+i64 newval(u64 u,u64 v,i64 n){if(n<1){return 0;}i64 a=low(u);return cast<i64>(v)+n;}
+"""
+    path.write_text(source)
+
+    def rows(data, fn):
+        return [g for g in data["obligations"] if g["function"] == fn]
+
+    for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
+        results = compare(path, *flags, status=int(bool(flags)))
+        for data in results:
+            graph = data["inventory"]["formulas"]
+            for fn in ("kept", "same"):
+                first, entry, second, later = rows(data, fn)
+                assert first["enforcement"] == entry["enforcement"] == mode
+                assert later["status"] == "proved"
+                if fn == "kept":
+                    assert second["enforcement"] == mode
+                facts = checks.chain(graph, graph["roots"][later["id"]-1])
+                assert any(f["role"] == "callee-requires" and f["source"]["start"] == entry["start"]
+                           and f["basis"] == entry["clause"] for f in facts)
+            for fn in ("earlier", "less", "skip", "stale", "staleY", "short", "disj", "wrong", "bare", "newval"):
+                assert rows(data, fn)[-1]["enforcement"] == mode, fn
+            cast, inner, total = rows(data, "lift")
+            assert cast["enforcement"] == mode and total["status"] == "proved"
+            facts = checks.chain(graph, graph["roots"][total["id"]-1])
+            guards = {(f["basis"]["start"], f["basis"]["end"]) for f in facts if f["role"] == "guard"}
+            assert all((g["start"], g["end"]) in guards for g in (cast, inner))
+            for fn in ("bare", "newval"):
+                assert rows(data, fn)[-2]["enforcement"] == mode
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+
+    for call in ("kept -4 0", "kept 2147483644 0", "earlier -3 0", "less -1 0",
+                 "skip -5 0 false", "stale 1 1 -5", "staleY 1 1 -1", "short -5 1 false",
+                 "disj 0 -1", "lift 9223372036854775808 1", "wrong 9223372036854775807 -1",
+                 "bare 9223372036854775808 1 false", "newval 0 9223372036854775808 1"):
+        runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True, timeout=15)
+                for cc in (cli, zero)]
+        assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr, call
+        trap = re.fullmatch(rb"(T0001|T0002|T0004|T0009) at \[(\d+),(\d+)\)", runs[0].stderr.strip())
+        assert trap, call
+        for data in results:
+            spans = [g["clause"] if trap[1] == b"T0004" and g["kind"] == "requires" else g
+                     for g in rows(data, call.split()[0]) if g["enforcement"] == "blocked"]
+            assert any((s["start"], s["end"]) == (int(trap[2]), int(trap[3])) for s in spans), call
+
+    for expr, code, site in (("kept(-4,0)", b"T0004", "#requires(x>=0 && y>=0)"),
+                             ("kept(2147483644,0)", b"T0001", "x+4"),
+                             ("cast<i32>(lift(9223372036854775808,1))", b"T0009", "cast<i64>(u)")):
+        start = source.index(site)
+        result = traps(source + "i32 main(){return " + expr + ";}", code)
+        assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
+
+
 def checked_children(path, compare, cli, zero, traps):
     source = """module checked;
 i32 before(i32 x,i32 y){if(y<=0){return 0;}return x+y-1;}
@@ -3305,6 +3376,7 @@ def exercise(folder, cli, zero):
         return oracle.stderr
 
     guarded_paths(path, compare, cli, zero, traps)
+    returned_guards(path, compare, cli, zero, traps)
     checked_children(path, compare, cli, zero, traps)
     signed_paths(path, compare, cli, zero, traps)
     unsigned_paths(path, compare, cli, zero, traps)
