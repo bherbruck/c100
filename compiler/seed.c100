@@ -13007,6 +13007,10 @@ void liveRestoreState() {
     set(VM_LOW,262143,liveRead(23));
 }
 
+// Negative codes never dispatch a task. The socket layer reserves
+// -1 for failure and -2 for a timeout.
+const i32 LIVE_DEFINITION = -3;
+
 // A named scheduler sends only a suspension acknowledgement, then
 // blocks until the server resumes it or closes the private channel.
 // In a terminal the worker itself reads commands until completion.
@@ -13033,6 +13037,7 @@ void liveWait(bool initial) {
             if (cmd==10) { jobSet(LIVE_DRAIN,1); }
             return;
         }
+        if (cmd==LIVE_DEFINITION) { liveDefinition(rev); continue; }
         if (cmd==4) { liveStatus(rev); }
         else {
             if (cmd>=1 && cmd<=3) { liveCall(rev,cmd); }
@@ -13153,6 +13158,10 @@ void liveResult(i32 ty) {
 }
 
 i32 liveCommand() {
+    // definition NAME|@HANDLE [REVISION]
+    if (vmByte(0)==100 && vmByte(1)==101 && vmByte(2)==102 && vmByte(3)==105 &&
+        vmByte(4)==110 && vmByte(5)==105 && vmByte(6)==116 && vmByte(7)==105 &&
+        vmByte(8)==111 && vmByte(9)==110 && vmByte(10)==0) { return LIVE_DEFINITION; }
     // "extend REV" is an explicit, single-publication opt-in.
     if (vmByte(0)==101 && vmByte(1)==120 && vmByte(2)==116 && vmByte(3)==101 &&
         vmByte(4)==110 && vmByte(5)==100 && vmByte(6)==0) { return 5; }
@@ -15063,6 +15072,31 @@ void liveReplyHandle(i32 rev,i32 index) {
     /* ,"handle":"@ */ irText2(2507294597315170604,1052986); irNum(liveHandle(index)); irByte(34);
 }
 
+// Use only the published root declaration table. Never reopen the file,
+// run guest code or expose private returned-function slots. Spans remain
+// bounded on the wire even for declarations larger than a socket packet.
+void liveDefinition(i32 rev) {
+    i32 size=io_async(-2,-2);
+    i32 target=liveAfter(0);
+    if (target>=size) { liveError(rev,6); return; }
+    i32 revisionArg=liveAfter(target);
+    if (revisionArg<size) {
+        i32 expected=liveNumber(revisionArg);
+        if (expected<0 || liveAfter(revisionArg)!=size) { liveError(rev,6); return; }
+        if (expected!=rev) { liveError(rev,1); return; }
+    }
+    i32 index=liveIndex();
+    if (index==0 || index>65536) { liveError(rev,2); return; }
+    i32 s=liveCommandTarget(index);
+    liveReplyHandle(rev,index);
+    /* ,"start": */ irText(4198994869305004332); irNum(start(ivStart(s)));
+    /* ,"end": */ irText(256282004640044); irNum(finish(io_get(VALUE,s+1)));
+    /* ,"nameStart": */ irText2(7055257353934573868,122206834); irNum(start(s));
+    /* ,"nameEnd": */ irText2(7267990863676674348,7458); irNum(finish(s));
+    /* ,"arity": */ irText(4199016930400031020); irNum(io_get(ARITY,s));
+    /* ,"async": */ irText(4198919971515420972); ivBool(asyncDecl(s));
+}
+
 void liveCall(i32 rev,i32 cmd) {
     i32 index = liveIndex();
     if (index == 0) { liveError(rev,2); return; }
@@ -15619,6 +15653,7 @@ i32 liveSession() {
             if (cmd==6) { return 0; }
         }
         if (cmd == 0) { liveError(rev,6); }
+        if (cmd==LIVE_DEFINITION) { liveDefinition(rev); }
         if (cmd == 4) {
             liveStatus(rev);
             if (role==3 && liveRead(14)!=3) { watchFields(); }

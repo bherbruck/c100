@@ -2044,6 +2044,7 @@ i32 main(){return pick(true)(40);}
             assert ask("call @65538 1")["error"] == "unknown function"
             selected = ask("call pick true")["handle"]
             assert selected == "@65538" and ask(f"call {selected} 1")["value"] == 3
+            assert ask(f"definition {selected}")["error"] == "unknown function"
             assert ask("call pick false")["handle"] == ask("handle plus")["handle"]
             assert not ask(f"call {selected} false")["ok"]
             edited = base.replace("n+2", "n+4").replace("n+1", "n+1+5")

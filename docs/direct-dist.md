@@ -1587,6 +1587,7 @@ For example, try these commands in order.
 
 ```text
 handle midpoint
+definition @1 1
 call @1 40 44
 call midpoint 44 40
 status
@@ -1603,6 +1604,21 @@ proof or incompatible interface. A second command, `step NAME`, calls
 an i32-to-i32 function with a signed state initially zero. Only a
 successful step replaces the state. Use the integer and boolean argument
 syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
+
+Use `definition NAME [REVISION]` or `definition @HANDLE [REVISION]` to
+locate a function in the published file or project entry. The response
+includes the handle, parameter count (`arity`), `async` flag and two
+zero-based, half-open byte ranges. `start` and `end` span the declaration
+as in `index`. `nameStart` and `nameEnd` span its identifier. A supplied
+revision must match the published one or the request returns
+`stale revision` without ranges. Apply these offsets only to source
+from that revision. An unpublished edit may already be on disk.
+
+This query reads the checked image without reopening files, running
+the function or advancing a suspended task. It works in interactive
+and named sessions with either backend. Only named root declarations
+with live handles are eligible. Imported functions, generated instances
+and handles to anonymous functions return `unknown function`.
 
 For a synchronous function with an `f32` or `f64` parameter or result,
 use `call NAME --bits ARG ...` in an interactive or named session.
@@ -3301,6 +3317,7 @@ and stays alive until a client stops it or the process exits.
 In another terminal, use the same installation.
 
     bin/c100 client math status
+    bin/c100 client math definition midpoint 1
     bin/c100 client math call midpoint 40 44
     bin/c100 client math update
     bin/c100 client math stop
@@ -3308,7 +3325,7 @@ In another terminal, use the same installation.
 Omit `--watch` to publish only on `client math reload REVISION`.
 Use the current revision from `status`. Exactly one of two competing
 reloads with the same base can succeed. Clients can use the live
-`call`, `step` and `handle` commands. State and handles belong to the
+`call`, `step`, `handle` and `definition` commands. State and handles belong to the
 server. The source path and any `--require-cert FUNCTION CERT` pair
 are fixed at launch. For synchronous native execution, start the
 server with the absolute paths to trusted LLVM and linker executables.
