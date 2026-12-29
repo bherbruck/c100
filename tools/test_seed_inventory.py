@@ -697,6 +697,56 @@ def signed_distances(path, report, cli, zero):
         assert results[0].stderr == results[1].stderr
 
 
+def signed_quotients(path, report, cli, zero):
+    """Exhaust i8 dividend values with an independent truncation oracle."""
+    declarations = ["module quotients;"]
+    bounds = {}
+    for d in (1, 2, 3, 7, 63, 64, 126, 127):
+        for op in ("/", "%"):
+            values = []
+            for x in range(-128, 128):
+                q = (abs(x)//d) * (-1 if x < 0 else 1)
+                values.append(q if op == "/" else x-q*d)
+            for delta in (127-max(values), -128-min(values)):
+                for step in (0, 1):
+                    amount = delta + (step if delta>=0 else -step)
+                    if not -128<=amount<=127:
+                        continue
+                    name = f"bound{len(bounds)}"
+                    bounds[name] = all(-128<=v+amount<=127 for v in values)
+                    declarations.append(f"i8 {name}(i8 x){{return x{op}{d} + ({amount});}}")
+    path.write_text("\n".join(declarations))
+    data = report(cli, path)
+    for name, fits in bounds.items():
+        goals = [g for g in data["obligations"] if g["function"]==name]
+        assert [g["kind"] for g in goals] == ["nonzero divisor","division overflow","overflow"], goals
+        assert all(g["status"]=="proved" for g in goals[:2]), goals
+        assert (goals[2]["status"]=="proved") == fits, goals
+        if not fits:
+            assert goals[2]["enforcement"]=="guarded"
+
+    path.write_text("""module quotients;
+        const i32 WINDOW=32768;
+        i32 deflate(i32 pair){i32 length=pair/WINDOW;
+            if(length<258){return 254+length;}return 0;}
+        i64 page(i64 word){return word/2 + 4611686018427387904;}
+        i64 outside(i64 word){return word/2 + 4611686018427387905;}
+        i8 unknown(i8 x,i8 d){return x/d + 1;}
+        i8 negative(i8 x){return x/(-1) + 1;}
+        i8 stale(i8 x,i8 y){i8 r=x%2;r=y;return r+1;}
+    """)
+    data = report(cli, path)
+    for g in data["obligations"]:
+        if g["kind"]=="overflow":
+            assert (g["status"]=="proved") == (g["function"] in ("deflate","page")), g
+    for call in ("outside 9223372036854775807", "negative -128", "unknown 1 0",
+                 "unknown 127 1", "stale 1 127"):
+        results = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True, timeout=15)
+                   for cc in (cli, zero)]
+        assert all(p.returncode == 101 for p in results), results
+        assert results[0].stderr == results[1].stderr
+
+
 def signed_divisions(path, report, cli, zero):
     """Discharge / and % independently and preserve the checked continuations."""
     import itertools
@@ -1445,6 +1495,7 @@ def exercise(folder, cli, zero):
     short_circuit_results(path, compare, cli, zero)
     folded_constants(path, compare, report, cli, zero)
     signed_distances(path, report, cli, zero)
+    signed_quotients(path, report, cli, zero)
     signed_divisions(path, report, cli, zero)
     signed_guards(path, report, cli)
     # A verified interval justifies both endpoints, not an arbitrary

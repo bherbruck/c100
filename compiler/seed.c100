@@ -26583,6 +26583,24 @@ IvRange ivLimits(i32 ref,i32 depth) {
         integerWidth(ivTerm(ref,4))<0) {
         return ivSignedInput(ref,ivTerm(ref,4));
     }
+    // Signed division truncates toward zero. A positive denominator
+    // preserves order and cannot trigger MIN / -1. Only operand nodes
+    // tagged by the typed expression walk have this width guarantee.
+    if ((op==47 || op==37) && integerWidth(ivTerm(ref,4))<0) {
+        i64 divisor=ivKnown(ivTerm(ref,2));
+        if (divisor<1) { return missing; }
+        i32 ty=ivTerm(ref,4);
+        IvRange r=ivSignedInput(ref,ty);
+        i64 lo=1-divisor;
+        i64 hi=divisor-1;
+        if (op==47) {
+            lo=ivSignedMin(ty)/divisor;
+            hi=cast<i64>(literalLimit(ty,0))/divisor;
+        }
+        if (r.lo<lo) { r.lo=lo; }
+        if (r.hi>hi) { r.hi=hi; }
+        return r;
+    }
     if (op==IV_VAR && ivTerm(ref,1)== -5) {
         i32 f=iv(IV_CHAIN);
         while (f!=0) {
@@ -27853,6 +27871,11 @@ i32 ivBinary(i32 t,i32 ty,i32 op,i32 x,i32 y) {
         ivGuard(t,IV_NZ,ivOp(33,ivOp(EQ,y,ivNumber(0)),0));
         if (integerWidth(ty)<0) {
             ivGuard(t,IV_DIV,ivDivisionGuard(ty,x,y));
+            // Qualify only this fresh operation after emitting both
+            // guards. A folded literal already carries its own bound.
+            if (ivTerm(termRef,0)==op && ivKnown(y)>0) {
+                set(VM_SITE,IV_TERM_BASE+termRef,ty);
+            }
         } else { if (op==47 && termRef!=0) {
             ivLearn(IV_BOUND,ivOp(LE,ivNumber(0),termRef),0,t,true);
             ivLearn(IV_BOUND,ivOp(LE,termRef,x),0,t,true);
