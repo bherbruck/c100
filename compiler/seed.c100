@@ -32132,16 +32132,42 @@ void bindingReport() {
     irByte(93); bindingCalls(); irByte(125); irByte(10);
 }
 
+// An explicit scalar alias or qualified declaration has a resolved
+// type which cannot be recovered from its written prefix. Keep the
+// oldest sufficient NAV version for ordinary unaliased parameters.
+// This pass runs only after checking, never for the JSON symbol index.
+const i32 NAV_SCALAR=29;
+bool navScalars() {
+    bool found=false;
+    i32 t=1;
+    while (t<io_get(VM_FRAME,0)) {
+        if (io_get(VM_ARG,t)==13 && io_get(SYMBOL,t)!=ARENA &&
+            io_get(VM_LOW,t)<io_get(VM_SITE,t)) {
+            i32 ty=bindingDisplayType(t,13);
+            if ((ty==BOOL || numberType(ty)) &&
+                (io_get(VM_LOW,t)!=io_get(VM_SITE,t-1) ||
+                 (kind(t-1)!=ty && (!floatType(ty) || floatName(t-1)!=ty)))) {
+                set(VM_ARG,t,NAV_SCALAR);
+                set(VM_MID,t,ty);
+                found=true;
+            }
+        }
+        t=t+1;
+    }
+    return found;
+}
+
 void navFinish() {
     if (bindingIndex()) { bindingReport(); return; }
     if (editorOverlay()) { editorGraph(1,editorField(0),1); }
     irByte(78); irByte(65); irByte(86);
     i32 count=io_get(VM_FRAME,1);
-    if (io_get(VM_MID,0)!=0) { irByte(4); navArguments(count); }
-    else {
-        if (count==0) { irByte(2); }
-        else { irByte(3); navArguments(count); }
-    }
+    i32 version=2;
+    if (count!=0) { version=3; }
+    if (io_get(VM_MID,0)!=0) { version=4; }
+    if (navScalars()) { version=5; }
+    irByte(version);
+    if (version>=3) { navArguments(count); }
     i32 t=1;
     while (t<io_get(VM_FRAME,0)) {
         i32 s=io_get(VM_OP,t);
@@ -32155,7 +32181,7 @@ void navFinish() {
                     if (sigEnd==0) { sigEnd=io_get(VM_END,t); }
                     navOffset(sigEnd);
                 }
-                if (io_get(VM_ARG,t)==NAV_INFERRED) {
+                if (io_get(VM_ARG,t)==NAV_INFERRED || io_get(VM_ARG,t)==NAV_SCALAR) {
                     set(VM_SIZE,0,4096);
                     docType(io_get(VM_MID,t));
                     irByte(0);

@@ -414,7 +414,7 @@ UTF-16 coordinates relative to each file.
 | `textDocument/documentSymbol` | Flat outline of root functions, constants, structs, enums and type aliases, with declaration and name ranges |
 | `textDocument/definition` | Full declaration range of a bound name |
 | `textDocument/references` | Bound uses in source order, with the full declaration when `context.includeDeclaration` is true |
-| `textDocument/hover` | Plain-text function signature and documentation, inferred local type and name, or written declaration prefix, with a range on the selected occurrence |
+| `textDocument/hover` | Plain-text function signature and documentation, checked local or parameter type and name, or written declaration prefix, with a range on the selected occurrence |
 | `textDocument/completion` | Prefix matches for a checked reference or a partially typed name in the open module, with UTF-16 replacement edits |
 | `textDocument/documentHighlight` | Identifier ranges for the selected binding in the open document, including its declaration if present |
 | `textDocument/inlayHint` | Inferred types for local declarations in the requested range |
@@ -510,8 +510,16 @@ Navigation also covers parameters, locals, fields and enum members.
 Function hovers include the written signature, contracts and immediately
 preceding `//` comment lines. A blank line separates unrelated comments.
 The parser supplies the body delimiter so braces in comments and contract
-expressions do not shorten the signature. Explicit declarations retain
-their written type names.
+expressions do not shorten the signature.
+
+For an explicit scalar parameter or local, hover shows its resolved
+type and name. For example, given `type Count=i32;`, hovering over
+`n` in `const Count n=input;` or a bound use shows `i32 n`. This works
+for Boolean, integer and floating-point aliases, including aliases from
+a checked dependency. Go to definition still selects the written
+declaration. Only inferred locals produce inlay hints. Function
+signatures and explicit non-scalar declarations retain the written
+type names.
 
 Hovering over an `auto` or `const auto` local shows its checked type
 and name at the declaration and each bound use. For example, if
@@ -587,10 +595,19 @@ argument lists. Calls with the same template and arguments share a row.
 The editor validates row lengths, display characters and declaration
 offsets before caching the table. NAV4 permits an empty argument table
 and appends a NUL-terminated type to each inferred local declaration.
-A use selects its type via the existing declaration offset. The editor
-checks the entire table before caching it. A missing terminator, empty
-or invalid type, or oversized row invalidates the response. NAV2 and
-NAV3 remain valid for documents without inferred locals.
+NAV5 adds a distinct declaration tag for an explicit scalar binding
+whose written type prefix needs resolution. This tag accepts only a
+NUL-terminated primitive scalar spelling. It never requests an inlay
+hint. A use selects its type via the existing declaration offset.
+
+The checker emits the lowest version sufficient for the document.
+The editor reads NAV2 through NAV5, using the written prefix for
+explicit bindings from an older checker. The version travels in the
+response. There is no separate negotiation request. Use the editor
+and checker from one installation because older readers cannot decode
+NAV5. A missing terminator, invalid type, unsupported version, oversized
+row or a NAV5 response without a resolved scalar declaration invalidates
+the entire response before caching.
 
 For graph queries the checker includes the original dependency bytes
 and relative module paths from the same snapshot. The private GRF1
