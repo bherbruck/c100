@@ -363,3 +363,128 @@ for n in (0, 128, 2048):
 print(json.dumps(rows, indent=2))
 PY
 ```
+
+## Copying shifted token ranges
+
+The [paired study](compiler-relocation.json) compares `14896f4` and
+`5d21662` on the 3,054,681-byte compiler at `14896f4`. Both versions
+checked 46 bodies and reused 2,012 on every edit and undo. Both rejected
+an unknown name with E0301 and kept the last successful result callable.
+
+The parentheses edit moves later tokens by two rows without changing
+the byte count. The new [range adapter](../docs/direct-dist.md#reusing-tokens-after-an-edit)
+copies raw and checked token columns directly to their final rows.
+Longer and literal edits leave row numbers unchanged.
+
+| Edit | Median ms | P95 ms | Faster pairs | Session CPU ms |
+| --- | ---: | ---: | ---: | ---: |
+| Parentheses | 382.18 → 232.08 | 747.99 → 588.68 | 11 of 15 | 3,836.77 → 3,264.10 |
+| Longer | 375.93 → 390.71 | 755.95 → 530.95 | 10 of 15 | 3,669.19 → 3,382.22 |
+| Literal | 285.06 → 244.40 | 704.80 → 384.09 | 9 of 15 | 3,483.11 → 2,827.91 |
+
+Each session includes startup, two warmups, 15 measured reloads through
+the first interpreted result and one rejection. Compiler order was
+randomized within pairs. Session CPU includes reaped workers. Longer
+edits had a higher median and the rejected parentheses edit took
+325 → 544 ms. Peak process RSS increased by 556–760 KiB. With concurrent
+work on the shared four-CPU Linux host, P95 is the slowest of only 15
+edits. The literal control also varied substantially.
+
+### Separate phase runs
+
+| Edit | Mean lex ms | Mean relocation ms | Mean check ms | Mean declarations ms | Mean command CPU ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parentheses | 68.25 → 42.47 | 99.96 → 59.63 | 73.39 → 63.97 | 75.68 → 66.46 | 2,802.38 → 2,670.17 |
+| Longer | 56.65 → 37.44 | 61.67 → 55.23 | 56.55 → 48.46 | 82.70 → 61.31 | 2,568.18 → 2,473.47 |
+| Literal | 37.65 → 20.60 | 66.92 → 51.74 | 71.93 → 59.66 | 73.25 → 70.85 | 2,505.76 → 2,280.02 |
+
+Each row pools two commands per build, each with six measured edits
+after two warmups. CPU includes cold calls. After the parentheses edit,
+declaration processing and checking cost about as much as relocation.
+The separate phase P95 for parentheses increased from 526 to 656 ms.
+
+### Isolating the copy
+
+The control inserts empty blocks into an unchanged function. Token count
+grows while executable work stays fixed. A third build runs the new C100
+code with the old adapter, forcing the fallback on shifted inputs.
+Columns show the original compiler, fallback and new adapter in that order.
+
+| Empty blocks | Median ms | Mean relocation ms | Mean command CPU ms |
+| ---: | ---: | ---: | ---: |
+| 0 | 1.128 / 0.663 / 1.765 | 0.025 / 0.013 / 0.009 | 29.13 / 26.86 / 24.94 |
+| 32,768 | 23.323 / 18.166 / 8.732 | 8.118 / 7.159 / 0.113 | 158.60 / 143.99 / 99.05 |
+| 131,072 | 73.155 / 89.052 / 26.742 | 25.007 / 34.179 / 1.093 | 539.98 / 537.39 / 333.93 |
+
+The smallest case had a higher elapsed median. At 131,072 blocks the
+new adapter reduced the measured relocation phase and total command CPU
+relative to both other builds. Empty blocks isolate token copying. Real
+functions still require instruction, operand and binding relocation.
+
+### Reproduce the relocation study
+
+Use the same `base`, LLVM and linker as the copy study. Start from a
+checkout containing both commits. Generate the new compiler twice to
+include the updated adapter and verify that it regenerates its own LLVM.
+
+```sh
+set -eu
+study=build/relocation
+mkdir -p "$study"
+git show 14896f4:compiler/seed.c100 >"$study/source.c100"
+git show 5d21662:compiler/seed.c100 >"$study/new.c100"
+bootstrap="$base/bin/c100-ir"
+for build in base legacy shift
+do
+    dir="$study/$build"
+    mkdir -p "$dir"
+    cp -R "$base/." "$dir/"
+    source="$study/new.c100"
+    if [ "$build" = base ]; then source="$study/source.c100"; fi
+    "$bootstrap" --compiler <"$source" >"$dir/seed.ll"
+    llc -filetype=obj -O=2 -o "$dir/seed.o" - <"$dir/seed.ll"
+    ld -static -e _start --build-id=none --fatal-warnings -o "$dir/bin/c100-ir" "$dir/seed.o"
+    bootstrap="$dir/bin/c100-ir"
+    if [ "$build" != legacy ]; then
+        "$bootstrap" --compiler <"$source" | cmp - "$dir/seed.ll"
+    fi
+done
+```
+
+Repeat the input validation study's phase and paired commands with
+`e145ad1` replaced by `base`, `c551f87` by `shift`, and the input set to
+`$study/source.c100`. Use parentheses, longer and literal edits in
+that order. Expect 2,058 functions and 2,012 reused, and use 15 paired
+rounds. For each phase sum both totals in microseconds and divide by
+12,000 to get mean milliseconds per edit.
+
+Run this control next. Pool the 12 elapsed samples per build and size,
+taking the sixth smallest for the median. Use the same phase calculation
+and average CPU over both commands.
+
+```sh
+python3 - "$study" >"$study/scaling.json" <<'PY'
+import json, resource, subprocess, sys
+from pathlib import Path
+def cpu():
+    r = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return r.ru_utime + r.ru_stime
+study = Path(sys.argv[1])
+path = study/"blocks.c100"
+rows = []
+for n in (0, 32768, 131072):
+    path.write_text("module blocks; i32 digit(i32 c){if (48 <= c){return 1;}return 0;}"
+                    " i32 pad(){" + "{}"*n + "return 42;} i32 main(){return pad();}")
+    for build in ("base", "legacy", "shift", "shift", "legacy", "base"):
+        start = cpu()
+        raw = subprocess.check_output([study/build/"bin/c100", "bench", path,
+            "--replace", "48 <= c", "(49)<=c", "--samples", "6", "--warmup", "2",
+            "--call", "digit", "48"])
+        elapsed = (cpu() - start)*1000
+        row = json.loads(raw)
+        assert row["results"] == [1,0] and row["reused"] == [2]*6
+        label = {"base":"before", "legacy":"legacy", "shift":"after"}[build]
+        rows.append(dict(blocks=n, build=label, command_cpu_ms=elapsed, **row))
+print(json.dumps(rows, indent=2))
+PY
+```

@@ -47,6 +47,7 @@
 - bench/compiler-o2.json
 - bench/compiler-o2.md
 - bench/compiler-paired.json
+- bench/compiler-relocation.json
 - bench/compiler-shifted.json
 - bench/compiler-shifted.md
 - bench/compiler-validation.json
