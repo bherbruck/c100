@@ -454,12 +454,14 @@ def specialized_types(exe, stream, folder, level, tools):
         header + issue + b"T%00 cold task\n",
         header + issue + b"T%0 join handle!\n",
         header + issue + b"Ti32 %0\n",
+        header + issue + b"Tpointer i32\n", header + issue + b"Ti32 pointer!\n",
+        header + issue + b"Tvoid slice\n", header + issue + b"Tslice u8\n",
         header + issue + b"Tvoid void\n", header + issue + b"Tvoidx bool\n",
         header + issue + b"Ti32 void!\n", header + issue + b"R81\n", header + issue + b"R034\n",
         header + b"E0401 at [120,124)\nR2\n", header + b"E0401 at [120,124)\nR01\n",
         b"E0301 at [0,0)\nR1\n", b"E0301 at [0,1)\nR1\n",
         header + b"E0301 at [100,100)\nR1\n",
-        header + b"E0100 at [120,124)\nR22\n", header + b"E0100 at [120,124)\nR01\n",
+        header + b"E0100 at [120,124)\nR23\n", header + b"E0100 at [120,124)\nR01\n",
         header + b"E0100 at [120,124)\nR0\n", header + b"E0100 at [120,124)\nR1\ntrailing",
     ]
     # A struct offset must refer to a whole, named declaration in the
@@ -1327,6 +1329,9 @@ def compiler_edit(args, folder):
 def diagnostic_details(launch, folder, reference=False):
     """Use only checked source spans and reject stale diagnostic reasons."""
     shared = [
+        ("Option<i32> f(){i32 a=1;return (Some)(&a);}", "E0400", "&a", "Expected i32, got pointer"),
+        ("Option<u8> f(){u8[1] a=[1];return (Some)(view(a,0,1));}",
+         "E0400", "view(a,0,1)", "Expected u8, got slice"),
         ("type F=fn(i32 view)->i32 #requires(true);", "E0302", "i32 view",
          "Name 'view' is reserved or already visible"),
         ("type F=fn(i32 view,u32 /* λ */ view)->i32;", "E0302", "u32 /* λ */ view", "Duplicate name 'view'"),
@@ -1525,6 +1530,7 @@ def diagnostic_details(launch, folder, reference=False):
 def syntax_reports(launch, folder, reference=False):
     """Use explicit UTF-16 ranges including empty EOF tokens and repeated delimiters."""
     cases = [
+        ("Option<i32> f(){return " + "("*127 + "|Some|" + ")"*127 + "(42);}", "Parser nesting limit exceeded"),
         ("i32 f(){return 1+|;|}", "Expected expression"),
         ("i32 f(){return (1+2|;|}", "Expected ')'"),
         ("i32 f(){return 1|}|", "Expected ';'"),

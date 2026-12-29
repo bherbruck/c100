@@ -1512,7 +1512,7 @@ def grouped_constructors(cli, zero):
     with tempfile.TemporaryDirectory() as directory:
         src = Path(directory) / "grouped.c100"
 
-        def compare(body, code=None, token=None, *, detailed=True):
+        def compare(body, code=None, token=None):
             src.write_text("module demo; /* λ */\r\n" + body)
             expected, actual = [json.loads(run(cc, "check", src, "--json", status=int(bool(code))))
                                 for cc in (zero, cli)]
@@ -1521,9 +1521,6 @@ def grouped_constructors(cli, zero):
                     d, = report["diagnostics"]
                     assert d["code"] == code, (body, d)
                     assert src.read_bytes()[d["start"]:d["end"]] == token.encode(), (body, d)
-                    if not detailed:
-                        message = d.pop("message")
-                        assert message
             assert actual == expected, (body, actual, expected)
 
         for body in (
@@ -1560,14 +1557,12 @@ def grouped_constructors(cli, zero):
         prefix = "Option<i32> f(){return "
         compare(prefix + "(" * 126 + "Some" + ")" * 126 + "(42);}")
 
-        # These rejections still use broader wording in the standalone
-        # checker. Preserve both the safety check and the exact range.
-        compare(prefix + "(" * 127 + "Some" + ")" * 127 + "(42);}", "E0100", "Some", detailed=False)
-        compare("Option<i32> f(){i32 a=1;return (Some)(&a);}", "E0400", "&a", detailed=False)
+        compare(prefix + "(" * 127 + "Some" + ")" * 127 + "(42);}", "E0100", "Some")
+        compare("Option<i32> f(){i32 a=1;return (Some)(&a);}", "E0400", "&a")
         compare("Option<fn(i32)->i32> f(i32 y){return (Some)(fn[y](i32 x)->i32{return x+y;});}",
-                "E0400", "fn[y](i32 x)->i32{return x+y;}", detailed=False)
+                "E0400", "fn[y](i32 x)->i32{return x+y;}")
         compare("Option<i32> f(){auto p=alloc(42);i32 x=(Some)(*p)?;free(p);return (Some)(x);}",
-                "E0500", "Some)(*p)?", detailed=False)
+                "E0500", "Some)(*p)?")
 
 
 def tag_theorems(cli, zero):

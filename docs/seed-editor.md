@@ -301,11 +301,16 @@ The public `--check` stream keeps its existing output format.
 For syntax errors (`E0100`), the worker can identify a missing expression,
 identifier, delimiter, arrow or array length. It also distinguishes an
 unclosed block, a duplicate function flag and a malformed C import
-prototype. The editor accepts 21 fixed syntax reasons, each tied to the
-offending byte position. It reads no punctuation from worker text.
+prototype. The editor accepts 22 fixed syntax reasons, each tied to the
+offending byte position. The last identifies the parser nesting limit.
+It reads no punctuation from worker text.
 A rejected body that ends mid-expression can report the missing token
 at the original EOF position. Without a matching expectation the editor
 keeps its generic syntax or depth error.
+
+When a scalar destination receives a pointer or slice, the type note
+can report `pointer` or `slice` as the actual type. The editor rejects
+either label as a destination or alongside a non-scalar expectation.
 
 The result after a callback arrow must be a base type. For example,
 `fn(i32)->fn_ref(i32)->i32` parses `fn_ref` as a possible type name.

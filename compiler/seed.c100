@@ -885,6 +885,7 @@ const i32 NEED_BLOCK_END= -3;
 const i32 DUPLICATE_FLAG= -4;
 const i32 PRIVATE_PROTOTYPE= -5;
 const i32 MISPLACED_DIRECTIVE= -6;
+const i32 PARSER_NESTING= -7;
 
 void expectedSyntax(i32 k) { expectedAt(k,at()); }
 
@@ -893,7 +894,7 @@ void expectedAt(i32 k,i32 token) {
     if (reg(RETRY_SYNTAX)<0 && reg(DIAGNOSTIC_SITE)!=0) { return; }
     if (k==ID) { k=NEED_IDENTIFIER; }
     if (k==NEED_EXPRESSION || k==NEED_IDENTIFIER || k==NEED_BLOCK_END ||
-        k==DUPLICATE_FLAG || k==PRIVATE_PROTOTYPE || k==MISPLACED_DIRECTIVE || k==INT || k==ARM_ARROW || k==45062 ||
+        k==DUPLICATE_FLAG || k==PRIVATE_PROTOTYPE || k==MISPLACED_DIRECTIVE || k==PARSER_NESTING || k==INT || k==ARM_ARROW || k==45062 ||
         (k>0 && k<128 && punctuation(k)!=0)) {
         if (editorDetails()) {
             set(CERT_STATE,EDITOR_TOKEN,k);
@@ -915,7 +916,7 @@ void expect(i32 k) {
 }
 
 void enter() {
-    if (reg(DEPTH) >= 128) { reject(100, at()); }
+    if (reg(DEPTH) >= 128) { expectedSyntax(PARSER_NESTING); reject(100, at()); }
     save(DEPTH, reg(DEPTH) + 1);
 }
 
@@ -2447,6 +2448,7 @@ bool conversionLabel(i32 ty) {
 }
 
 bool spellConversion(i32 expected,i32 actual) {
+    if (batchScalar(expected) && (pointer(actual) || sliceType(actual))) { return true; }
     if ((expected==VOID || handle(expected)) && recordType(actual)) { return declarationLabel(actual-STRUCT_BASE); }
     if (handle(actual)) {
         if (tagged(expected) || arrayType(expected)) { return true; }
@@ -4655,7 +4657,7 @@ i32 allocation(i32 t,i32 hint) {
     i32 name = at();
     while (kind(name)==40) {
         name=name+1;
-        if (reg(DEPTH)+name-at()>=128) { reject(100,name); }
+        if (reg(DEPTH)+name-at()>=128) { expectedAt(PARSER_NESTING,name); reject(100,name); }
     }
     i32 comma = name;
     if (kind(name)==ID) { comma=afterNameGroups(name); }
@@ -4976,7 +4978,7 @@ i32 taskExpr(i32 t) {
         includeEffects(reg(CURRENT), 8);
         while (kind(name) == 40) {
             name = name + 1;
-            if (reg(DEPTH) + name - at() >= 128) { reject(100, name); }
+            if (reg(DEPTH) + name - at() >= 128) { expectedAt(PARSER_NESTING,name); reject(100, name); }
         }
         if (kind(name) == ID && lookup(name) == 0 &&
             (sleepName(name) || longWord(name, /* yield_now */ 121105101, 108100095, 110111119) == 1 || longWord(name, /* read_byte */ 114101097, 100095098, 121116101) == 1)) {
@@ -5307,7 +5309,7 @@ i32 primary(i32 hint,i32 groups,i32 prior) {
         // e.g. (finite)(x). Keep the span anchored to the identifier.
         i32 name = t;
         while (kind(name) == 40) {
-            if (name-t+reg(DEPTH) >= 128) { reject(100,name+1); }
+            if (name-t+reg(DEPTH) >= 128) { expectedAt(PARSER_NESTING,name+1); reject(100,name+1); }
             name = name+1;
         }
         // The AST remains anchored to the intrinsic name. Parse the
@@ -26846,6 +26848,7 @@ void jsonMessage(i32 code,i32 first,i32 end) {
     }
     if (code==100 && sourceDetail() && io_get(VM_FRAME,jsonTable()+JSON_TOKEN)!=0 &&
         io_get(VM_FRAME,jsonTable()+JSON_TOKEN_START)==first) {
+        if (io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==PARSER_NESTING) { /* Parser nesting limit exceeded */ irText4(7339886174560628944,7913863611659483763,7263064985824672361,12901); return; }
         if (io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==NEED_BLOCK_END) { /* Unclosed block */ irText2(2362586188647823189,28932044386); return; }
         if (io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==PRIVATE_PROTOTYPE) {
             /* Expected a private synchronous C import prototype */ irText6(2362586219771870277,7343549885814935649,7989327766524688800,8132274989620329199,8064187263113574767,213662964); return;
@@ -35506,7 +35509,7 @@ void syntaxContracts() {
 }
 
 void syntaxType() {
-    if (reg(DEPTH)>=128) { syntaxError(); return; }
+    if (reg(DEPTH)>=128) { expectedSyntax(PARSER_NESTING); syntaxError(); return; }
     enter();
     if (inlineAsync(at())) { advance(); }
     if (peek()==FN || refWord(at())) {
@@ -35616,7 +35619,7 @@ void taskDiagnostic(i32 prefix) {
 // constructed expression height. Flat binary and postfix sequences
 // are iterative, while prefix operators consume recursive frames.
 i32 syntaxTree(i32 min) {
-    if (reg(DEPTH)>=128) { syntaxError(); return 1; }
+    if (reg(DEPTH)>=128) { expectedSyntax(PARSER_NESTING); syntaxError(); return 1; }
     enter();
     i32 height=1;
     bool terminal=reg(RETRY_SYNTAX)==RETRY_TASK;
@@ -35771,7 +35774,7 @@ void syntaxFunctionBody(bool polling) {
 }
 
 void syntaxBlock() {
-    if (reg(DEPTH)>=128) { syntaxError(); return; }
+    if (reg(DEPTH)>=128) { expectedSyntax(PARSER_NESTING); syntaxError(); return; }
     enter();
     syntaxNeed(123);
     while (peek()!=125 && peek()!=0) { syntaxStatement(); }
@@ -88153,6 +88156,7 @@ const i32 EDITOR_TOKEN_START=445080;
 // A closed E0100 grammar shared with tools/editor.c100. Never copy
 // punctuation or literal bytes from the rejected source into a note.
 i32 editorSyntaxRule(i32 k) {
+    if (k==PARSER_NESTING) { return 22; }
     if (k<=NEED_EXPRESSION && k>=PRIVATE_PROTOTYPE) { return -k; }
     if (k==INT) { return 6; }
     if (k==ARM_ARROW) { return 7; }
@@ -88169,6 +88173,8 @@ i32 editorSyntaxRule(i32 k) {
 // Labels are fixed scalars, functions, task kinds or the byte offset
 // of an enum or struct in the checked snapshot. Never interpolate an identifier.
 void editorTypeLabel(i32 ty) {
+    if (pointer(ty)) { noteWord(/* pointer */ 504879006775280,true,false); return; }
+    if (sliceType(ty)) { noteWord(/* slice */ 27321333363,true,false); return; }
     if (recordType(ty)) {
         noteByte(37,true);
         noteNumber(cast<u64>(start(ty-STRUCT_BASE-1)),true);

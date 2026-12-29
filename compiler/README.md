@@ -894,9 +894,9 @@ still check the enclosing function's postconditions.
 
 Parenthesized constructor names such as `((Some))(value)` follow
 the same contextual typing, shadowing and ownership checks. The
-standalone checker still reports broader messages for some rejected
-pointer or closure payloads, a live owner at a propagation site and
-excessive parser nesting.
+[diagnostic tests](../tools/test_seed_diagnostics.py) compare the full
+JSON reports for rejected pointer and closure payloads, a live owner
+on the propagation path and the parser nesting limit.
 
 The hosted compiler also accepts grouped intrinsic calls such as
 `((view_mut))(a,0,2)`, `(alloc)((region),value)` and `(free)(p)`.

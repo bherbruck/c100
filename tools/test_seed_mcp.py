@@ -662,6 +662,8 @@ i32 main(){
                               b"1E0400 at [0,1)\nT%0 join handle!\n",
                               b"1E0400 at [0,1)\nTi32 %0\n",
                               b"1E0400 at [0,1)\nTvoid %00\n", b"1E0400 at [0,1)\nTvoid %0!\n",
+                              b"1E0400 at [0,1)\nTpointer bool\n", b"1E0400 at [0,1)\nTvoid slice\n",
+                              b"1E0400 at [0,1)\nTi32 pointer!\n", b"1E0400 at [0,1)\nTi32 slicer\n",
                               b"1E0400 at [0,1)\nTvoid void\n", b"1E0400 at [0,1)\nTi32 void!\n",
                               b"1E0400 at [0,1)\nTi32 function!\n", b'1E0400 at [0,1)\nT" i32\n',
                               b"1E0400 at [0,1)\nTi32 @00\n", b"1E0400 at [0,1)\nV1\n",
@@ -673,7 +675,7 @@ i32 main(){
                               b"1E0302 at [0,1)\nN01 1\n", b"1E0301 at [0,1)\nN0 01\n",
                               b"1E0302 at [0,1)\nN0 1\nextra", b"1E0302 at [0,1)\nN-1 1\n",
                               b"1E0302 at [0,1)\nN1234567899999 1\n", b"1E0302 at [0,1)\nN0 1",
-                              b"1E0100 at [0,1)\nR22\n", b"1E0100 at [0,1)\nR-1\n",
+                              b"1E0100 at [0,1)\nR23\n", b"1E0100 at [0,1)\nR-1\n",
                               b"1E0100 at [0,1)\nR1\nextra", b"1E0100 at [0,1)\nR01\n",
                               b"1E0301 at [0,0)\nR1\n", b"1E0301 at [0,1)\nR1\n",
                               b"1E0301 at [0,999)\n", header)):

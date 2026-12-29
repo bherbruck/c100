@@ -1145,7 +1145,7 @@ bool nameNote(i32 first,i32 span,i32 note) {
 }
 bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
-    if (code==100) { limit=21; }
+    if (code==100) { limit=22; }
     if (code==301 || code==401) { limit=1; }
     if (code==400) { limit=80; }
     if (code==500) { limit=31; }
@@ -1308,7 +1308,15 @@ bool typeNote(NoteSource src,i32 code,i32 low,i32 high,i32 note,i32 pos) {
         // value can also be rejected in a void return or initializer.
         if (record && taskLabelLength(pos)==0) { return false; }
         if (io_read(pos)==37 && !task && !expectedVoid) { return false; }
-        y=readLabel(src,note,1,pos);
+        // Admit these labels only as the actual operand of a scalar conversion.
+        i32 size=0;
+        if (noteWord(pos,/* pointer */ 504879006775280)) { size=7; }
+        if (noteWord(pos,/* slice */ 27321333363)) { size=5; }
+        if (size>0) {
+            if (!x.scalar) { return false; }
+            saveLabel(note,1,pos,size,true);
+            y=Label{next:pos+size,file:0,scalar:false};
+        } else { y=readLabel(src,note,1,pos); }
         if (y.next<0 || (x.scalar && y.scalar)) { return false; }
         pos=y.next;
     } else {
@@ -1548,7 +1556,8 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
         if (reason==6) { /* Expected positive array length */ lit(2362586219771870277); lit(2363223563130697712); lit(7983669410688448865); lit(1718887); return; }
         if (reason==7) { /* Expected '=>' */ lit(2362586219771870277); lit(82812583); return; }
         if (reason==8) { /* Expected '->' */ lit(2362586219771870277); lit(82810535); return; }
-        // ruleNote accepts only ordinals 1..21. Keep this list in
+        if (reason==22) { /* Parser nesting limit exceeded */ lit(7339886174560628944); lit(7913863611659483763); lit(7263064985824672361); lit(12901); return; }
+        // Punctuation uses ordinals 9..21. Keep this list in
         // lockstep with editorSyntaxRule in the compiler.
         i32[13] marks=[40,41,42,44,58,59,60,61,62,91,93,123,125];
         /* Expected ' */ lit(2362586219771870277); lit(39);
