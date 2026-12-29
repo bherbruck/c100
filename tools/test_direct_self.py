@@ -525,9 +525,18 @@ esac
             assert linked.count(tool) == linked.count("compare-" + tool) == 1, linked
     assert inventory(dest) == original
     # The final job still runs self-rebuild --verify and checks its output.
-    # Certificate pinning also needs dd in the isolated tool directory.
+    # Certificate publication checks file identity and pins evidence.
+    # The rebuild above still runs without either utility.
     (tools / "dd").symlink_to(shutil.which("dd"))
+    proof = folder / "missing-stat.cert"
+    denied = subprocess.run([dest / "bin/c100", "prove", dest / "examples/midpoint.c100",
+                             "--certify", "midpoint", "-o", proof, "--json"],
+                            cwd=folder, env=env, capture_output=True, timeout=30)
+    assert denied.returncode == 2 and not proof.exists() and not denied.stdout, denied
+    assert b"invalid project publication inputs" in denied.stderr, denied
+    (tools / "stat").symlink_to(shutil.which("stat"))
     installed_ci(folder, dest, env)
+    (tools / "stat").unlink()
     (tools / "dd").unlink()
     assert inventory(dest) == original
     opt = os.environ.get("C100_OPT")
