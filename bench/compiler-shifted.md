@@ -80,3 +80,98 @@ done
 python3 bench/compiler_edits.py "$zero" build/edit-study/new/bin/c100 \
     --source build/edit-study/source.c100 --samples 10 >build/edit-study/phases.json
 ```
+
+## Follow-up study of checked token and instruction copies
+
+This comparison starts at `d1435d0` with shifted-body reuse already
+enabled. Both versions checked 46 functions and reused 1,988 bodies per
+edit on the same 0.137 source. In `930ba5f`, the compiler copies the
+overlapping part of each checked body, moves it in the direction that
+preserves unread tokens and restores the remaining edge from the old
+image. When instruction positions stay fixed it rebases source sites
+and token operands in place. It still remaps declarations, record
+types, fields and call edges.
+
+### Reload through first interpreted answer
+
+| Edit | d1435d0 p50 / p95 ms | 930ba5f p50 / p95 ms | Faster pairs | Session CPU seconds before / after |
+| --- | ---: | ---: | ---: | ---: |
+| Parentheses | 362.2 / 620.8 | 305.5 / 673.4 | 14 of 21 | 7.59 / 6.80 |
+| Longer | 309.1 / 524.8 | 314.0 / 464.2 | 11 of 21 | 6.50 / 5.96 |
+| Literal | 220.2 / 281.7 | 209.9 / 311.2 | 13 of 21 | 4.86 / 4.98 |
+
+The parentheses edit used 10.4% less session CPU and its median fell
+15.7%. Its p95 increased. Longer edits used 8.2% less CPU with a slightly
+higher median. Literal edits used 2.4% more CPU. Both builds checked
+every answer and retained the last callable revision after rejecting
+an unknown name. CPU includes cold startup, two warmups, all 21 measured
+edits, the rejected edit and reaped workers.
+
+### Where the time went
+
+These are elapsed means in ms per edit from separate benchmark processes.
+The first two columns measure relocation inside the body phase. The
+remaining columns show other work in `930ba5f`. The checking column
+includes body setup and excludes reference resolution and relocation.
+
+| Edit | Relocate before | Relocate after | Lex after | Declarations after | Check after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parentheses | 81.5 | 44.5 | 43.6 | 50.6 | 54.9 |
+| Longer | 58.4 | 37.1 | 46.1 | 51.4 | 57.1 |
+| Literal | 30.3 | 25.8 | 35.7 | 64.7 | 61.2 |
+
+For parentheses the relocation mean fell 45%. The remaining body checks,
+declaration passes and lexing together averaged another 149.1 ms.
+Concurrent release jobs shared the four-CPU Linux x86-64 host. Wall
+times varied even in unchanged phases. Compare versions within this
+run. The earlier study used different builds and ran under different
+load. These results cover the interpreter only.
+
+### Reproduce the copy study
+
+Use the standalone installation at `d1435d0` as `base`, LLVM 19.1.7
+and GNU ld 2.44. The candidate compiler must regenerate the same LLVM
+before benchmarking. The source and both compiler hashes appear in each
+paired JSON result. Use the repository checkout containing `930ba5f`.
+
+```sh
+set -eu
+study=build/copy-study
+mkdir -p "$study"
+git show 0c3317f:compiler/seed.c100 >"$study/source.c100"
+git show 930ba5f:compiler/seed.c100 >"$study/candidate.c100"
+cp -R "$base" "$study/new"
+before="$base/bin/c100-ir"
+after="$study/new/bin/c100-ir"
+"$before" --compiler <"$study/candidate.c100" >"$study/new.ll"
+llc -filetype=obj -O=2 -o "$study/new.o" - <"$study/new.ll"
+ld -static -e _start --build-id=none --fatal-warnings -o "$after" "$study/new.o"
+"$after" --compiler <"$study/candidate.c100" | cmp - "$study/new.ll"
+for edit in parentheses longer literal
+do
+    python3 bench/live-compiler.py "$before" "$after" "$study/source.c100" \
+        --edit "$edit" --reuse-both --rounds 21 >"$study/$edit.json"
+done
+PYTHONPATH=bench python3 - "$base" "$study" >"$study/phases.json" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+from compiler_edits import EDITS, ORIGINAL, validate
+base, study = map(Path, sys.argv[1:])
+pairs = [(edit, root) for edit in ("parentheses", "longer", "literal")
+         for root in (base, study/"new")]
+rows = []
+for edit, root in pairs + pairs[::-1]:
+    raw = subprocess.check_output([root/"bin/c100", "bench", study/"source.c100",
+        "--replace", ORIGINAL, EDITS[edit], "--samples", "8", "--warmup", "2",
+        "--call", "digit", "48"])
+    row = json.loads(raw)
+    assert validate(row, "standalone-vm", 8) == 2034
+    assert row["reused"] == [1988]*8
+    rows.append(dict(edit=edit, build=str(root), **row))
+print(json.dumps(rows, indent=2))
+PY
+```
+
+Sum each matching pair of phase totals in microseconds and divide by
+16,000 to obtain ms per edit. Use `body_totals_us` for relocation
+and checking and `phase_totals_us` for lexing and declarations.
