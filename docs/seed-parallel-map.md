@@ -262,6 +262,12 @@ Failure still traps at the map's source span before any output changes.
 
 The serial path and both process modes use the same claim loop. Each
 worker has a private stack-local description of its job and buffers.
+The serial branch allocates a separate stack counter. No child receives
+its address. Only the calling process increments it, so the serial claim
+callback uses a plain load and store even when a pool is idle. Both
+process backends retain atomic fetch-add on the shared counter. All
+paths keep the same atomic stop and record publication on cancellation.
+
 A claim returns a zero-extended 32-bit index. Exhaustion and claims with
 the stop bit set both finish the loop. A worker always executes an index
 it has already claimed, even after a different worker fails. This lets
