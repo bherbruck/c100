@@ -1117,6 +1117,7 @@ proof_snapshot() {
 # never substitute a passing check or a different failure for the original.
 proof_recheck() {
     detail_kind=$1
+    detail_origin=$2
     detail_name=
     if [ "$1" = 7 ]; then
         if [ -n "$cache_path" ]; then detail_kind=9; fi
@@ -1129,12 +1130,16 @@ proof_recheck() {
         cat "$work/proof.err" && printf '\000' || return 2
     result=0
     compile --check-json "$detail_kind" "$proof_source" "$root" "$bin/.." "$@" || result=$?
-    printf '\000%s\000+' "$result"
+    if [ "$result" = 0 ] && [ "$detail_origin" = inventory ]; then
+        printf '\0000\000I' && cat "$work/inventory" && printf '\000+'
+    else
+        printf '\000%s\000+' "$result"
+    fi
 }
 proof_failure() {
     if [ "$1" = 1 ] && [ -s "$work/proof.err" ]; then
         receipt=0
-        proof_recheck "$2" | "$bin/c100-plan" --interpret || receipt=$?
+        proof_recheck "$2" "${3:-}" | "$bin/c100-plan" --interpret || receipt=$?
         case $receipt in
             0) exit 1 ;;
             3) exit 2 ;; # Matched artifact-size failure.
@@ -1460,7 +1465,7 @@ certificate_input() {
         exit 1
     fi
     if [ "$result" != 0 ]; then
-        if [ -n "$issue_json" ]; then proof_failure "$result" 5; fi
+        if [ -n "$issue_json" ]; then proof_failure "$result" 5 inventory; fi
         cat "$work/proof.err" >&2
         exit "$result"
     fi
@@ -2433,7 +2438,7 @@ perform() {
                     102) mode=--inventory-expired-locked ;;
                 esac
                 compile "$mode" 0 "$proof_source" "$root" "$bin/.." > "$work/inventory" 2> "$work/proof.err" ||
-                    proof_failure "$?" 5
+                    proof_failure "$?" 5 inventory
                 cat "$work/inventory" ;;
             60)
                 if [ -n "$strict_certificate" ]; then
