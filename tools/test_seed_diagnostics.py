@@ -1681,6 +1681,33 @@ def freestanding(cli, zero):
             source.write_text("module sample; " + body)
             compare(source, *flags, code=code)
 
+        # A program without an entry still needs body checking. Both
+        # raw emitters must discard the earlier valid helper on failure.
+        for target, mode in zip(targets, ("--transform", "--transform-aarch64")):
+            for body, code in (
+                ("i32 f(){return missing;}", "E0301"),
+                ("i32 f(){return true;}", "E0400"),
+                ("i32 f(){i32 value=;return 0;}", "E0100"),
+                ("i32 f(){i32 value=9223372036854775807;return value;}", "E0401"),
+                ("T id<T>(T x){return x;}i32 f(){return id::<i32>(false);}", "E0400"),
+                ("i32 f(){return answer();}", "E0301"),
+            ):
+                source.write_text("module sample; i32 answer(){return 42;}" + body)
+                report = compare(source, *flags, "--target", target, code=code)
+                d, = report["diagnostics"]
+                if "missing" in body:
+                    assert source.read_bytes()[d["start"]:d["end"]] == b"missing"
+                raw = subprocess.run([cli.with_name("c100-ir"), mode], input=source.read_bytes(),
+                                     capture_output=True, timeout=15, env={"PATH": ""})
+                assert raw.returncode == 1 and not raw.stdout, (mode, body, raw.stdout[:160])
+                assert raw.stderr == f"{code} at [{d['start']},{d['end']})\n".encode(), raw.stderr
+            dep.write_text("module helper; pub i32 n(){return undefined;}")
+            source.write_text("module sample; import helper; i32 lib(){return helper.n();}")
+            report = compare(source, *flags, "--root", root, "--target", target, code="E0301")
+            d, = report["diagnostics"]
+            assert d["file"] == str(dep) and dep.read_bytes()[d["start"]:d["end"]] == b"undefined"
+            dep.write_text(valid)
+
         main = "i32 main(){return -17;}"
         reader = "pub i32 bytes_main(slice<u8> data){return 1;}"
         transform = "pub i32 transform_main(slice<u8> a,slice_mut<u8> b){return 2;}"
