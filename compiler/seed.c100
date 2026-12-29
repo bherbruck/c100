@@ -32479,11 +32479,11 @@ void callbackSignature(i32 s, bool check) {
                 if (syntaxName(peek())) { advance(); }
                 ownershipFailure(RES_STORAGE, start(first), finish(at() - 1));
             }
-            // Synchronous signatures carry the exact access mode. The
-            // ordinary argument checker enforces moves, loan conflicts
-            // and nonescaping fn_ref arguments at every indirect call.
-            bool sync=kind(begin)==FN || kind(begin)==REF_SIG;
-            if (!dataType(input) && !(sync && (input<0 || pointer(input)))) {
+            // A thin callback is a copyable value, including a task
+            // constructor. Its nested signature does not carry a live
+            // borrow. Only synchronous calls can receive an actual loan,
+            // owner or fn_ref, as checked above.
+            if (!dataType(input) && input>=0 && !pointer(input)) {
                 reject(400,first);
             }
             count = count + 1;
@@ -32500,7 +32500,6 @@ void callbackSignature(i32 s, bool check) {
     i32 resultStart = at();
     i32 ty = readResult(slotType);
     if (interpreting() && ty != VOID) { vmType(ty,resultStart); }
-    if (ty < 0 && !callbackRef(ty) && kind(begin)!=FN && kind(begin)!=REF_SIG) { reject(400,resultStart); }
     i32 flags = promises();
     // A synchronous callback may require an already checked total
     // source. checkEffects enforces this for every conversion. This
