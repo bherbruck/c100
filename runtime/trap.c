@@ -47,6 +47,9 @@ static void release(Machine *m, Block **list, Block *p) {
 }
 
 void rt_clear(Machine *m) {
+    PairWait *pending = rt_pending_pair(m);
+    m->root = NULL;
+    if (pending) pending->retire(pending);
     if (m->input<0 || m->input>=3) {
         close(m->input<0 ? -1-m->input : m->input);
         m->input = 0;
@@ -87,6 +90,7 @@ void rt_release(Machine *m, uint64_t mark) {
 static uint64_t serial_batch(Machine *m, MapJob job, MapJob second, const uint64_t *args,
                              uint64_t s, uint64_t e, int cancellable) {
     if (!job || !map_arguments(args)) rt_fail(m,BOUNDS,s,e);
+    if (rt_pending_pair(m)) rt_fail(m,ALLOCATION,s,e);
     uint64_t count=args[1];
     if (!count) return 0;
     const uint64_t *src=(const uint64_t *)(uintptr_t)args[0];

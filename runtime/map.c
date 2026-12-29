@@ -1,8 +1,10 @@
-/* Linux hosted parallel_map. No scheduler, task, or live image is shared
- * across these synchronous worker calls. */
+/* Linux hosted parallel_map. Only the owner accesses scheduler state.
+ * The private async pair copies both inputs before launching any job. */
 #define _POSIX_C_SOURCE 200809L
 #include "map.h"
 #include <pthread.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,12 +12,13 @@ typedef struct {
     MapJob job, second;
     const uint64_t *input;
     uint64_t *staged;
-    size_t count, next, failed, running;
+    size_t count, next, failed, running, started;
     unsigned caller_depth;
     int trap, cancellable;
     uint64_t start, end;
     pthread_mutex_t gate;
     pthread_cond_t done;
+    int *notify;
 } Map;
 
 /* Keep the Machine in the caller, outside the scope of setjmp. A trapped
@@ -57,13 +60,20 @@ static void *work(void *arg) {
         rt_clear(&m);
         pthread_mutex_lock(&map->gate);
     }
-    if (!--map->running) pthread_cond_signal(&map->done);
+    if (!--map->running) {
+        /* No signal bytes and no SIGPIPE. The owner sees POLLHUP only
+         * after both workers have released their private machines. */
+        if (map->notify) {
+            close(*map->notify);
+            *map->notify = -1;
+        }
+        pthread_cond_signal(&map->done);
+    }
     pthread_mutex_unlock(&map->gate);
     return NULL;
 }
 
-static int launch(Map *map, size_t width) {
-    pthread_t threads[C100_MAP_MAX_WORKERS];
+static int start(Map *map, size_t width, pthread_t *threads) {
     pthread_attr_t attr;
     int error = pthread_attr_init(&attr);
     if (error) return error;
@@ -78,7 +88,14 @@ static int launch(Map *map, size_t width) {
     }
     pthread_attr_destroy(&attr);
     if (error) map->trap = ALLOCATION;
-    map->running = started;
+    map->started = map->running = started;
+    pthread_mutex_unlock(&map->gate);
+    return error;
+}
+
+static int drain(Map *map, pthread_t *threads, size_t started) {
+    int error = 0;
+    pthread_mutex_lock(&map->gate);
     /* Establish the last worker's release of our stack and borrowed
      * buffers even if a subsequent pthread_join unexpectedly fails. */
     while (map->running) pthread_cond_wait(&map->done, &map->gate);
@@ -93,9 +110,93 @@ static int launch(Map *map, size_t width) {
     return error;
 }
 
+static int launch(Map *map, size_t width) {
+    pthread_t threads[C100_MAP_MAX_WORKERS];
+    int error = start(map,width,threads);
+    int failure = drain(map,threads,map->started);
+    return error ? error : failure;
+}
+
+typedef struct {
+    PairWait wait;
+    Map map;
+    uint64_t input[2], stage[2];
+    pthread_t threads[2];
+    int writer, prior;
+} Pair;
+
+static PairOutcome retire(PairWait *wait) {
+    Pair *pair = (Pair *)wait;
+    Map *map = &pair->map;
+    int error = drain(map,pair->threads,map->started);
+    pthread_cond_destroy(&map->done);
+    pthread_mutex_destroy(&map->gate);
+    if (pair->writer>=0) close(pair->writer);
+    close(wait->fd);
+    PairOutcome result = {{0},wait->start,wait->end,0};
+    if (error) result.trap = ALLOCATION;
+    else if (map->trap) {
+        result.trap = map->trap;
+        result.start = map->start;
+        result.end = map->end;
+    } else memcpy(result.cells,pair->stage,sizeof pair->stage);
+    int prior = pair->prior;
+    free(pair);
+    pthread_setcancelstate(prior,NULL);
+    return result;
+}
+
+/* Launch failure never releases a partial team into user code. Keep
+ * POSIX cancellation disabled on this dispatcher until retirement, as
+ * in the synchronous path. C100 task cancellation remains cooperative. */
+PairWait *rt_pair_threads(unsigned depth, MapJob first, MapJob second, uint64_t a, uint64_t b) {
+    if (!first || !second || depth>512) return NULL;
+    int prior;
+    if (pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&prior)) return NULL;
+    int channel[2];
+    if (socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,channel)) goto failed;
+    /* Never turn an unopened standard stream into a completion channel. */
+    if (channel[0]<3 || channel[1]<3) goto discard;
+    Pair *pair = calloc(1,sizeof *pair);
+    if (!pair) goto discard;
+    pair->wait.fd = channel[0];
+    pair->wait.retire = retire;
+    pair->writer = channel[1];
+    pair->prior = prior;
+    pair->input[0] = a;
+    pair->input[1] = b;
+    Map *map = &pair->map;
+    map->job = first;
+    map->second = second;
+    map->caller_depth = depth;
+    map->count = map->failed = 2;
+    map->input = pair->input;
+    map->staged = pair->stage;
+    map->notify = &pair->writer;
+    if (pthread_mutex_init(&map->gate,NULL)) goto release;
+    if (pthread_cond_init(&map->done,NULL)) {
+        pthread_mutex_destroy(&map->gate);
+        goto release;
+    }
+    if (start(map,2,pair->threads)) {
+        retire(&pair->wait);
+        return NULL;
+    }
+    return &pair->wait;
+release:
+    free(pair);
+discard:
+    close(channel[0]);
+    close(channel[1]);
+failed:
+    pthread_setcancelstate(prior,NULL);
+    return NULL;
+}
+
 static uint64_t batch(Machine *m, MapJob job, MapJob second, const uint64_t *args,
                       uint64_t start, uint64_t end, int cancellable) {
     if (!job || !map_arguments(args)) rt_fail(m, BOUNDS, start, end);
+    if (rt_pending_pair(m)) rt_fail(m,ALLOCATION,start,end);
     if (!args[1]) return 0;
     size_t count = args[1], width = args[4] < count ? args[4] : count;
     size_t bytes = count * sizeof(uint64_t);

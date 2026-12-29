@@ -190,6 +190,8 @@ i32 main(){
         live(["--native","--llvm-lib",os.environ["C100_LLVM_LIB"]])
     check_paths("module shadow;void parallel_map(i32 a){#check(a==3);}"
                 "i32 main(){parallel_map(3);return 0;}")
+    from test_seed_parallel_map import hosted_pair
+    hosted_pair(CC, exe.parent, False)
     # Force launch and staging failures in the actual worker library.
     run(os.environ.get("CC","cc"),"-std=c99","-O2","-pthread","-Iruntime",
         "-DC100_SHARED","-DMAP_INJECT","-Wl,--wrap=calloc,--wrap=pthread_create,--wrap=pthread_join",

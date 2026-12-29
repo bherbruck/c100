@@ -1062,6 +1062,7 @@
 - tools/test_package.py
 - tools/test_package_gzip.py
 - tools/test_packed.py
+- tools/test_pair_wait.c
 - tools/test_parallel.c
 - tools/test_parallel.py
 - tools/test_parallel_map.py

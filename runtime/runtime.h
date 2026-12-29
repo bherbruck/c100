@@ -29,6 +29,42 @@ typedef struct {
     uint64_t start, end;
 } Machine;
 
+/* A private nonblocking join has no pointer into the caller's frame.
+ * The worker adapter returns two copied cells or one ordered trap. */
+typedef void (*MapJob)(Machine *, uint64_t *result, uint64_t *args);
+typedef struct {
+    uint64_t cells[2], start, end;
+    int trap;
+} PairOutcome;
+typedef struct PairWait {
+    Task *owner;
+    int fd, ready;
+    uint64_t start, end;
+    PairOutcome (*retire)(struct PairWait *);
+} PairWait;
+typedef PairWait *(*PairFactory)(unsigned, MapJob, MapJob, uint64_t, uint64_t);
+
+typedef void (*Poll)(Machine *, uint64_t *out, uint64_t *cells);
+/* The root can never have a parent. Its otherwise unused destination
+ * owns at most one pending pair. Keep the task and Machine layouts and
+ * charges unchanged. The trap runtime must be able to drain the pair
+ * before discarding frames, including in builds without a task object. */
+struct Task {
+    Task *next, *parent;
+    Poll poll;
+    unsigned state;
+    unsigned fn, pc, resultsize;
+    uint64_t number, wake, read_start, read_end;
+    union { uint64_t *destination; PairWait *pair; } sink;
+    uint64_t *read;
+    int cancelled;
+    uint64_t cells[]; /* result followed by persistent local slots */
+};
+
+static inline PairWait *rt_pending_pair(Machine *m) {
+    return m->root ? m->root->sink.pair : NULL;
+}
+
 void rt_tick(Machine *, uint64_t, uint64_t);
 void rt_clear(Machine *);
 #if defined(__GNUC__) || defined(__clang__)

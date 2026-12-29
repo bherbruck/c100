@@ -325,6 +325,9 @@ static inline uint64_t *c100_map_cells(const void *input, size_t a, size_t size_
                                        int start, int end) {
     if (a != b || a > C100_MAP_MAX_JOBS || !width || width > C100_MAP_MAX_WORKERS)
         trap(BOUNDS, start, end);
+#ifdef C100_ASYNC
+    if (c100_machine && rt_pending_pair(c100_machine)) trap(ALLOCATION, start, end);
+#endif
     if (!a) return NULL;
     uintptr_t x = (uintptr_t)input, y = (uintptr_t)output;
     if (!x || !y || x > UINTPTR_MAX - a*size_a || y > UINTPTR_MAX - b*size_b ||

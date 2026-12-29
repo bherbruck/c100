@@ -842,9 +842,39 @@ def installed(src, out):
     run(out, env=NO_TOOLS)
 
 
+def hosted_pair(cc, folder, staged):
+    """Run the private scheduler against the actual generated worker ABI."""
+    sample = ROOT / "tests/parallel/cpu_pair.c100"
+    compiler = os.environ.get("C100_CLANG") or "clang"
+    obj, exe = folder / "workers.o", folder / "pair-wait"
+    if staged:
+        unit = folder / "workers.c"
+        code, _ = run(cc, "emit-c", sample, "--async", "pair")
+        assert code.count(b"C100_MAP_JOB(") == 2 and b"C100_PAIR_CALL(77,88," in code
+        unit.write_bytes(code)
+        flags = ["-DC100_ASYNC", "-DC100_MAP", "-Iruntime", "-include", "compiler/seed_rt.h",
+                 "-Dc100_job_77=checked_first", "-Dc100_job_88=checked_second"]
+    else:
+        unit, src = folder / "workers.ll", folder / "workers.c100"
+        src.write_bytes(sample.read_bytes() + b"\ni32 main(){return 0;}\n")
+        code, _ = run(cc, "llvm", src)
+        assert code.count(b"call void @rt_parallel_pair(") == 1
+        unit.write_bytes(code + b"\n@checked_first = alias void (ptr,ptr,ptr), ptr @f1\n"
+                        b"@checked_second = alias void (ptr,ptr,ptr), ptr @f2\n")
+        flags = []
+    for opt in ("-O0", "-O2"):
+        run(compiler, opt, *flags, "-c", unit, "-o", obj)
+        run(compiler, opt, "-std=c99", "-pthread", "-Iruntime", "-DC100_SHARED",
+            "-Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=poll",
+            "runtime/map.c", "runtime/trap.c", "runtime/task.c", "tools/test_pair_wait.c",
+            obj, "-lm", "-o", exe)
+        assert b"timer, cancellation and drain passed" in run(exe)[0]
+
+
 def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed map ") as tmp:
         src, out = Path(tmp) / "job.c100", Path(tmp) / "exe"
+        hosted_pair(SEEDS[-1], Path(tmp), True)
         sibling_intervals(src)
         for _, text, expected in depth_cases():
             if isinstance(expected, int):
