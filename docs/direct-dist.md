@@ -4476,9 +4476,13 @@ the guard in the test executable. `--test-case` selects the guard on
 the project compiler paths used by the other suites. Ordinary builds
 stay unchanged.
 
-The Linux startup adapter restores the default alarm and file-size
-signal handlers, unblocks both signals and sets the file limit in
-the child. The limit applies to the regular output files used for
+The checked C100 `startProcess` policy consumes an approved
+`--test-case` prefix once. It arms the interpreter fixture or selects
+native test emission before dispatching the remaining arguments.
+The [shared fixture policy](seed-parallel-map.md) uses the Linux
+adapter to restore the default alarm and file-size signal handlers,
+unblock both signals and set the file limit in the child.
+The limit applies to the regular output files used for
 manifest results. It does not bound pipes, compiler IR, LLVM or
 linker processes. Use only trusted local inputs.
 
