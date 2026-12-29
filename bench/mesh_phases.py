@@ -7,8 +7,8 @@ import json
 import os
 from pathlib import Path
 from random import Random
-import subprocess
 import resource
+import subprocess
 import sys
 import tempfile
 
@@ -32,12 +32,12 @@ def subviews(src):
     return src
 
 
-def compile_variants(folder, compiler):
+def compile_variants(folder, compiler, words=None):
     src = Path(mesh.__file__).resolve().parent
     source = (src / "mesh.c100").read_text()
 
-    def optimize(text):
-        raw = run(compiler, "--c-api", data=text.encode())
+    def optimize(text, stream=compiler):
+        raw = run(stream, "--c-api", data=text.encode())
         return run("opt", "-passes=default<O2>", "-S", "-o", "-", "-", data=raw)
 
     opt = optimize(source)
@@ -61,25 +61,34 @@ __attribute__((visibility("hidden"))) void mark(int i) {
     slots[i] = t.tv_sec * UINT64_C(1000000000) + t.tv_nsec;
 }
 """)
+    modules = {"full": (opt, [255, 268, 642, 732, 764, 1041, 1112, 389, 390])}
+    if words:
+        bulk = optimize(source, words)
+        if sha256(bulk).hexdigest() != "b222216e31911b67dcfbf8e0ef6bea672329e3c0d586eec65963addad70de9e1":
+            raise ValueError("Unexpected LLVM module for word copies")
+        modules["words"] = (bulk, [255, 268, 390, 482, 514, 792, 863, 290, 291])
     funcs = {}
     for probes in (False, True):
         label = "_probes" if probes else ""
         helpers = [marker] if probes else []
-        lines = opt.decode().splitlines(keepends=True)
-        if probes:
-            # Boundaries before mmap, execution, preflight, faces, area,
-            # extrema, publication, munmap, and after munmap, respectively.
-            for point, line in enumerate([255, 268, 642, 732, 764, 1041, 1112, 389, 390]):
-                lines[line - 1] = f"  call void @mark(i32 {point})\n" + lines[line - 1]
-            lines.append("\ndeclare void @mark(i32) nounwind\n")
-        obj = folder / "solve.o"
-        run("llc", "-filetype=obj", "-O=2", "-relocation-model=pic", "-o", obj, "-",
-            data="".join(lines).encode())
-        full = folder / ("full" + label + ".so")
-        if probes:
-            run("cc", "-O2", "-fPIC", "-shared", "-Wl,-z,defs", obj, *helpers, "-o", full)
-        else:
-            run("ld", "-shared", "-z", "defs", obj, "-o", full)
+        targets = []
+        for name, (ir, positions) in modules.items():
+            lines = ir.decode().splitlines(keepends=True)
+            if probes:
+                # Boundaries before mmap, execution, preflight, faces, area,
+                # extrema, publication, munmap, and after munmap, respectively.
+                for point, line in enumerate(positions):
+                    lines[line - 1] = f"  call void @mark(i32 {point})\n" + lines[line - 1]
+                lines.append("\ndeclare void @mark(i32) nounwind\n")
+            obj = folder / "solve.o"
+            run("llc", "-filetype=obj", "-O=2", "-relocation-model=pic", "-o", obj, "-",
+                data="".join(lines).encode())
+            full = folder / (name + label + ".so")
+            if probes:
+                run("cc", "-O2", "-fPIC", "-shared", "-Wl,-z,defs", obj, *helpers, "-o", full)
+            else:
+                run("ld", "-shared", "-z", "defs", obj, "-o", full)
+            targets.append((name, full))
 
         lines = control.decode().splitlines(keepends=True)
         if probes:
@@ -90,9 +99,11 @@ __attribute__((visibility("hidden"))) void mark(int i) {
         run("cc", "-std=c17", "-O3", "-DMESH_VIEWS", "-ffp-contract=off", "-fno-fast-math",
             "-fPIC", "-shared", "-x", "c", "-", *helpers, "-o", c17,
             data="".join(lines).encode())
-        for tag, lib in [("full", full), ("C17", c17)]:
+        for tag, lib in [*targets, ("C17", c17)]:
             slots = (ct.c_uint64 * 9).in_dll(ct.CDLL(str(lib)), "slots") if probes else None
-            funcs[tag + label] = (views.load(lib, tag), slots)
+            funcs[tag + label] = (views.load(lib, "C17" if tag == "C17" else "full"), slots)
+    if words:
+        return funcs
     lib = folder / "subviews.so"
     run("llc", "-filetype=obj", "-O=2", "-relocation-model=pic", "-o", obj, "-", data=variant)
     run("ld", "-shared", "-z", "defs", obj, "-o", lib)
@@ -163,11 +174,14 @@ def study(funcs):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stream", type=Path, required=True)
+    parser.add_argument("--words", type=Path, help="compare 64-bit word copies instead of subviews")
     parser.add_argument("--cpu", type=int, required=True)
     args = parser.parse_args()
     os.sched_setaffinity(0, {args.cpu})
     with tempfile.TemporaryDirectory() as directory:
-        result = study(compile_variants(Path(directory), args.stream.resolve()))
+        result = study(compile_variants(Path(directory), args.stream.resolve(), args.words and args.words.resolve()))
+    if args.words:
+        result["words_sha256"] = sha256(args.words.read_bytes()).hexdigest()
     result["cpu"] = args.cpu
     result["stream_sha256"] = sha256(args.stream.read_bytes()).hexdigest()
     result["versions"] = {name: run(name, "--version").decode().strip().splitlines()[0]

@@ -100,6 +100,15 @@ private copies. The wrapper writes mutable elements and the result
 back only after a successful call.
 See [caller responsibilities and status codes](c-api.md#records-and-borrowed-views).
 
+For direct Linux x86-64 exports, `i64`, `u64`, `isize`, `usize` and
+`f64` arrays use exactly one eight-byte word per element in both
+layouts. The adapter uses [`rep movsq`](../bench/mesh-words.md) to
+copy these views in either direction. The System V ABI requires the
+direction flag clear. Each transfer pairs a caller range with fresh
+private storage, so no transfer overlaps itself. Shared inputs still
+receive separate copies. Zero count reads and writes no data. Narrow
+scalars and padded records keep their typed transfers.
+
 Direct exports exclude returned views and array, nested and tagged
 fields. The direct library profile excludes C100 allocation, arenas,
 parallel maps, async tasks and foreign imports throughout the graph.

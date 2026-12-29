@@ -41376,7 +41376,22 @@ bool irExportCapture(i32 s,i32 ty,i32 count) {
     return dense;
 }
 
-// Reuse the C-import copy loops. For an export, %buf is the caller's
+// SysV AMD64 requires DF clear. The validated count fits RCX. A fresh
+// private mapping cannot overlap any live caller object, even when
+// shared views overlap each other. Zero count never dereferences either
+// address. Transfer raw bits, including signaling NaNs and signed zero.
+void irExportWords(i32 i, i32 base, bool stage) {
+    i32 done=irFresh();
+    irDef(done);
+    /* call { ptr, ptr, i64 } asm sideeffect "rep movsq */ irText6(8421876275737211107,7584259234922501746,2367713671232625206,7191011887813309683,8059899096263594100,1866230);
+    /* ", "={di},={si},={cx},0,1,2,~{memory}"(ptr  */ irText5(9066753047195555362,8897621851266539180,3627866528933706851,8783637128996126508,144685872583037);
+    if (stage) { irRef(base); } else { /* %buf */ irText(215839013); irNum(i); }
+    /* , ptr  */ irText(1130358378540);
+    if (stage) { /* %buf */ irText(215839013); irNum(i); } else { irRef(base); }
+    /* , i64 %len */ irText2(7338779434106376236,110); irNum(i); /* )\n */ irText(1321);
+}
+
+// Reuse the C-import copy loops for other layouts. For an export, %buf is the caller's
 // storage and %p is the private descriptor passed to the checked body.
 // Even byte views are charged a full cell per element, as in C11.
 void irApiView(i32 field, i32 k, i32 i, bool stage) {
@@ -41392,7 +41407,10 @@ void irApiView(i32 field, i32 k, i32 i, bool stage) {
     i32 part = irFresh();
     irDef(part); /* insertvalue { ptr, i64 } poison, ptr  */ irText5(7837349287611397993,3235224462893265653,8061588374148723872,8280361607685208553,32); irRef(base); /* , 0\n */ irText(21762092);
     /* %p */ irText(14373); irNum(i); /*  = insertvalue { ptr, i64 }  */ irText4(8423305386905837216,8089007017349034230,9025444235348490612,32); irRef(part); /* , i64 %len */ irText2(7338779434106376236,110); irNum(i); /* , 1\n */ irText(21778476);
-    irImportCopy(i,element(k),stage);
+    i32 ty=element(k);
+    if (ty==I64 || ty==U64 || ty==ISIZE || ty==USIZE || ty==F64) {
+        irExportWords(i,base,stage);
+    } else { irImportCopy(i,ty,stage); }
 }
 
 // Share the typed call and output store sequences with the no-view path.
