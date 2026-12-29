@@ -58,6 +58,14 @@ arithmetic expression determines the precision. An all-literal
 intrinsic defaults to `f64`. A later operand of another precision
 still needs an explicit conversion.
 
+A direct constructor followed by `?` needs an expected payload type.
+In an `Option<i32>` function, `f32 x=abs(Some(-2.0)?);` supplies `f32`
+through `abs` to the payload. The same applies to `fma` and to elements
+of a typed scalar array. Neither `auto` nor `finite` supplies a width
+to such a first operand. Propagation checks the variant family and
+error type, rejects live owners on the failure edge, and runs return
+contracts before leaving the function.
+
 The converter accepts at most 1,200 bytes of unsigned spelling and an
 explicit exponent magnitude up to 4,096. It extracts bits from an exact
 integer ratio and rounds once to nearest, ties to even. Overflow can
