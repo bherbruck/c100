@@ -52,6 +52,7 @@ def fixtures():
            "auto v=*p;free(p);return 42;}"), 42
     yield PACKED, 42
     yield scalar.IMMEDIATE, 42
+    yield objects.IMMEDIATE, 42
     yield scalar.IMMEDIATE_TRAP, b"T0006"
     yield scalar.THIN_HEAP, 42
     yield scalar.THIN_LOANS, 42

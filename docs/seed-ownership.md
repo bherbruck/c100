@@ -519,14 +519,21 @@ argument gets the previous value before the second argument borrows
 the call and prevents a read of `x`. The same checks apply to a scalar
 field or array element. For example, `*(&rows[next()].value)` evaluates
 the subscript once and checks its bounds before reading the field.
+
+An immediate read can also copy a record or a one-dimensional array.
+For a record, `(&row).data` and `(*(&row)).data` read the same field.
+In `(*(&row.data))[index()]` the compiler computes the address once
+before the call, then checks the index and reads the element. An
+index can modify the underlying data through an exclusive loan. The
+owner must stay live until the element has been read.
 To write, use a named mutable pointer. A temporary such as `*(&mut x)`
 is not a writable place.
 
 ## Limits and checks
 
-- Use a named pointer for field and element access. The seed rejects
-  temporary pointer roots such as `(&*p).field` and views of temporary
-  aggregate values. Bind a slice before taking a narrower subview.
+- Use a named pointer to reborrow a field or element or to form a view.
+  The seed rejects views of temporary aggregate values. Bind a slice
+  before taking a narrower subview.
   The borrowed value must be a supported scalar, enum, thin function,
   struct, fixed array, `Option` or `Result`. Pointers to entire arrays
   support scalar, enum or struct elements. Individual thin callback
