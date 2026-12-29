@@ -821,6 +821,12 @@ i32 batchSummary(bool matrix) {
     i32 count=natural(2,p);
     if (count<1 || count>4096 || io_read(p)!=0) { return 2; }
     if (matrix) { count=count*3; }
+    return batchOutcomes(count,p,0);
+}
+
+// Project tests append the same statuses after their paired graph
+// probes. A test cannot pass on a graph that failed to resolve.
+i32 batchOutcomes(i32 count,i32 p,i32 width) {
     i32 errors=0;
     i32 failed=0;
     i32 i=0;
@@ -829,6 +835,10 @@ i32 batchSummary(bool matrix) {
         p=endDigits(start);
         i32 status=natural(start,p);
         if (status<0 || status>255 || io_read(p)!=32) { return 2; }
+        if (width>0 && status==0) {
+            i32 root=io_get(2,i)-width;
+            if (scheduleText(root,101455920)!=root+4) { return 2; }
+        }
         i32 kind=batchClass(status);
         if (kind==2) { errors=errors+1; }
         if (kind==1) { failed=failed+1; }
@@ -2885,9 +2895,16 @@ struct RootList { i32 count; i32 bank; i32 next; };
 // passes (at most 746 bytes per root), the narrow one a sorted LF
 // list. Keep receipt names in bank 2, independent of the merge runs.
 // A broken producer must never leave a successful prefix on the screen.
-i32 suiteResults() {
+// NUL J uses probe modes on both passes. Its first pass contains
+// names without check verdicts. Test statuses follow the final raw
+// listing, so a listing alone can never authorize a test summary.
+i32 suiteResults(bool testing) {
     i32 mode=io_read(2);
-    if (mode!=42 && mode!=43) { return 2; }
+    if (testing) {
+        if (mode!=40 && mode!=41) { return 2; }
+    } else {
+        if (mode!=42 && mode!=43) { return 2; }
+    }
     i32 width=suiteWidth(mode);
     i32 p=endDigits(3);
     i32 n=natural(3,p);
@@ -2899,11 +2916,13 @@ i32 suiteResults() {
     while (i<n) {
         if (!suiteFields(p,p+width)) { return 2; }
         p=p+width;
-        i32 status=io_read(p);
-        if (status==48 && scheduleText(p-width,101455920)!=p-width+4) { return 2; }
-        if (status!=48 && status!=49) { return 2; }
-        if (status==49) { failures=failures+1; }
-        p=p+1;
+        if (!testing) {
+            i32 status=io_read(p);
+            if (status==48 && scheduleText(p-width,101455920)!=p-width+4) { return 2; }
+            if (status!=48 && status!=49) { return 2; }
+            if (status==49) { failures=failures+1; }
+            p=p+1;
+        }
         i32 end=limit(p);
         if (!suiteName(p,end) || (i!=0 && !earlier(last,p))) { return 2; }
         i32 saved=io_set(2,i,p);
@@ -2915,7 +2934,8 @@ i32 suiteResults() {
     p=p+1;
     i=0;
     while (i<n) {
-        i32 stop=io_get(2,i)-1;
+        i32 stop=io_get(2,i);
+        if (!testing) { stop=stop-1; }
         if (!sameRange(stop-width,stop,p)) { return 2; }
         p=p+width;
         i=i+1;
@@ -2924,13 +2944,15 @@ i32 suiteResults() {
     p=p+1;
     if (io_mode()==127) {
         RootList fresh=sortedRoots(p,0);
-        if (fresh.count!=n || io_read(fresh.next)!= -1) { return 2; }
+        if (fresh.count!=n) { return 2; }
         i=0;
         while (i<n) {
             i32 start=io_get(2,i);
             if (!sameRange(start,limit(start)+1,io_get(fresh.bank,i))) { return 2; }
             i=i+1;
         }
+        if (testing) { return batchOutcomes(n,fresh.next-1,width); }
+        if (io_read(fresh.next)!= -1) { return 2; }
     } else {
         i=0;
         while (i<n) {
@@ -3108,7 +3130,7 @@ const i32 PROJECT_SERVE_WATCH = 173;
 // their terminator, leaving room for a full 4 MiB source listing.
 i32 projectInventory(i32 role) {
     if (io_read(0)!=0 || io_read(1)!=role) { return 2; }
-    if (role==67) { return suiteResults(); }
+    if (role==67 || role==74) { return suiteResults(role==74); }
     i32 expected=2;
     i32 action=SUITE_VERIFY;
     if (role==75) {
@@ -9033,7 +9055,7 @@ i32 main() {
     if (io_mode()==127) {
         if (io_async(-2,-2)!=2) { return 2; }
         i32 role=io_async(-2,0);
-        if (role==67 || role==71 || role==75) { return projectInventory(role); }
+        if (role==67 || role==71 || role==74 || role==75) { return projectInventory(role); }
         if (role==70 || role==69 || role==84 || role==80) { return trialDiagnostic(role); }
         return abiSize(role);
     }
@@ -9082,7 +9104,7 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==105) { return bindingFailure(true); }
         if (io_read(0)==0 && io_read(1)==69) { return entryFailure(); }
         if (io_read(0)==0 && io_read(1)==81) { return suiteReceipt(); }
-        if (io_read(0)==0 && io_read(1)==67) { return suiteResults(); }
+        if (io_read(0)==0 && io_read(1)==67) { return suiteResults(false); }
         return catalogue();
     }
     // Archive mode preserves embedded NUL bytes and accepts all 8 MiB.

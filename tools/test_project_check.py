@@ -223,8 +223,8 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
         assert success==b",a.c100\1"+raw("0",valid,0)
         assert failure==b",a.c100\2"+raw(".",invalid,1)
 
-        def verify(data,status=2,expected=b"",timeout=5,raw=False):
-            mode = ["--scan-graph","C"] if raw else ["--interpret"]
+        def verify(data,status=2,expected=b"",timeout=5,raw=False,role="C"):
+            mode = ["--scan-graph",role] if raw else ["--interpret"]
             result = subprocess.run([planner,*mode],input=data,env=offline,
                                     capture_output=True,timeout=timeout)
             assert (result.returncode,result.stdout,result.stderr)==(status,expected,b""),result
@@ -301,6 +301,30 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
         for listing in (final[:-1],b"a.c100\n\0",b"a.c100\nc.c100\n\0",b"b.c100\na.c100\n\0"):
             verify(rows+listing)
 
+        # The ordinary project runner uses probes on both passes, followed
+        # by its raw listing and one bounded execution verdict per root.
+        def tested(data, status=2, summary=b"", timeout=5):
+            verify(data,status,summary,timeout,raw=True,role="J")
+        entries = b"\0J(2\0"+a+b"a.c100\0"+b+b"b.c100\0\0"
+        test_rows = entries+a+b+b"\0"
+        listing = b"b.c100\0.ignore\0a.c100\0\0"
+        pair = test_rows+listing
+        tested(pair+b"0 0 \0",0,b"2 passed, 0 failed, 0 errors\n")
+        tested(pair+b"1 3 \0",1,b"0 passed, 2 failed, 0 errors\n")
+        tested(pair+b"101 2 \0",2,b"0 passed, 1 failed, 1 errors\n")
+        for invalid in (pair[:-1],pair+b"\0",pair.replace(b"(",b")",1),
+                        pair.replace(a,b,1),entries+b+a+b"\0"+listing,
+                        pair.replace(b".ignore",b"extra.c100"),
+                        pair.replace(b"a.c100",b"bad.c100",1),
+                        pair.replace(b"a.c100",b"b.c100"),rows+listing):
+            tested(invalid+b"0 0 \0")
+        for suffix in (b"",b"0 \0",b"0 0 ",b"00 0 \0",b"0 0 1 \0",b"0 256 \0",b"0 0 \0+"):
+            tested(pair+suffix)
+        unresolved = pair.replace(a,b"0304"+a[4:])
+        tested(unresolved+b"0 0 \0")
+        tested(unresolved+b"1 0 \0",1,b"1 passed, 1 failed, 0 errors\n")
+        verify(pair+b"0 0 \0",raw=True)
+
         # The maximum count with full-width names and pinned records
         # must still fit the planner's 4 MiB input without truncation.
         roots = [f"{i:04}".encode()+b"x"*246+b".c100" for i in range(4096)]
@@ -319,6 +343,10 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
         verify(rows+raw[:-2]+b"\0\0",0,summary+b"Checked 4096 project roots, 0 failures\n",
                timeout=30,raw=True)
         verify(rows+raw+b"\0",timeout=30,raw=True)
+        tests = b"".join(record+name+b"\0" for name in roots)
+        tests = b"\0J)4096\0"+tests+b"\0"+record*4096+b"\0"
+        tested(tests+raw[:-2]+b"\0\0"+b"255 "*4096+b"\0",2,
+               b"0 passed, 0 failed, 4096 errors\n",timeout=30)
 
         # A late compiler failure or change to the inventory must not
         # display a successful prefix, even when the first roots passed.

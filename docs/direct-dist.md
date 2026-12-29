@@ -698,6 +698,21 @@ mode a stale import rejects just the affected test. A returned 101 is a nonzero
 result, distinct from a runtime trap. Missing tools or malformed native
 result lines count as errors and make the command exit 2.
 
+For a single backend the driver probes every selected root before
+running the first test and probes them again after the last test.
+The C100 planner checks the same file identities and graph revisions
+used by `check --project`, the final sorted test inventory and exactly
+one outcome per root. The interpreter can do this with empty `PATH`
+and no writable scratch directory. Extra files in the lock directory
+do not affect these probes.
+
+A changed input or incomplete probe exits 2 without printing totals.
+Stderr may already contain progress lines from the individual tests.
+The probes detect changes to the suite across execution. They do not
+prevent a test from running before a change is detected, exclude edits
+after the last probe, or make the graph revision an authentication
+mechanism. Keep inputs stable through the end of the command.
+
 ### Run the project suite on all installed backends
 
 From a checkout with a standalone installation under `build/`, run
