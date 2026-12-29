@@ -5002,6 +5002,20 @@ def discovery_commands(folder):
     print("Standalone discovery matched checked host and freestanding catalogues and rejected partial scans")
 
 
+def native_compare(planner, request, saved, expected=b""):
+    """A separate regular file must exactly match the new observations."""
+    with tempfile.TemporaryDirectory() as tmp:
+        launch = 'exec "$1" --lock-project'
+        if isinstance(saved, bytes):
+            (Path(tmp)/"saved").write_bytes(saved)
+            launch += ' 3<saved'
+        else:
+            launch += ' 3<&-' if saved is None else ' 3</dev/null'
+        p = subprocess.run(["/bin/sh", "-c", launch, "sh", planner.resolve()], input=request,
+                           cwd=tmp, capture_output=True, env={"PATH":""}, timeout=10)
+        assert (p.returncode, p.stdout, p.stderr)==(0 if expected else 2,expected,b""), p
+
+
 def cache_admission(planner):
     def check(frame, result=None):
         p = subprocess.run([planner, "--compiler"], input=frame, capture_output=True,
@@ -5071,6 +5085,16 @@ def cache_admission(planner):
                 full.replace(b"/a\nb/opt",b"/alt/opt"),full.replace(b"19.1.7",b"bad")):
         check(b"IB"+bad)
     check(b"IF"+header+debug+full)
+    for facts in (debug,full,disabled):
+        request = b"\0F"+facts
+        prior = header+facts
+        native_compare(planner, request, prior, b"ok")
+        for bad in (None, "/dev/null", prior[:-1], prior+b"\0", header+facts+b"+",
+                    prior.replace(b"v2",b"v1"), prior.replace(b" 700 ",b" 701 ",1)):
+            native_compare(planner, request, bad)
+        native_compare(planner, request[:-1], b"+"+prior)
+        native_compare(planner, request+prior[:1], prior[1:])
+        native_compare(planner, request[:-1], prior)
 
 
 def native_records(planner, slot, image):
@@ -5134,6 +5158,17 @@ def native_publication(planner, slot, image):
     empty = b"0"+prefix+b"+"
     existing = b"1"+prefix+f"42 7 82 8180 1 {len(saved)} 1.123456789 2.123456789\n+".encode()
     payload = key+saved+b"\0"+image+b"+"
+    raw = key[len(size)+1:]
+    packed = size+b"\n"+saved+b"\0"+image+b"+"
+    for op,before,verdict in ((b"m",empty,b"N"),(b"m",existing,b"R"),(b"h",existing,b"H")):
+        request = b"\0"+op+before+b"\0"+before+packed
+        native_compare(planner, request, raw, verdict)
+        for wrong in (None, "/dev/null", raw[:-1], raw+b"\0", bytes([raw[0]^1])+raw[1:]):
+            native_compare(planner, request, wrong)
+        for wrong in (request[:-1], request+b"+", request[:-2]+bytes([request[-2]^1])+b"+",
+                      request[:-len(packed)]+b"0"+packed, request[:-len(packed)]+size+b"\n"+saved[:-1]):
+            native_compare(planner, wrong, raw)
+    native_compare(planner, b"\0h"+empty+b"\0"+empty+packed, raw)
     for before, verdict in ((empty,b"N"),(existing,b"R")):
         check(b"B"+before,before)
         check(b"M"+before+b"\0"+before+payload,verdict)

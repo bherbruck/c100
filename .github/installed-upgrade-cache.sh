@@ -175,13 +175,13 @@ END {
             if (keySizes[key]!=1 || productSizes[key]!=1-j) bad=1
             if (j) {
                 if (cacheReads[key]!=1 || observed[key]!=1 || products[key]!=1 ||
-                    staged[key] || committed[key] || cachePlans[key]!=8 || records[key]!=2) bad=1
+                    staged[key] || committed[key] || cachePlans[key]!=6 || records[key]!=4) bad=1
             } else {
                 # A hash collision on upgrade can require reading the
                 # previous entry and rejecting its different tool key.
                 if (cacheReads[key]>1 || observed[key] || products[key]!=1 ||
                     staged[key]!=2 || committed[key]!=1 ||
-                    cachePlans[key]!=10+cacheReads[key] || records[key]!=2+cacheReads[key]) bad=1
+                    cachePlans[key]!=7+cacheReads[key] || records[key]!=5+cacheReads[key]) bad=1
             }
         }
     }
