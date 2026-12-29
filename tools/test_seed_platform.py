@@ -718,6 +718,173 @@ def run(*args, status=0):
         assert not p.stderr, p.stderr
 
 
+def incoming_example():
+    text = (ROOT / "docs/seed-platform.md").read_bytes()
+    section = text.split(b"### One inbound TCP connection", 1)[1]
+    return section.split(b"```c100\n", 1)[1].split(b"```", 1)[0]
+
+
+def local_pin(family, host):
+    assert (family, host) in ((socket.AF_INET, "127.0.0.2"), (socket.AF_INET6, "::1"))
+    with socket.socket(family, socket.SOCK_STREAM) as probe:
+        probe.bind((host, 0))
+        port = probe.getsockname()[1]
+    return ("4:" if family == socket.AF_INET else "6:") + socket.inet_pton(family, host).hex() + ":" + str(port)
+
+
+def incoming_exchange(args, host, pin, *, status=0, audit=None, **options):
+    import time
+
+    family = socket.AF_INET if host == "127.0.0.2" else socket.AF_INET6
+    assert host in ("127.0.0.2", "::1")
+    port = int(pin.rsplit(":", 1)[1])
+    end = time.monotonic() + 30
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as proc:
+        try:
+            while time.monotonic() < end and proc.poll() is None:
+                with socket.socket(family, socket.SOCK_STREAM) as conn:
+                    conn.settimeout(5)
+                    try:
+                        conn.connect((host, port))
+                    except ConnectionRefusedError:
+                        time.sleep(0.01)
+                        continue
+                    if status:
+                        assert conn.recv(1) == b""
+                    else:
+                        conn.sendall(b"pi")
+                        if audit:
+                            # Wait for the first successful short read.
+                            first = time.monotonic() + 3
+                            while '"pi", 4)' not in audit.read_text():
+                                assert time.monotonic() < first, audit.read_text()
+                                time.sleep(0.005)
+                        conn.sendall(b"ng")
+                        conn.shutdown(socket.SHUT_WR)
+                        with conn.makefile("rb") as reply:
+                            assert reply.read(5) == b"PING"
+                    break
+            else:
+                raise AssertionError((args, proc.poll(), proc.communicate() if proc.poll() is not None else "timeout"))
+            data = proc.communicate(timeout=10)
+            assert proc.returncode == status and data == (b"", b""), (args, proc.returncode, data)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    # The process is finished. No listening descriptor survives return.
+    with socket.socket(family, socket.SOCK_STREAM) as probe:
+        probe.settimeout(2)
+        assert probe.connect_ex((host, port)) != 0
+
+
+def listener_grants(stream, build, audit=False):
+    flag = "--tcp-listen"
+    header = b"module incoming; #extern_c i64 linux_incoming(i64 until,i64 timer);"
+    empty = header + b" i32 main(){return 0;}"
+    peer = b"#extern_c i64 linux_peer(i64 until,i64 timer);"
+    for wrong in (empty.replace(b"i64 timer", b"u64 timer"), empty.replace(b"i64 until,i64 timer", b"i64 until"),
+                  empty.replace(b"module incoming;", b"module incoming;"+peer), empty + peer):
+        assert command([stream, MODE], wrong, status=1).startswith(b"E0400")
+    assert command([stream, MODE+"-tls"], empty, status=1).startswith(b"E0400")
+    assert command([stream, "--modules"], empty, status=1).startswith(b"E0700")
+    plain = command([stream, MODE], empty.replace(b"linux_incoming(i64 until,i64 timer)", b"linux_clock()"))
+    assert b"@incom187" not in plain and b"--tcp-listen" not in plain
+    run(build("no-listener", plain), flag, "4:7f000002:1", status=2)
+    ir = project(stream, MODE+"-project", incoming_example().replace(
+        b"if (outcome==0)", b"#check(linux_incoming(budget.until,0)==-13); if (outcome==0)"))
+    assert b"--tcp-listen" in ir and b"--tcp-peer" not in ir
+    app = build("incoming", ir)
+    run(app, status=3)
+    for invalid in ("", "4:00000000:9", "4:ffffffff:9", "4:7f000002:0", "4:7F000002:9",
+                    "4:7f000002:65536", "4:7f000002:01", "6:"+"0"*32+":9", "6:ff00"+"0"*28+":9",
+                    "6:fe80"+"0"*28+":9", "6:"+"0"*20+"ffff7f000002:9"):
+        run(app, flag, invalid, status=2)
+    pin = local_pin(socket.AF_INET, "127.0.0.2")
+    for args in ((flag,), ("--tcp-peer", pin), (flag, pin, "--tcp-peer", pin),
+                 (flag, pin, "--input-file", "ignored"), (flag, pin, flag, pin)):
+        run(app, *args, status=2)
+
+    log = app.parent / "incoming.trace"
+    trace = [shutil.which("strace"), "-qq", "-o", log, "-e", "trace=network,poll,close,read"] if audit else []
+
+    def exchange(exe, family, host, status=0, fault=None):
+        pin = local_pin(family, host)
+        inject = ["-e", "inject=" + fault] if fault else []
+        incoming_exchange([*trace, *inject, exe, flag, pin], host, pin,
+                          status=status, audit=log if audit else None, env={"PATH": ""})
+        if audit:
+            calls = log.read_text()
+            assert not fault or "(INJECTED)" in calls, calls
+            fd, = re.findall(r"^socket\(.*SOCK_CLOEXEC\|SOCK_NONBLOCK.*\) += (\d+)$", calls, re.M)
+            other, = re.findall(r"^accept4\(.*SOCK_CLOEXEC\|SOCK_NONBLOCK.*\) += (\d+)$", calls, re.M)
+            assert calls.count("bind(") == calls.count("listen(") == 1
+            assert "connect(" not in calls and "getpeername(" not in calls
+            assert calls.count("close("+fd+")") == calls.count("close("+other+")") == 1
+            if family == socket.AF_INET6:
+                assert calls.count("IPV6_V6ONLY, [1], 4) = 0") == 1
+            if status:
+                assert "sendto(" not in calls and "read(" not in calls, calls
+            else:
+                assert calls.index("getsockname("+fd+",") < calls.index("listen(")
+                assert calls.index("close("+fd+")") < calls.index("getsockname("+other+",") < calls.index("read(")
+                assert calls.count("sendto(") == 2 and '"ng", 2)' in calls
+
+    for family, host in ((socket.AF_INET, "127.0.0.2"), (socket.AF_INET6, "::1")):
+        exchange(app, family, host)
+    if audit:
+        exchange(app, socket.AF_INET, "127.0.0.2", fault="accept4:error=EAGAIN:when=1")
+        exchange(app, socket.AF_INET, "127.0.0.2", 1, "close:error=EIO:when=1")
+        exchange(app, socket.AF_INET, "127.0.0.2", 1, "getsockname:error=EIO:when=2")
+
+    # Corrupt the observed local port, never the address supplied to bind.
+    anchor = b"  %status = call i64 @incom185"
+    fault = (b"  %addr = inttoptr i64 %target to ptr\n"
+             b"  %port = getelementptr i8, ptr %addr, i64 2\n"
+             b"  %orig = load i8, ptr %port\n  %bad = xor i8 %orig, 1\n"
+             b"  store i8 %bad, ptr %port\n")
+    assert ir.count(anchor) == 1
+    wrong = build("listen-wrong-port", ir.replace(anchor, fault+anchor))
+    run(*trace, wrong, flag, pin, status=3)
+    if audit:
+        calls = log.read_text()
+        assert "bind(" in calls and "listen(" not in calls and calls.count("close(") == 1
+
+    probe = header + b"""
+#extern_c i64 linux_timer(i32 ms);
+#extern_c i64 linux_clock();
+#extern_c i64 linux_close(i64 key);
+i32 main(){
+    i64 start=linux_clock();
+    TEST
+    #check(linux_incoming(start+2000,0)==-13);
+    return 0;
+}"""
+
+    def failure(code, pin, bound):
+        checker = build("failed-incoming", command([stream, MODE], probe.replace(b"TEST", code)))
+        run(*trace, checker, flag, pin)
+        if audit:
+            calls = log.read_text()
+            assert calls.count("bind(") == int(bound), calls
+            if bound:
+                fd, = re.findall(r"^socket\(.*\) += (\d+)$", calls, re.M)
+                assert calls.count("close("+fd+")") == 1
+            else:
+                assert "socket(" not in calls
+
+    failure(b"#check(linux_incoming(start,0)==-110);", pin, False)
+    failure(b"#check(linux_incoming(start+120000,0)==-22);", pin, False)
+    failure(b"#check(linux_incoming(start+2000,42)==-9);", pin, False)
+    failure(b"i64 key=linux_timer(1); while(linux_clock()<start+20){}"
+            b"#check(linux_incoming(start+2000,key)==-125); #check(linux_close(key)==0);", pin, False)
+    failure(b"i64 key=linux_timer(250); #check(linux_incoming(start+3000,key)==-125);"
+            b"#check(linux_close(key)==0);", pin, True)
+    failure(b"#check(linux_incoming(start+250,0)==-110);", pin, True)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        held.bind(("127.0.0.2", int(pin.rsplit(":", 1)[1])))
+        failure(b"#check(linux_incoming(start+2000,0)==-98);", pin, True)
+
+
 def peer_grants(stream, build, audit=False):
     # Only the explicit plaintext import can accept a launcher grant.
     header = b"module peer; #extern_c i64 linux_peer(i64 until,i64 timer);"
@@ -1311,6 +1478,7 @@ def main():
 
             assert command([build("bounds", bounds)], status=101).startswith(b"T0006")
             peer_grants(args.stream, build, args.trace)
+            listener_grants(args.stream, build, args.trace)
             run(build("scripted", scripted))
             run(build("bad-clock", bad_clock))
             file_grants(folder, build("grant", read_only), args.trace)

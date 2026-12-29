@@ -1090,10 +1090,16 @@ a native backend before binding its socket. Each client still has to
 request the matching `--pool` or `--threads` for the individual call or step.
 
 For plaintext applications the optional `//+dest` block runs `grantPeer`
-(`@peert181`) and `connectPeer` (`@peert182`) only when importing
-[`linux_peer`](seed-platform.md#one-outbound-tcp-peer). They validate a
-single launcher-supplied TCP destination and publish a stream key only
-after checking connection status, peer identity and the caller’s budget.
+(`@peert181`) to validate one launcher-supplied numeric TCP endpoint.
+Only [`linux_peer`](seed-platform.md#one-outbound-tcp-peer) uses
+`connectPeer` (`@peert182`) to dial it. The worker checks connection
+status, peer identity and the caller’s budget before publishing a key.
+
+[`linux_incoming`](seed-platform.md#one-inbound-tcp-connection) instead
+uses the `//+recv` policies. `incomingAddress` (`@incom185`) checks the
+bound and accepted local addresses. `incomingWindow` (`@incom186`)
+checks time and cancellation. `incomingStream` (`@incom187`) closes
+the listener before publishing the single accepted stream.
 
 The [outbound TLS client](seed-tls.md#outbound-tls-client) also uses
 `//+dest` and adds `//+vnam` for `tlsPeerName` (`@clien183`) and

@@ -3959,6 +3959,92 @@ def peer_commands(folder):
     print("Direct TCP peer grants passed file and project parsing, launch isolation and stale graph rejection")
 
 
+def listener_commands(folder):
+    """The launch selects one local address after reviewing the graph."""
+    import shutil
+    import socket
+    from test_seed_platform import incoming_example, incoming_exchange, local_pin
+
+    cli, planner = folder/"bin/c100", folder/"bin/c100-plan"
+    flag, local, pin = "--tcp-listen", "--linux-loopback", "4:7f000002:257"
+    root = folder/"incoming $project"
+    root.mkdir()
+    entry = root/"main.c100"
+    entry.write_bytes(incoming_example())
+    env = dict(os.environ, TMPDIR=str(folder), C100_CLANG="/missing/cc", CC="/missing/cc")
+
+    def run(*args, status=0, **overrides):
+        p = subprocess.run([cli, *args], cwd=folder, env={**env, **overrides}, capture_output=True, timeout=30)
+        assert p.returncode == status and not p.stdout, (args, p.returncode, p.stderr[:300])
+
+    def request(args, code):
+        return invoke(planner, ("\0".join(args)+"\0\0").encode(), code)
+
+    for project in (False, True):
+        where = ["--project", "d"] if project else ["src"]
+        for value in (pin, "4:c0000201:65535", "6:20010db8"+"0"*23+"1:1"):
+            for options in ([flag, value, local], [local, flag, value]):
+                args = ["run", *where, *options, "--opt", "2"]
+                role = f"314:{args.index(value)+1}"
+                expected = ([len(args), 3, 0, 0, "36:0", role, 61, 290] if project else
+                            [len(args), 0, 0, 0, role, 291])
+                assert request(args, 0).split() == [str(x).encode() for x in (*expected, 35, 9, 10, 12)]
+        for value in ("", "--input-file", flag, "4:7F000002:1", "4:7f000002:01", "4:7f000002:0",
+                      "4:00000000:1", "6:"+"0"*32+":1", "6:fe80"+"0"*28+":1"):
+            assert not request(["run", *where, local, flag, value], 2)
+        for extra in ([flag, pin], ["--input-file", "f"], ["--tcp-peer", pin], ["--stdin"],
+                      ["--async", "job"], ["--print-result"], ["--cache", "x"], ["--threads"],
+                      ["--tls-peer", "ca", "name.test", pin], ["--tls", "ca", "cert", "key"]):
+            assert not request(["run", *where, local, flag, pin, *extra], 2)
+            assert not request(["run", *where, local, *extra, flag, pin], 2)
+        for args in (["run", *where, local, flag], ["run", *where, flag, pin],
+                     ["run", *where, "--async", "job", flag, pin],
+                     ["run", *where, "--linux-loopback-tls", "--tls", "ca", "cert", "key", flag, pin],
+                     ["build", *where, local, flag, pin, "-o", "app"],
+                     ["lock", *where, *(["--entry"] if project else []), local, flag, pin, "-o", "file"]):
+            assert not request(args, 2)
+
+        selected = ["--project", root] if project else [entry]
+        lock = folder/("server pins" if project else "server pin")
+        run("lock", *selected, *(["--entry"] if project else []), local, "-o", lock)
+        graph = lock/"main.c100.lock" if project else lock
+        original = graph.read_bytes()
+        run("run", *selected, local, "--locked", lock, status=3,
+            C100_TCP_LISTEN=pin, listen_slot="1", selected=pin)
+        for family, host, opt in ((socket.AF_INET, "127.0.0.2", "0"), (socket.AF_INET6, "::1", "2")):
+            target = local_pin(family, host)
+            args = [cli, "run", *selected, flag, target, local, "--opt", opt]
+            if opt == "2":
+                args.extend(["--locked", lock])
+            trace = folder/"listener exec"
+            if shutil.which("strace"):
+                args = ["strace", "-qq", "-f", "-s", "512", "-e", "execve", "-o", trace, *args]
+            incoming_exchange(args, host, target, cwd=folder, env=env)
+            if trace.exists():
+                passed = [line for line in trace.read_text().splitlines() if target in line]
+                assert len(passed) == 2 and '/product"' in passed[1], passed
+                assert f'"--tcp-listen", "{target}"' in passed[1]
+            assert target.encode() not in original and graph.read_bytes() == original
+
+        # A post-link edit must stop launch. The reserved port would
+        # cause the example to exit 1 if an unchecked launch occurred.
+        linker = folder/"changed listener"
+        linker.write_text('#!/bin/sh\n"$REAL" "$@" || exit 2\nprintf " " >> "$CHANGE"\n')
+        linker.chmod(0o700)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+            held.bind(("127.0.0.2", 0))
+            target = "4:7f000002:"+str(held.getsockname()[1])
+            for changed in (entry, graph):
+                saved = changed.read_bytes()
+                try:
+                    run("run", *selected, local, "--locked", lock, flag, target, status=2,
+                        C100_LD=linker, REAL=env.get("C100_LD", "ld"), CHANGE=changed)
+                    assert changed.read_bytes() == saved+b" "
+                finally:
+                    changed.write_bytes(saved)
+    print("TCP listener grants passed file and project runs, graph review and exclusive argument checks")
+
+
 def loopback_commands(folder):
     cli = folder / "bin/c100"
     env = dict(os.environ, TMPDIR=str(folder), C100_CLANG="/missing/clang", CC="/missing/cc")
@@ -9073,6 +9159,7 @@ if __name__ == "__main__":
         loopback_commands(folder)
         project_loopback(folder)
         peer_commands(folder)
+        listener_commands(folder)
         certificate_cache(folder)
         proof_issue_schedule(folder)
         proof_publication_races(folder)
