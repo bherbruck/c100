@@ -183,6 +183,23 @@ with tempfile.TemporaryDirectory(prefix='lsp "$ offline" ') as tmp:
             assert "diagnosticProvider" not in caps
             bad_query("diagnostic", doc, -32601)
 
+    with server(*project, *locked) as c:
+        c.request("initialize")
+        c.notify("textDocument/didOpen", textDocument=dict(doc, version=-(2**31), text=BUFFER))
+        assert not c.diagnostics(uri, -(2**31))
+        assert not pull(dict(doc, version=-(2**31)))
+        assert not edit(-1, BUFFER)
+        point = span(BUFFER, "get")["start"]
+        assert query("definition", dict(doc, version=-1), position=point)[0]["uri"] == lib.as_uri()
+        for method in ("diagnostic", "documentSymbol"):
+            bad_query(method, dict(doc, version=-2), -32801)
+            # Invalid syntax must not match the valid negative version.
+            bad_query(method, dict(doc, version=-(2**31)-1), -32602)
+            bad_query(method, dict(doc, version="-1"), -32602)
+        assert not pull(dict(doc, version=-1))
+        assert not edit(0, BUFFER)
+        bad_query("diagnostic", dict(doc, version=-1), -32801)
+
     # A saved source cannot reappear under a different module name while
     # editing its declaration. Guard both spelling and filesystem aliases.
     saved = root / "saved.c100"
