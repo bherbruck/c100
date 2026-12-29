@@ -640,11 +640,12 @@ Use a separate cache directory owned by the current user with mode
 certificate outside it. The Linux adapter holds the directory open,
 rejects symlinks along its path and refuses nonregular, linked,
 foreign-owned or unrelated files in a selected slot. Keep the private
-directory under your control. The adapter uses `/proc/self/fd`, GNU
-coreutils and `cmp` for file operations. Each slot holds at most 8 KiB
-and publication uses atomic replacement. Corrupt recognized records
-can be replaced only after fresh checked issuance. A failed request
-leaves the previous public certificate untouched.
+directory under your control. The installed adapter uses `/proc/self/fd`,
+GNU coreutils, `cmp` and an exclusive `flock` on the cache directory from
+lookup through publication. Each slot holds at most 8 KiB and publication
+uses atomic replacement. Corrupt recognized records can be replaced only
+after fresh checked issuance. A failed request leaves the previous public
+certificate untouched.
 
 The direct path rebuilds the bundle if any lemma misses or replay
 rejects a candidate. Before any slot replacement, the C100 planner
@@ -653,9 +654,21 @@ checks each slot number against the goal manifest and compares every
 staged record with its local header and the corresponding rows of the
 replayed certificate. A missing or corrupt final row stops the whole
 plan before the first replacement. A hit requires an exact match for
-every existing row and authorizes no writes. Each subsequent rename
-is atomic on its own. An I/O failure or concurrent writer can leave a
-mix of old and new records, so every future lookup still needs replay.
+every existing row and authorizes no writes.
+
+Before the first rename, the planner compares the private certificate
+and all staged lemmas against those checked bytes again. It checks the
+requested directory against the open descriptor and compares each
+destination's identity, metadata and bounded contents with the original
+observation. It skips a slot if another writer has installed a recognized
+record there or removed the old one. New slots use a no-clobber rename.
+Unrelated files, unsafe paths, a changed directory or damaged staging
+abort publication.
+
+Each rename is atomic on its own. A writer that ignores the directory
+lock can still race the final replacement of an existing slot. An I/O
+failure can leave a mix of old and new records, so every future lookup
+still needs replay.
 
 `lemmas` counts the reachable declarations including
 the root. `lemmaHits` counts records that match the checked local
