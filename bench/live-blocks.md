@@ -99,3 +99,31 @@ do
     --pairs 2 --samples 9 --native-samples 5 --llc "$C100_LLC" --ld "$C100_LD" >"mixed$n.json"
 done
 ```
+
+## Reusing an imported token stream
+
+The next experiment adds a raw token snapshot for unchanged imports of
+at least 16 KiB. The [project rules](../docs/direct-dist.md#reuse-scalar-bodies-across-imports)
+describe the byte and token checks. A diagnostic build recorded the
+successful range operations on a 26,000-space function. The initial load
+saved the columns. Each of two further loads restored and saved them.
+The timing runs used ordinary binaries without tracing.
+
+Repeating the commands above on the compiler from `2bcb3480` and the
+version adding this snapshot yielded the following transitive results
+in milliseconds. The declaration phase includes import reads, scanning
+and resolution. Its column gives the median per-command mean. The same
+one function was checked and the same 130 reused in all measurements.
+
+| Engine | Padding | Edits per build | Declarations | Median | p95 | CPU per command |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| VM | 0 | 95 | 6.474 → 7.793 | 15.842 → 12.818 | 42.285 → 54.080 | 118.663 → 131.586 |
+| VM | 1024 | 95 | 59.676 → 55.692 | 72.907 → 67.319 | 106.559 → 93.483 | 427.209 → 403.485 |
+| Native | 0 | 10 | 4.559 → 3.562 | 157.145 → 124.389 | 192.228 → 237.755 | 669.693 → 565.847 |
+| Native | 1024 | 10 | 75.957 → 54.976 | 294.971 → 254.498 | 345.191 → 301.718 | 751.701 → 760.706 |
+
+Only the padded imports qualify. The smaller controls show substantial
+timing variation with other builds on the host. The sample supports
+skipping the scanner on an exact match. It does not establish a native
+CPU improvement. Fresh resolution, checking declarations and loading
+native objects still take place.

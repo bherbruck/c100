@@ -2036,6 +2036,62 @@ def project_declaration_edits(folder, backend=()):
         ], reused=0)
 
 
+def project_lexical_snapshots(folder, backend):
+    """Alternate raw and checked snapshots, byte positions and token origins."""
+    cli = folder / "bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        entry, dep, leaf = (root / f"{n}.c100" for n in ("main", "dep", "leaf"))
+        src = "module app; import dep; i32 n(){return 1;} i32 main(){return dep.f()+n();}"
+        mid = "module dep; import leaf; pub i32 f(){return leaf.g();}"
+        # Cross several token pages and include non-ASCII comment bytes.
+        low = "module leaf; pub i32 g(){" + "{}"*1550 + "return 40;}/*é*/"
+        entry.write_text(src)
+        dep.write_text(mid.ljust(16384))
+        leaf.write_text(low.ljust(19000))
+        with live_session(cli, "--project", root, *backend) as ask:
+            assert ask("call main")["value"] == 41
+            rev = 1
+
+            def commit(expected):
+                nonlocal rev
+                row = ask(f"reload {rev}")
+                rev += 1
+                assert row["revision"] == rev, row
+                with live_session(cli, "--project", root) as cold:
+                    assert ask("call main") == {**cold("call main"), "revision": rev}
+                assert ask("call main")["value"] == expected
+
+            for digit in (2, 3):
+                entry.write_text(src.replace("return 1", f"return {digit}"))
+                commit(40 + digit)
+            valid = leaf.read_bytes()
+            for invalid in (valid.replace("é".encode(), b"\xc3!"), valid[:-1]+b"\x00"):
+                leaf.write_bytes(invalid)
+                error = ask(f"reload {rev}", False)
+                assert error["revision"] == rev and error["diagnostics"][0]["code"] == "E0001", error
+                assert ask("call main")["value"] == 43
+            leaf.write_bytes(valid.replace(b"40", b"41"))
+            commit(44)
+            # Shift a separator by one byte across the eligibility threshold.
+            dep.write_text(mid.ljust(16383))
+            commit(44)
+            dep.write_text(mid.ljust(16384))
+            commit(44)
+            # Keep the byte origin fixed while changing the token count.
+            entry.write_text(src.replace("return 1", "return(1)").replace("; import", ";import"))
+            commit(42)
+            entry.write_text(src)
+            commit(42)
+            # Alternate the shadow formats. A completed page list must
+            # never be mistaken for raw lexical columns or vice versa.
+            complex_src = src.replace("return 1;", "i32[2] v=[1,2];return v[0];")
+            for text, result in ((complex_src, 42), (complex_src.replace("[1,2]", "[3,2]"), 44),
+                                 (src, 42), (src.replace("return 1", "return 2"), 43)):
+                entry.write_text(text)
+                commit(result)
+
+
 def complex_project_reuse(folder, backend):
     """Restore only the dependency prefix of a fresh, validated project."""
     cli = folder / "bin/c100"
@@ -2151,6 +2207,7 @@ i32 main(){return math.clamp(tick(40),0,100);}
         floating_project_reuse(folder, backend)
         large_project_scopes(folder, backend)
         project_declaration_edits(folder, backend)
+        project_lexical_snapshots(folder, backend)
         complex_project_reuse(folder, backend)
         args = [*launch, *backend]
         locked = [*args, "--locked", pins]

@@ -2451,6 +2451,19 @@ fall back to logical reads at module boundaries. A changed body receives
 a fresh check. Declarations,
 constants, effects and the final interface check still run on each edit.
 
+For imports of at least 16 KiB, [both live engines](../bench/live-blocks.md#reusing-an-imported-token-stream)
+can reuse the original token kinds and spans. Each file is opened
+again. The byte and token origins, entire file contents and EOF must
+match the previous module before raw tokens may replace validation and
+scanning. Changes in comments count. Resolution, locks, profile checks,
+proof replay and the decision to reuse a body remain separate.
+
+Raw columns and the complex import cache below share a 6 MiB area.
+A negative second header word identifies the raw format. Switching to
+pages clears both counts before any copy, including when the page budget
+runs out. Bulk token restores register every written page for this
+transition. A rejected candidate cannot update the prior snapshot.
+
 For unguarded scalar projects with imports, modules of at least 1,024
 tokens use a temporary name index while collecting declarations and
 checking bodies. During declarations only the current module's top-level
