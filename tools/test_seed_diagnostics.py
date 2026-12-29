@@ -1620,6 +1620,22 @@ def grouped_constructors(cli, zero):
         compare("Option<fn(i32,i32)->i32> f(){return Some(fn(i32 x,i32 y)->i32{return x+y;});}")
         compare("Option<i32> f(){return Some(cast<i32>(bad+),bad);}", "E0100", ")")
 
+        # These lambdas are queued for later checking. A consumer
+        # error must not hide a missing name in a simple return.
+        for literal in ("fn()->i32{return absent;}",
+                        "fn(i32 x,i32 y)->i32{return ((absent));}",
+                        "fn()->Option<i32>{return Some(absent);}",
+                        "fn()->Result<i32,u32>{return Ok(absent);}",
+                        "fn()->Result<i32,u32>{return Err(absent);}"):
+            for use in ("Some({})", "view({},0,1)", "alloc({})"):
+                compare("Option<i32> f(){return " + use.format(literal) + ";}", "E0301", "absent")
+        compare("Option<i32> f(){i32 x=1;return Some(fn[x]()->i32{return absent;});}",
+                "E0301", "absent")
+        for bound in ("x", "known"):
+            literal = "fn(i32 x)->i32{return " + bound + ";}"
+            compare("const i32 known=4;Option<i32> f(){return Some(" + literal + ");}", "E0400", literal)
+        compare("Option<i32> f(){return Some(fn()->i32{return absent;});return +;}", "E0100", "+")
+
         for body in (
                 "Option<i32> f(){return (((Some)))(42);}",
                 "Option<i32> f(){Option<i32> x=(((Some))(42));return x;}",
