@@ -3833,7 +3833,10 @@ i32 publishedNames() {
     /* bin/c100-lsp */ p=artifact(p,DIST_BIN,63559893164759267,0,0);
     /* bin/c100-plan */ p=artifact(p,DIST_BIN,7981420339148888291,0,0);
     if (p<0 || io_read(p)!=0) { return -1; }
-    p=p+1;
+    return publishedData(p+1);
+}
+
+i32 publishedData(i32 p) {
     /* compiler/seed.c100 */ p=artifact(p,DIST_COMPILER,211383027,0,DIST_MODULE);
     /* docs/direct-dist.md */ p=artifact(p,DIST_DOCS,7622544293936018660,14963,DIST_DOC);
     /* docs/seed-certificates.md */ p=artifact(p,DIST_DOCS,8423304819692368627,65187459318313833,DIST_DOC);
@@ -3996,19 +3999,26 @@ i32 replayPair(i32 p,i32 mode,i32 status) {
 }
 
 // Match the observed case by exact basename, independently of manifest
-// order. One replay per installed case is mandatory. The rest of the
-// 97 shipped sources only run the token comparison in this pass.
+// order. Require one replay per installed case. The other source paths
+// must exactly match the published data inventory in archive order.
 i32 rebuildReplay() {
     i32 size=io_read(-2);
     if (size<2 || size>65536) { return 2; }
     i32 start=plannerFile(3);
     if (start!=size+1 || caseRows(start,io_read(-2))!=INSTALLED_COUNT) { return 2; }
-    i32 p=2;
-    i32 n=0;
-    while (n<97-INSTALLED_COUNT) {
-        p=replayPair(p,84,0);
-        if (p<0) { return 2; }
-        n=n+1;
+    i32 last=publishedData(2);
+    if (last<0 || last>=size || io_read(last)!=0) { return 2; }
+    i32 p=last+1;
+    i32 file=2;
+    while (file<last) {
+        i32 next=limit(file);
+        if (next<=file+5 || next>=last) { return 2; }
+        if (scheduleText(next-5,DIST_MODULE)==next && scheduleText(file,DIST_TESTS)<0) {
+            if (p+next-file>=size || !sameRange(file,next+1,p)) { return 2; }
+            p=replayPair(p+next-file+1,84,0);
+            if (p<0) { return 2; }
+        }
+        file=next+1;
     }
     i32 count=0;
     while (count<INSTALLED_COUNT) {

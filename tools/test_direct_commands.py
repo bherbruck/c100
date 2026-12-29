@@ -5951,7 +5951,13 @@ def rebuild_transcript(planner):
     import json
     manifest = (BUILD.parent / "tests/manifest.json").read_bytes()
     rows = json.loads(manifest)
-    prefix = b"\0B" + b"T0+-0+-" * 71
+    with tarfile.open(BUILD / (NAME + ".tar"), "r:") as archive:
+        paths = [str(Path(e.name).relative_to(NAME)).encode() for e in archive
+                 if e.isfile() and e.mode == 0o644]
+    inventory = b"\0B" + b"\0".join(paths) + b"\0\0"
+    sources = [path + b"\0T0+-0+-" for path in paths
+               if path.endswith(b".c100") and not path.startswith(b"tests/")]
+    prefix = inventory + b"".join(sources)
 
     def observation(mode, status, shape):
         return mode + (str(status).encode() + shape) * 2
@@ -5984,7 +5990,11 @@ def rebuild_transcript(planner):
         check(good, data=json.dumps(rows[:-1]).encode())
         check(good, data=json.dumps([{**row, "expect": 0} for row in rows]).encode())
         check(prefix + cases[0] + b"".join(cases[:-1]))
-        for wrong in (good[:-1], good+b"\0", good+b"\n", good[0:2]+good[9:], good[:2]+b"T0+-0+-"+good[2:]):
+        check(inventory + b"".join(sources[1:]+sources[:1]) + b"".join(cases))
+        check(inventory + sources[0] + b"".join(sources[:-1]) + b"".join(cases))
+        check(good.replace(sources[-1], b"", 1))
+        check(good.replace(sources[0], sources[0]*2, 1))
+        for wrong in (good[:-1], good+b"\0", good+b"\n", good[0:2]+good[9:]):
             check(wrong)
         for old, new in (
             (b"T0+-0+-", b"T0--0--"), (b"T1-+1-+", b"T0+-0+-"),

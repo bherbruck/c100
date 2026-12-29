@@ -244,23 +244,37 @@ compare_replay() {
             */0|*/1|--test-interpret/101) ;;
             *) fail "failed $generation $mode $fixture (status $status)" ;;
         esac
-        output=-
-        error=-
-        if [ -s "$work/$generation.out" ]; then output=+; fi
-        if [ -s "$work/$generation.err" ]; then error=+; fi
-        printf '%s%s%s' "$status" "$output" "$error" >> "$work/replay"
-    done
-    for part in out err; do
-        cmp "$work/stage2.$part" "$work/stage3.$part" >&2 ||
-            fail "self-rebuild mismatch $fixture $mode $part"
+        # The planner needs both presence bits, even for a silent check.
+        # Compare every nonempty stream. Two readable empty regular files
+        # already agree, without a separate process.
+        printf '%s' "$status" >> "$work/replay"
+        for part in out err; do
+            stream=$work/$generation.$part
+            [ -f "$stream" ] && [ ! -L "$stream" ] && [ -r "$stream" ] ||
+                fail "self-rebuild mismatch $fixture $mode $part"
+            present=-
+            if [ -s "$stream" ]; then present=+; fi
+            printf '%s' "$present" >> "$work/replay"
+            if [ "$generation" = stage3 ] &&
+                { [ "$present" = + ] || [ -s "$work/stage2.$part" ]; }; then
+                cmp "$work/stage2.$part" "$stream" >&2 ||
+                    fail "self-rebuild mismatch $fixture $mode $part"
+            fi
+        done
     done
 }
 compare_cases() {
-    printf '\000B' > "$work/replay"
+    {
+        printf '\000B'
+        for source in $files; do printf '%s\000' "$source"; done
+        printf '\000'
+    } > "$work/replay"
     for fixture in $files; do
         case "$fixture" in
             tests/cases/*) continue ;;
-            *.c100) compare_replay T --tokens ;;
+            *.c100)
+                printf '%s\000' "$fixture" >> "$work/replay"
+                compare_replay T --tokens ;;
         esac
     done
     for fixture in $corpus; do
