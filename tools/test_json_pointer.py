@@ -13,7 +13,7 @@ from test_json_members import BASE, KINDS, PROBE, freestanding, kind
 EXAMPLE = ROOT / "examples/json_pointer.c100"
 ERRORS = ("InvalidPointer", "InvalidArrayIndex", "PointerNotFound", "AmbiguousMember",
           "NotContainer", "UnexpectedEnd", "UnexpectedToken", "DepthLimit",
-          "InvalidUtf8", "InvalidEscape", "InvalidSurrogate", "InvalidNumber")
+          "InvalidUtf8", "InvalidEscape", "InvalidSurrogate", "InvalidNumber", "UnexpectedByte")
 DECODER = json.JSONDecoder()
 
 
@@ -128,6 +128,14 @@ def escape(name):
 
 def corpus():
     yield from edges()
+    # Whitespace may precede every delimiter. Root and child spans exclude
+    # surrounding padding, and later invalid bytes keep their lexical error.
+    for path in ("", "/a", "/a/0", "/a/1"):
+        yield packet(b' \n\r\t{ "a" \r: \t[ \n{ } , true ] \n}\r ', path)
+    yield packet(b" \t\r\n ", "", "UnexpectedEnd")
+    yield packet(b"[\t0\x0b,1]", "", "UnexpectedByte")
+    yield packet(b"[0] \n\t\x0c", "", "UnexpectedByte")
+    yield packet(b"[0] \n\t{", "", "UnexpectedToken")
     for size in range(6):
         for chars in itertools.product("~01/a", repeat=size):
             key = "".join(chars)

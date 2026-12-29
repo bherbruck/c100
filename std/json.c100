@@ -239,9 +239,15 @@ Result<Token, JsonError> scan(slice<u8> bytes, usize offset, bool whole) {
         #decreases(bytes.len - offset)
     {
         if (!whole && state == Phase.Done) { break; }
-        // Handle one-byte punctuation directly, reserving token construction for
-        // variable-width values and the whitespace-skipping public scanner.
-        Kind k = punctuation(bytes[offset]);
+        // Skip leading and interior whitespace. After the root closes,
+        // leave trailing whitespace to next so the span ends at the value.
+        u8 first = bytes[offset];
+        if (first <= 32 && state != Phase.Done && space(first)) {
+            offset = offset + 1;
+            continue;
+        }
+        // Skip token construction for one-byte punctuation.
+        Kind k = punctuation(first);
         usize token_start = offset;
         usize end = offset + 1;
         if (k == Kind.End) {
