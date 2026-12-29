@@ -738,6 +738,222 @@ def run(*args, status=0):
         assert not p.stderr, p.stderr
 
 
+def udp_example():
+    text = (ROOT/"docs/seed-platform.md").read_bytes()
+    section = text.split(b"## One connected UDP peer", 1)[1]
+    return section.split(b"```c100\n", 1)[1].split(b"```", 1)[0]
+
+
+def udp_exchange(args, family=socket.AF_INET, *, messages=((b"ping", b"PING"),),
+                 wrong=False, status=0, **options):
+    """Accept only a loopback source. Keep the chosen port reserved until exit."""
+    host = "127.0.0.2" if family == socket.AF_INET else "::1"
+    with socket.socket(family, socket.SOCK_DGRAM) as server:
+        server.bind((host, 0))
+        server.settimeout(30 if "cwd" in options else 5)
+        pin = ("4:" if family == socket.AF_INET else "6:")+socket.inet_pton(family, host).hex()
+        pin += ":"+str(server.getsockname()[1])
+        launch = [pin if arg == "PIN" else arg for arg in args]
+        with subprocess.Popen(launch, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as proc:
+            try:
+                client = None
+                for expected, response in messages:
+                    data, source = server.recvfrom(64)
+                    assert data == expected and source[0] in ("127.0.0.1", "127.0.0.2", "::1")
+                    assert client in (None, source)
+                    client = source
+                    if wrong:
+                        with socket.socket(family, socket.SOCK_DGRAM) as rogue:
+                            rogue.bind((host, 0))
+                            rogue.sendto(b"BAD!", source)
+                    if response is not None:
+                        server.sendto(response, source)
+                out, err = proc.communicate(timeout=5)
+                assert proc.returncode == status and not out, (launch, status, proc.returncode, out, err[:500])
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        server.setblocking(False)
+        try:
+            extra = server.recv(64)
+        except BlockingIOError:
+            return pin
+        raise AssertionError(extra)
+
+
+def udp_grants(stream, build, audit=False):
+    flag = "--udp-peer"
+    signature = b"linux_udp_peer(i64 until,i64 timer)"
+    empty = b"module pin; #extern_c i64 "+signature+b"; i32 main(){return 0;}"
+    for bad in (empty.replace(b"i64 timer", b"u64 timer"), empty.replace(b",i64 timer", b""),
+                empty.replace(b"i64 linux", b"i32 linux")):
+        assert command([stream, MODE], bad, status=1).startswith(b"E0400")
+    for other in (b"linux_peer(i64 until,i64 timer)", b"linux_incoming(i64 until,i64 timer)",
+                  b"linux_query(i64 until,i64 timer,slice_mut<u8> wire)"):
+        extra = b"#extern_c i64 "+other+b";"
+        for mixed in (empty.replace(b"module pin;", b"module pin;"+extra), empty+extra):
+            assert command([stream, MODE], mixed, status=1).startswith(b"E0400")
+    assert command([stream, MODE+"-tls"], empty, status=1).startswith(b"E0400")
+    assert command([stream, "--modules"], empty, status=1).startswith(b"E0700")
+    plain = command([stream, MODE], empty.replace(signature, b"linux_datagram()"))
+    assert b"@udpio" not in plain and b"--udp-peer" not in plain
+    pin = "4:7f000002:9000"
+    run(build("udp-plain", plain), flag, pin, status=2)
+    # Nonlocal addresses only reach a parser with no socket calls.
+    parser = build("udp-args", command([stream, MODE], empty))
+    for valid in ("4:c0000201:1", "6:20010db8"+"0"*23+"1:65535"):
+        run(parser, flag, valid)
+    for value in ("", "--input-file", "4:7F000002:1", "4:00000000:1", "4:e0000001:1", "4:7f000002:0",
+                  "4:7f000002:01", "6:"+"0"*32+":1", "6:ff00"+"0"*28+":1", "6:fe80"+"0"*28+":1"):
+        run(parser, flag, value, status=2)
+    for extra in ((flag, pin), ("--tcp-peer", pin), ("--tcp-listen", pin),
+                  ("--input-file", "ignored"), ("--dns-query", pin, "node.test", "A")):
+        run(parser, flag, pin, *extra, status=2)
+        run(parser, *extra, flag, pin, status=2)
+    run(parser, flag, status=2)
+    run(parser, "--tcp-peer", pin, status=2)
+
+    def build_app(label, source):
+        module = project(stream, MODE+"-project", source)
+        assert b"--udp-peer" in module and b"--tcp-peer" not in module
+        return build("udp-"+label, module)
+
+    src = udp_example().replace(b"if (outcome==0)", b"""
+    #check(linux_udp_peer(budget.until,0)==-13);
+    if (outcome==-90) { return 4; }
+    if (outcome==-125) { return 5; }
+    if (outcome==-110) { return 6; }
+    if (outcome==-5) { return 7; }
+    if (outcome==0)""").replace(b"if (got<0) { return got; }", b"""if (got<0) {
+        #check(reply[0]==0 && reply[1]==0 && reply[2]==0 && reply[3]==0);
+        return got;
+    }""")
+    app = build_app("connected", src)
+    run(app, status=3)
+    log = app.parent/"peer-udp.trace"
+    trace = [shutil.which("strace"), "-qq", "-o", log, "-e", "trace=network,poll,close"] if audit else []
+
+    def exchange(exe=app, family=socket.AF_INET, fault=None, **kwargs):
+        inject = ["-e", "inject="+fault] if fault else []
+        udp_exchange([*trace, *inject, exe, flag, "PIN"], family, env={"PATH": ""}, **kwargs)
+        if audit:
+            calls = log.read_text()
+            assert not fault or "(INJECTED)" in calls, calls
+            fd, = re.findall(r"^socket\(.*SOCK_DGRAM\|SOCK_CLOEXEC\|SOCK_NONBLOCK.*\) += (\d+)$", calls, re.M)
+            assert calls.count("connect(") == calls.count("getpeername(") == calls.count("close("+fd+")") == 1
+            assert "SO_ERROR" in calls and "bind(" not in calls, calls
+            if family == socket.AF_INET6:
+                assert "IPV6_V6ONLY, [1], 4) = 0" in calls
+            for match in re.finditer(r"^sendto\(.*$", calls, re.M):
+                assert ", NULL, 0)" in match[0] and match.start() > calls.index("getpeername("), calls
+
+    # The client has only this one connected key. Empty packets and
+    # one further exchange must use the same source address and port.
+    repeat = src.replace(b"    i64 sent=", b"""
+    #check(net.send_packet(io,key,0,view(request,0,0),budget)==0);
+    #check(net.receive_packet(io,key,0,view_mut(reply,0,0),budget)==0);
+    i64 sent=""")
+    again = build_app("empty", repeat)
+    for family in (socket.AF_INET, socket.AF_INET6):
+        exchange(family=family, wrong=True)
+        exchange(again, family, messages=((b"", b""), (b"ping", b"PING")))
+        exchange(family=family, messages=((b"ping", b"PING!"),), status=4)
+    # Corrupt the returned port or scope after a real receive. The
+    # handler checks that the staged payload never reached its caller.
+    module = project(stream, MODE+"-project", src)
+    anchor = b"  ret i64 %readn\n"
+    assert module.count(anchor) == 1
+    for family, offset in ((socket.AF_INET, 2), (socket.AF_INET6, 24)):
+        corrupt = (f"  %field = getelementptr i8, ptr %source, i64 {offset}\n"
+                   "  %value = load i8, ptr %field\n"
+                   "  %other = xor i8 %value, 1\n"
+                   "  store i8 %other, ptr %field\n").encode()
+        altered = build("udp-reported"+str(offset), module.replace(anchor, corrupt+anchor))
+        exchange(altered, family, status=3)
+    timeout = build_app("timeout", src.replace(b"linux_clock,2000,0", b"linux_clock,250,0"))
+    exchange(timeout, messages=((b"ping", None),), status=6)
+    cancel = src.replace(b"i32 main()", b"#extern_c i64 linux_timer(i32 ms); i32 main()")
+    cancel = cancel.replace(b"auto budget=net.deadline_with(linux_clock,2000,0);",
+                            b"i64 t=linux_timer(250); #check(t>0); auto budget=net.deadline_with(linux_clock,2000,t);")
+    cancel = cancel.replace(b"if (outcome==-125)", b"#check(linux_close(t)==0); if (outcome==-125)")
+    exchange(build_app("cancel", cancel), messages=((b"ping", None),), status=5)
+
+    # Raw operations cannot redirect via loopback keys, use the connected
+    # key for streams or recover its authority through a recycled slot.
+    probe = b"""module probe;
+#extern_c i64 linux_clock();
+#extern_c i64 linux_timer(i32 ms);
+#extern_c i64 linux_close(i64 key);
+#extern_c i64 linux_udp_peer(i64 until,i64 timer);
+#extern_c i64 linux_datagram();
+#extern_c i64 linux_send(i64 local,i64 peer,slice<u8> bytes);
+#extern_c i64 linux_recv(i64 local,i64 peer,slice_mut<u8> bytes);
+#extern_c i64 linux_write(i64 key,slice<u8> bytes);
+#extern_c i64 linux_shutdown(i64 key);
+i32 main() {
+    i64 now=linux_clock();
+    TEST
+    #check(linux_udp_peer(now+2000,0)==-13);
+    return 0;
+}"""
+    failures = (b"#check(linux_udp_peer(now,0)==-110);", b"#check(linux_udp_peer(now+120000,0)==-22);",
+                b"#check(linux_udp_peer(now+2000,42)==-9);",
+                b"i64 t=linux_timer(1); while(linux_clock()<now+20){}"
+                b"#check(linux_udp_peer(now+2000,t)==-125); #check(linux_close(t)==0);")
+    for i, test in enumerate(failures):
+        check = build("udp-fail"+str(i), command([stream, MODE], probe.replace(b"TEST", test)))
+        run(*trace, check, flag, pin)
+        if audit:
+            assert "socket(" not in log.read_text()
+    full = b"""
+    i64[16] ids=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    usize i=0;
+    while (i<16) { ids[i]=linux_timer(60000); #check(ids[i]>0); i=i+1; }
+    #check(linux_udp_peer(now+2000,0)==-24);
+    while (i>0) { i=i-1; #check(linux_close(ids[i])==0); }"""
+    check = build("udp-full", command([stream, MODE], probe.replace(b"TEST", full)))
+    run(*trace, check, flag, pin)
+    if audit:
+        calls = log.read_text()
+        assert "sendto(" not in calls and calls.count("close(") == 17, calls
+    mix = b"""
+    i64 key=linux_udp_peer(now+2000,0);
+    #check(key>0 && linux_udp_peer(now+2000,0)==-13);
+    i64 a=linux_datagram();
+    i64 b=linux_datagram();
+    #check(a>0 && b>0);
+    u8[1] data=[42];
+    u8[1] buf=[77];
+    #check(linux_send(key,key,view(data,0,1))==-9);
+    #check(linux_send(key,a,view(data,0,1))==-9 && linux_send(b,key,view(data,0,1))==-9);
+    #check(linux_send(a,0,view(data,0,1))==-9 && linux_recv(b,0,view_mut(buf,0,1))==-9);
+    #check(linux_write(key,view(data,0,1))==-9 && linux_shutdown(key)==-9);
+    #check(linux_recv(key,0,view_mut(buf,0,1))==-11 && buf[0]==77);
+    #check(linux_send(a,b,view(data,0,1))==1);
+    #check(linux_recv(b,key,view_mut(buf,0,1))==-9 && buf[0]==77);
+    #check(linux_recv(key,a,view_mut(buf,0,1))==-9 && buf[0]==77);
+    #check(linux_recv(b,a,view_mut(buf,0,1))==1 && buf[0]==42);
+    #check(linux_close(key)==0 && linux_close(key)==-9);
+    i64 next=linux_datagram();
+    #check(next>key && linux_send(key,0,view(data,0,1))==-9);
+    #check(linux_send(next,0,view(data,0,1))==-9);
+    #check(linux_close(next)==0 && linux_close(a)==0 && linux_close(b)==0);"""
+    check = build("udp-mix", command([stream, MODE], probe.replace(b"TEST", mix)))
+    run(*trace, check, flag, pin)
+    if audit:
+        calls = log.read_text()
+        assert calls.count("sendto(") == 1 and calls.count("recvfrom(") == 2, calls
+        exchange(fault="recvfrom:error=EINTR:when=1")
+        exchange(fault="close:error=EIO:when=1", status=7)
+        # A missing source must not authorize the received prefix.
+        exchange(fault="recvfrom:retval=4:when=1", status=3)
+        for fault, status in (("getpeername:retval=0", 3), ("sendto:retval=3", 7)):
+            run(*trace, "-e", "inject="+fault+":when=1", app, flag, pin, status=status)
+            calls = log.read_text()
+            assert "(INJECTED)" in calls and calls.count("close(") == 1 and "recvfrom(" not in calls, calls
+            assert calls.count("sendto(") == int(status == 7), calls
+
+
 def dns_example():
     text = (ROOT / "docs/seed-platform.md").read_bytes()
     section = text.split(b"## One explicit DNS query", 1)[1]
@@ -1663,6 +1879,7 @@ def main():
             peer_grants(args.stream, build, args.trace)
             listener_grants(args.stream, build, args.trace)
             resolver_grants(args.stream, build, args.trace)
+            udp_grants(args.stream, build, args.trace)
             run(build("scripted", scripted))
             run(build("bad-clock", bad_clock))
             file_grants(folder, build("grant", read_only), args.trace)

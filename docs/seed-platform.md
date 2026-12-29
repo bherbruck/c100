@@ -57,7 +57,7 @@ linking, before replacing an executable or launching it. Keep directories
 and tools stable throughout. Changes after the final check can go undetected.
 
 On `run` this profile accepts a runtime file path,
-[one TCP peer](#one-outbound-tcp-peer),
+[one TCP peer](#one-outbound-tcp-peer), [one UDP peer](#one-connected-udp-peer),
 [one incoming connection](#one-inbound-tcp-connection) or
 [one DNS question](#one-explicit-dns-query). It rejects async tasks, result printing, executable caches,
 C API exports, certificate requirements and TLS. Use the separate [TLS commands](seed-tls.md#use-a-project-entry)
@@ -308,8 +308,10 @@ for provider startup, stream setup, synchronous steps and cleanup.
 | `drainResources` | `@waits27` | Close every live entry before TLS provider teardown, continuing after a failed close. |
 | `launchFile` | `@rgate153` | Check the optional plaintext file argument and publish only a validated descriptor. |
 | `claimFile` | `@rkeys154` | Revoke a plaintext launch grant before handing its descriptor to the table. |
-| `grantPeer` | `@peert181` | Parse one canonical, exact TCP endpoint into a private address slot. |
+| `grantPeer` | `@peert181` | Parse one canonical numeric endpoint into a private address slot. |
 | `connectPeer` | `@peert182` | Enforce the deadline and cancellation, verify the peer and transfer or close the socket. |
+| `udpKind` | `@udpio193` | Select a datagram socket for the granted address family. |
+| `udpTransfer` | `@udpio194` | Isolate connected sockets, constrain sends and verify the sender before publication. |
 | `bindLoopback` | `@binds151` | Select TCP or UDP, the exact loopback address and port zero. |
 | `startEndpoint` | `@ports43` | Control bind, listen and connect, transfer ownership or close on error. |
 | `transportClock` | `@stamp152` | Validate monotonic time and convert to whole milliseconds. |
@@ -445,7 +447,8 @@ with their sign reversed. These include `-9` for a bad key or kind,
 | `linux_paired(client, server)` | Borrow two live TCP keys and compare both directions. Return 0 for the two ends of the same loopback connection. |
 | `linux_datagram()` | Bind a nonblocking IPv4 UDP socket to 127.0.0.1 on a kernel-selected port and return a datagram key. |
 | `linux_datagram6()` | Bind a nonblocking IPv6 UDP socket to `::1` on a kernel-selected port and return a datagram key. |
-| `linux_send(local, peer, buffer)` | Send one byte view from a UDP key to a live UDP peer key. Return bytes sent. |
+| `linux_udp_peer(until, timer)` | Consume [one UDP grant](#one-connected-udp-peer) and return a connected datagram key. |
+| `linux_send(local, peer, buffer)` | Send to a live loopback peer or use zero for the connected peer. Return bytes sent. |
 | `linux_recv(local, peer, buffer)` | Receive one datagram from the expected UDP endpoint into a mutable byte view. Return bytes received. |
 | `linux_file()` | Consume the sole read-only launch grant. Absent or already consumed returns `-13`. |
 | `linux_clock()` | Return monotonic time in milliseconds. |
@@ -709,7 +712,7 @@ keys and uses `endpointIdentity` to check the peer’s bound address before
 permitting one send or receive. It uses the same check on the sender
 address returned by a receive.
 
-The UDP operations require two live datagram keys, even for a zero-length
+Loopback pair operations require two live datagram keys, even for a zero-length
 view. Invalid keys return `-9` before touching the queue. The kernel supplies
 the peer address from its bound socket. The receiver checks the source
 family, loopback address and port against that endpoint. Mixing IPv4 and
@@ -726,6 +729,88 @@ A missing or invalid peer address from the initial lookup fails before
 reading from the socket. The compiler discards the staged bytes on failure. On success only the received prefix
 changes. The example uses the same absolute deadlines and timer checks
 as the stream helpers. Cancellation at the wait leaves queued data intact.
+
+## One connected UDP peer
+
+A plaintext Linux x86-64 application may import
+`#extern_c i64 linux_udp_peer(i64 until,i64 timer);`.
+The launcher grants one connected UDP socket with `--udp-peer PIN`.
+Use the [numeric endpoint syntax](#one-outbound-tcp-peer) for one IPv4
+or IPv6 address and port. The first acquisition attempt consumes the
+grant, including on error. Missing and consumed grants return `-13`.
+This option excludes TCP grants, DNS, file input and TLS. No lock,
+environment variable or application data can choose the endpoint.
+
+For a local test save the following example as `main.c100` and have a
+UDP service at 127.0.0.2 port 9000 respond to `ping` with `PING`.
+
+```c100
+module packets;
+import std.net;
+
+#extern_c i64 linux_clock();
+#extern_c i64 linux_udp_peer(i64 until,i64 timer);
+#extern_c i64 linux_wait(i64 key,i64 timer,i32 direction,i32 ms);
+#extern_c i64 linux_send(i64 local,i64 peer,slice<u8> bytes);
+#extern_c i64 linux_recv(i64 local,i64 peer,slice_mut<u8> bytes);
+#extern_c i64 linux_close(i64 key);
+
+i64 exchange(i64 key,i64 until,i64 timer) {
+    auto budget=net.Budget{until:until,timer:timer};
+    auto io=net.Datagrams{clock:linux_clock,wait:linux_wait,send:linux_send,receive:linux_recv};
+    u8[4] request=[112,105,110,103];
+    u8[4] reply=[0,0,0,0];
+    i64 sent=net.send_packet(io,key,0,view(request,0,4),budget);
+    if (sent<0) { return sent; }
+    i64 got=net.receive_packet(io,key,0,view_mut(reply,0,4),budget);
+    if (got<0) { return got; }
+    if (got!=4 || reply[0]!=80 || reply[1]!=73 || reply[2]!=78 || reply[3]!=71) { return -5; }
+    return 0;
+}
+
+i32 main() {
+    auto client=net.Client{clock:linux_clock,wait:linux_wait,dial:linux_udp_peer,
+                           close:linux_close,handle:exchange};
+    auto budget=net.deadline_with(linux_clock,2000,0);
+    i64 outcome=net.with_peer(client,budget);
+    if (outcome==0) { return 0; }
+    if (outcome==-13) { return 3; }
+    return 1;
+}
+```
+
+```sh
+bin/c100 run main.c100 --linux-loopback --udp-peer 4:7f000002:9000
+bin/c100 run --project . --linux-loopback --udp-peer 4:7f000002:9000
+```
+
+An executable built with `--linux-loopback` also accepts the grant at
+launch. Socket creation uses a nonblocking close-on-exec descriptor
+and IPv6-only mode for IPv6. Acquisition checks the absolute deadline
+(up to 60000 ms), borrowed timer, `SO_ERROR` and the exact kernel peer
+address before publishing the key. UDP connect selects the peer locally.
+It does not confirm remote availability, authenticate packets or provide
+confidentiality. The grant permits arbitrary application datagrams to
+that endpoint for the lifetime of the key.
+
+Pass the positive key as `local` and **zero** as `peer` for both operations
+of `net.Datagrams`. A zero peer never selects an ordinary loopback key.
+Mixing the connected key with another key in either direction fails with
+`-9` before I/O. The key also cannot be used for stream operations.
+Only `linux_close` retires the key. `net.with_peer` closes it on ordinary
+handler return, including timeout and cancellation. A failure during
+installation closes the unpublished socket. After close, the key is stale.
+
+The caller may exchange multiple messages under one budget. Each send
+uses the socket's connected destination with no address argument.
+The kernel filters by source. The runtime checks every received address,
+port and IPv6 scope against the original pin before publishing the prefix.
+A source mismatch returns `-13`, truncation `-90`. Negative returns preserve
+the receive buffer. A zero byte count is an empty message. As for local
+datagrams, `net.send_packet` and `net.receive_packet` retry interrupted or
+temporarily unavailable transfers under the original budget. A ready
+timer cancels a wait with `-125` without consuming a queued packet.
+Expiry returns `-110`. Neither can undo an already completed transfer.
 
 ## Local DNS resolution
 
@@ -852,7 +937,8 @@ Loopback confines addresses but does not authenticate peers. Other local
 processes can connect to the listener. Plaintext programs need an explicit
 [peer grant](#one-outbound-tcp-peer) for an outbound remote connection.
 A separate [listener grant](#one-inbound-tcp-connection) permits one
-inbound connection. A [DNS grant](#one-explicit-dns-query) permits one
+inbound connection. A [UDP grant](#one-connected-udp-peer) permits
+messages on one connected socket. A [DNS grant](#one-explicit-dns-query) permits one
 UDP question to a fixed endpoint. Plaintext programs have no system resolver, TLS or filesystem writes. The
 [separate TLS grant](seed-tls.md) supports a loopback pair or a
 [verified outbound client](seed-tls.md#outbound-tls-client). Use a trusted launch path.
@@ -871,7 +957,10 @@ datagrams, truncation and unexpected senders. Outbound tests use only
 controlled local servers on 127.0.0.2 and ::1. Resolver tests check
 wrong ports, truncated and altered replies, transaction mismatches,
 timeouts, cancellation, interrupted receives, short entropy reads
-and failed closes. TCP tests check grant reuse,
+and failed closes. Connected UDP tests check mixed keys, empty messages,
+table exhaustion and cancellation. They also alter the returned port and
+IPv6 scope after a real receive and verify that no bytes reach the caller.
+TCP tests check grant reuse,
 cancellation, failure to connect, late completion and injected peer
 identity mismatches before any application write. Nonlocal address
 fixtures only exercise argument parsing. The [CLI tests](../tools/test_direct_commands.py)

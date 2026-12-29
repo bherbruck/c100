@@ -259,6 +259,9 @@ both optimization settings. Keep timing separate from CI correctness.
   on a pinned IPv4 or IPv6 endpoint. Refuse wildcards and close the
   listener before exposing the accepted stream. Reusable external
   listeners and peer authentication remain open.
+- [x] Grant [one connected UDP socket](seed-platform.md#one-connected-udp-peer)
+  to an exact numeric peer. Check cancellation, mixed keys, sender
+  identity, empty and truncated packets, and cleanup on local fixtures.
 - [x] Authorize [one A or AAAA lookup](seed-platform.md#one-explicit-dns-query)
   at an exact numeric UDP endpoint. Test sender and transaction checks,
   deadline expiry, cancellation and unchanged buffers on failure using

@@ -1090,10 +1090,14 @@ a native backend before binding its socket. Each client still has to
 request the matching `--pool` or `--threads` for the individual call or step.
 
 For plaintext applications the optional `//+dest` block runs `grantPeer`
-(`@peert181`) to validate one launcher-supplied numeric TCP endpoint.
-Only [`linux_peer`](seed-platform.md#one-outbound-tcp-peer) uses
+(`@peert181`) to validate one launcher-supplied numeric endpoint.
+[`linux_peer`](seed-platform.md#one-outbound-tcp-peer) and
+[`linux_udp_peer`](seed-platform.md#one-connected-udp-peer) use
 `connectPeer` (`@peert182`) to dial it. The worker checks connection
 status, peer identity and the caller’s budget before publishing a key.
+The UDP mode adds `//+udpp` for `udpKind` (`@udpio193`) and
+`udpTransfer` (`@udpio194`). These select a datagram socket, reject
+mixed keys and check the returned sender address and length.
 
 [`linux_incoming`](seed-platform.md#one-inbound-tcp-connection) instead
 uses the `//+recv` policies. `incomingAddress` (`@incom185`) checks the
