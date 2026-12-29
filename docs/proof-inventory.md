@@ -175,16 +175,22 @@ Ordinary mode retains the guard. This rule skips exclusive loans,
 branches, loops, short-circuit expressions and propagation. An unsupported
 assignment discards the old value, so it cannot justify a later call.
 
-For structured loops the standalone pass can follow up to 64 mutable
-integer bindings. Locals take priority. In synchronous functions, any
+In a function with a branch, match or loop, the standalone pass can
+follow up to 64 mutable integer bindings. Locals take priority. In synchronous functions, any
 remaining slots track assigned integer parameters passed by value.
 Unsigned indices get slots first, followed by signed parameters.
 Exclusive loans are excluded. Contracts still read entry values at exit.
 A write replaces the current value. The pass
 saves incoming values before an `if` or two-arm `match`, checks each arm
 independently, and forgets disagreements between arms that reach the
-join. A terminating arm contributes no fallthrough value. This also
-applies to private integer locals in tasks, independently of clock
+join. A terminating arm contributes no fallthrough value. For example,
+if the first arm of a two-arm match assigns zero and the other returns,
+the checker can refute a positive precondition after the match. If
+both arms reach the call and only one assigns zero, the precondition
+stays guarded. The [branch tests](../tools/test_seed_inventory.py)
+check both arm orders and compare trap locations with stage zero.
+
+This analysis also applies to private integer locals in tasks, independently of clock
 and scheduler state. At each header the analysis forgets every binding
 the body may write, including nested assignments and writes before
 `continue`. An inner loop can keep an outer counter's bounds if it
@@ -530,6 +536,13 @@ was for the subtraction after the loop in `tools/manifest.c100`'s
 condition cannot be false in this model. The site remains selected
 but generates no obligation on that path. This analysis cannot
 justify removing a guard when the adapter supplies a real reader.
+
+On the 0.174 tools and coordinator at `f268e57d`, extending branch
+tracking to functions without loops gained 39 proofs and lost none.
+The standalone count changed from 3,439 of 6,929 to 3,478 of 6,928.
+Stage zero proved 3,533 of 6,907. Both selected 9,011 sites. By source
+occurrence, 235 proofs appeared only in stage zero and 180 only in the
+standalone report. These totals still exclude the compiler engine.
 
 ### Standard library coverage
 

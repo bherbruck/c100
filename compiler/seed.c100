@@ -30144,7 +30144,6 @@ void ivLocals(i32 f) {
     i32 activeCount=0;
     i32 level=0;
     i32 deepest=0;
-    bool loop=false;
     i32 i=ivFn(f,2);
     while (i<=ivFn(f,3)) {
         ivTick();
@@ -30152,7 +30151,6 @@ void ivLocals(i32 f) {
         i32 t=ivEvent(i,1);
         if (op== -6) { return; }
         if (op==INVARIANT && ivEvent(i+1,0)!=WHILE) { return; }
-        if (op==WHILE) { loop=true; }
         if (op==IF || op==WHILE || op==IV_MATCH) {
             level=level+1;
             if (level>deepest) { deepest=level; }
@@ -30169,7 +30167,7 @@ void ivLocals(i32 f) {
         }
         i=i+1;
     }
-    if (!loop || level!=0 || deepest*activeCount>384) { return; }
+    if (deepest==0 || level!=0 || deepest*activeCount>384) { return; }
     // Preserve the existing budget for locals and unsigned indices.
     // Use the remaining slots for assigned signed parameters. Input
     // snapshots are kept separately for postconditions in ivBindInputs.
