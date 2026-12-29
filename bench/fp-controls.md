@@ -138,6 +138,70 @@ for root in "$before" "$after"; do
 done
 ```
 
+## Follow-up on the combined compiler
+
+This separate [staging comparison](fp-controls.json) under
+`staging_after_0_176` starts at the 0.176 stream compiler above.
+It compares a local candidate at `4a2bf05c` containing bounded
+[Linux prefaulting](../docs/seed-exports.md). Both sides already
+include control reuse and deferred NaN packing. The earlier
+`staging` experiment below predates the NaN change.
+
+The table shows median thread CPU microseconds per public call.
+Parentheses count pairs in which the candidate used less time.
+Both pipelines use llc O2. Full also runs LLVM `default<O2>`.
+This run used the same hardware, tools and CPU as the release
+comparison with three warmups, 31 randomized pairs and all output
+and guard checks. It has no C17 column. Use only within-row pairs
+for this comparison.
+
+| Input | Fast | Full |
+|---|---:|---:|
+| One point | 8.23 → 7.96 (19/31) | 7.96 → 8.15 (11/31) |
+| 512 points | 39.85 → 36.43 (24/31) | 28.02 → 23.45 (24/31) |
+| Two faces | 10.10 → 10.19 (14/31) | 9.56 → 9.54 (14/31) |
+| 64 faces | 22.09 → 20.49 (23/31) | 17.25 → 15.73 (25/31) |
+| 512 faces | 95.56 → 91.29 (20/31) | 70.27 → 65.39 (23/31) |
+| 8,192 faces, nonplanar | 1,402.97 → 1,339.42 (25/31) | 1,055.34 → 970.79 (27/31) |
+| 8,192 faces, first index invalid | 254.17 → 178.20 (29/31) | 235.66 → 141.58 (31/31) |
+
+Full O2 saved 16.3% on 512 points and 8.0% on the valid nonplanar
+mesh. The invalid index control saved 39.9% without doing any geometry.
+The one-point and two-face inputs stay below the prefault threshold
+and showed mixed results, including a 2.4% slower full O2 singleton.
+Prefaulting is a Linux hint and results can vary with memory pressure.
+
+For both workloads the emitted IR matched byte for byte outside the
+mapping helpers. Full O2 object text grew from 1,576 to 1,598 bytes
+for geometry and 5,118 to 5,134 for mesh. Fast object text grew by
+112 bytes each. These are object sizes before linking, unlike the
+shared-library sizes above.
+
+The candidate's [page and fault tests](../tools/test_seed_import_native.py)
+passed at O0 and O2. They exercise the actual mapping path and
+instrumented variants for flag selection, failure cleanup and
+rollback. A successful map still provides private scratch. All
+caller-visible writes still wait for success.
+
+Run in the `4a2bf05c` checkout with `after` set to the same 0.176
+build directory as above. The first translation uses 0.176's older
+compiler templates. Translating twice picks up the candidate templates.
+The resulting compiler reproduced its LLVM byte for byte.
+
+```sh
+base="$after/c100-ir-linux-x86_64/bin/c100-ir"
+stream="$base"
+for stage in once post; do
+    "$stream" --compiler <compiler/seed.c100 >"build/$stage.ll"
+    llc -filetype=obj -O=0 -o "build/$stage.o" "build/$stage.ll"
+    ld -static -e _start --build-id=none -o "build/$stage" "build/$stage.o"
+    stream="build/$stage"
+done
+build/post --compiler <compiler/seed.c100 | cmp - build/post.ll
+nice -n 4 python3 bench/fp_controls.py --stream build/post --staging "$base" \
+    --cpu 2 --rounds 31 --json build/staging-after.json
+```
+
 ## Reuse in synchronous LLVM code
 
 The [guard change](../docs/seed-float.md#floating-point-control-checks-in-native-code)
