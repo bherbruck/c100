@@ -58,6 +58,7 @@ def check(folder, first, source, level, tools):
     tagged_callbacks(folder, exe, level, tools)
     acceptance(folder, exe, level, tools)
     fixture_limits(folder, exe, level, tools)
+    printed_results(folder, exe, level, tools)
 
     # The last executable has no host driver. Require the same result
     # on an ordinary input and the exact diagnostic on rejection.
@@ -76,6 +77,29 @@ def check(folder, first, source, level, tools):
     command([exe, "--print-result", "--compiler"], source, 2)
     source_limits(folder, exe, level)
     print(f"Direct compiler -O{level} passed three generations, application and rejection checks")
+
+
+def printed_results(folder, compiler, level, tools):
+    signed = b"module small; i32 main(){return -2147483648;}"
+    task = b"module large; async u32 answer(){await yield_now();return 4294967295;}"
+    for source, flags, first in [(signed, [], -2147483648), (task, ["--async", "answer"], 4294967295)]:
+        plain = command([compiler, *flags], source)
+        assert b"@print156(" not in plain and b"@print(" not in plain
+        module = command([compiler, *flags, "--print-result"], source)
+        assert module.count(b"define internal i64 @print156(") == 1
+        # Exercise identical raw words under both entry signatures. Keep
+        # the real call first, including the task's full unsigned result.
+        values = [0, 9, 10, 99, 100, 2147483647, -2147483648, -100, -10, -1]
+        call = b"call void @print(i32 %result)\n"
+        assert module.count(call) == 1
+        extra = b"".join(f"call void @print(i32 {n})\n".encode() for n in values)
+        _, exe = compile_module(folder, "printed", module.replace(call, call+extra), level, tools)
+        if flags:
+            values = [n & 0xffffffff for n in values]
+        assert command([exe]) == b"".join(f"{n}\n".encode() for n in [first, *values])
+        proc = subprocess.run([exe], capture_output=True, timeout=10,
+                              env={"PATH": ""}, preexec_fn=lambda: os.close(1))
+        assert (proc.returncode, proc.stdout, proc.stderr) == (2, b"", b"")
 
 
 def fixture_limits(folder, compiler, level, tools):

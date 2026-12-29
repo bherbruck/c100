@@ -18,6 +18,14 @@ signed decimal return value and exits successfully. Without the flag,
 it uses the return value as the process exit status. A trap writes its
 code and half-open byte interval to standard error, then exits with 101.
 
+Only entries requesting printed results include `printScalar` from
+[the C100 runtime policies](../tools/pack-ir.c100). It interprets the
+entry's 32 bits as signed except for an `async u32` result, which
+prints its full unsigned value. It forms the magnitude in a wider
+word, writes backward into a private 12-byte array and passes the
+digits, optional minus sign and newline to the output adapter in one
+read-only slice. Failed writes exit with status 2.
+
 The ordinary runtime and the compiler format plain errors and traps
 with `diagnosticLine` from [the C100 runtime policies](../tools/pack-ir.c100).
 It writes a complete line into a private 36-byte buffer. The adapter

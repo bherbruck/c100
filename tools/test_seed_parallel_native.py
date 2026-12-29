@@ -4746,7 +4746,32 @@ void payloadPolicy(){
     #check(livePayload(262144,0,0,payloadNever)==10);
     #check(livePayload(262144,0,18446744073709551615,payloadNever)==10);
 }
+void resultZero(slice<u8> text){ #check(text.len==2 && text[0]==48 && text[1]==10); }
+void resultMinusOne(slice<u8> text){
+    #check(text.len==3 && text[0]==45 && text[1]==49 && text[2]==10);
+}
+void resultMin(slice<u8> text){
+    u8[12] want=[45,50,49,52,55,52,56,51,54,52,56,10];
+    #check(text.len==12);
+    usize i=0;
+    while (i<12) { #check(text[i]==want[i]); i=i+1; }
+}
+void resultMax(slice<u8> text){
+    u8[11] want=[52,50,57,52,57,54,55,50,57,53,10];
+    #check(text.len==11);
+    usize i=0;
+    while (i<11) { #check(text[i]==want[i]); i=i+1; }
+}
+void resultNever(slice<u8> text){ #check(false); }
+void resultPolicy(){
+    #check(printScalar(0,0,resultZero)==2 && printScalar(0,1,resultZero)==2);
+    #check(printScalar(2147483648,0,resultMin)==12);
+    #check(printScalar(4294967295,0,resultMinusOne)==3);
+    #check(printScalar(4294967295,1,resultMax)==11);
+    #check(printScalar(4294967296,1,resultNever)==0 && printScalar(7,2,resultNever)==0);
+}
 void sessionPolicy(){
+    resultPolicy();
     payloadPolicy();
     fileLaunchPolicy();
     transportClockPolicy();
@@ -5999,6 +6024,8 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("print-sign", POLICY_CASE.replace("printScalar(2147483648,0", "printScalar(2147483648,1")),
+        ("print-byte", POLICY_CASE.replace("printScalar(4294967295,1", "printScalar(4294967294,1")),
         ("payload-stack", POLICY_CASE.replace("livePayload(262144,262141,3", "livePayload(262144,262142,3")),
         ("payload-end", POLICY_CASE.replace("livePayload(294911,262143,1", "livePayload(294912,262143,1")),
         ("file-publish", POLICY_CASE.replace("fileOpenZero,fileSaveZero", "fileOpenZero,fileNoSave")),
@@ -6229,7 +6256,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 156
+    assert len(definitions) >= 157
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "traps", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -6269,7 +6296,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits", "flags", "multi", "front", "front", "stdin", "argio", "trial", "pfile", "pfile", "paths", "spawn", "tools", "tools", "clock", "notes", "notes", "pulls", "pulls", "certs", "certs", "banks", "boots", "bound", "calls", "extra", "issue", "limit", "digit", "coord", "start", "purge", "purge", "txfer", "binds", "stamp", "rgate", "rkeys", "reach"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits", "flags", "multi", "front", "front", "stdin", "argio", "trial", "pfile", "pfile", "paths", "spawn", "tools", "tools", "clock", "notes", "notes", "pulls", "pulls", "certs", "certs", "banks", "boots", "bound", "calls", "extra", "issue", "limit", "digit", "coord", "start", "purge", "purge", "txfer", "binds", "stamp", "rgate", "rkeys", "reach", "print"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain", "traps", "extra"):
@@ -6295,11 +6322,13 @@ def checked_policy(folder, stream, tools):
             present = b"define internal void @report(" in module if prefix == "plain" else prefix in role
             if prefix == "flush":
                 present = b"define internal void @write(" in module
+            if prefix == "print":
+                present = b"call void @print(i32 %result)" in module
             assert module.count(expected) == present, (prefix, i, role)
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp", b"efds", b"mcpq", b"argv", b"msrc", b"eopn", b"estr", b"esel", b"prfs", b"edir", b"pref", b"duet", b"sopt", b"mopt", b"srvc", b"sget", b"targ", b"imgs", b"pbuf", b"path", b"exec", b"tool", b"tick", b"rept", b"pull", b"cert", b"memo", b"boot", b"caps", b"nctl", b"dmsg", b"derr", b"test", b"nums", b"prev", b"main", b"wipe", b"step", b"bind", b"msec", b"rarg", b"rkey", b"proj")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp", b"efds", b"mcpq", b"argv", b"msrc", b"eopn", b"estr", b"esel", b"prfs", b"edir", b"pref", b"duet", b"sopt", b"mopt", b"srvc", b"sget", b"targ", b"imgs", b"pbuf", b"path", b"exec", b"tool", b"tick", b"rept", b"pull", b"cert", b"memo", b"boot", b"caps", b"nctl", b"dmsg", b"derr", b"test", b"nums", b"prev", b"main", b"wipe", b"step", b"bind", b"msec", b"rarg", b"rkey", b"proj", b"prnt")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -6356,11 +6385,11 @@ def checked_policy(folder, stream, tools):
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
                        (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n"), (74, b"16384"), (75, b"4194305"), (76, b" 772\n"),
-                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770"), (83, b" 10\n"), (84, b" 99\n"), (85, b" 256\n"), (86, b"67108864"), (87, b" 1000\n"), (88, b" 30000\n"), (89, b" 12\n"), (90, b" 64\n"), (91, b"59768832"), (92, b"4194305"), (93, b" 8\n"), (94, b"65536"), (95, b"255"), (96, b" 68\n"), (97, b" 76\n"), (98, b"2052"), (99, b"4096"), (100, b"4096"), (101, b" 1\n"), (102, b" 7\n"), (103, b" 3\n"), (104, b"4194305"), (105, b"62914560"), (106, b"12582913"), (107, b"8192"), (108, b"8193"), (109, b" 47\n"), (110, b"4194305"), (111, b"4096"), (112, b"400001"), (113, b" 86\n"), (114, b"8193"), (115, b"67108864"), (116, b" 57\n"), (117, b" 76\n"), (118, b" 149\n"), (119, b" 76\n"), (120, b" 85\n"), (121, b" 86\n"), (122, b"8388609"), (123, b"32768"), (124, b" 31\n"), (125, b"4096"), (126, b"4194305"), (127, b" 131\n"), (128, b" 99\n"), (129, b" 47\n"), (130, b"67108864"), (131, b"709551615"), (132, b"2147483648"), (133, b"32768"), (134, b"4088"), (135, b"32768"), (136, b"32768"), (137, b"8192"), (138, b"53477376"), (139, b"8192"), (140, b" 147\n"), (141, b" 3232\n"), (142, b" 4097\n"), (143, b" 10000\n"), (144, b" 16785408\n"), (145, b" 1000000000\n"), (146, b" 48238592\n"), (147, b" 12582912\n"), (148, b" 16384\n"), (149, b" 1\n"), (150, b" 9223372036854775807\n"), (151, b" 16777343\n"), (152, b" 9223372036854774\n"), (153, b" 3\n"), (154, b" 8\n"), (155, b" 294912\n")):
+                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770"), (83, b" 10\n"), (84, b" 99\n"), (85, b" 256\n"), (86, b"67108864"), (87, b" 1000\n"), (88, b" 30000\n"), (89, b" 12\n"), (90, b" 64\n"), (91, b"59768832"), (92, b"4194305"), (93, b" 8\n"), (94, b"65536"), (95, b"255"), (96, b" 68\n"), (97, b" 76\n"), (98, b"2052"), (99, b"4096"), (100, b"4096"), (101, b" 1\n"), (102, b" 7\n"), (103, b" 3\n"), (104, b"4194305"), (105, b"62914560"), (106, b"12582913"), (107, b"8192"), (108, b"8193"), (109, b" 47\n"), (110, b"4194305"), (111, b"4096"), (112, b"400001"), (113, b" 86\n"), (114, b"8193"), (115, b"67108864"), (116, b" 57\n"), (117, b" 76\n"), (118, b" 149\n"), (119, b" 76\n"), (120, b" 85\n"), (121, b" 86\n"), (122, b"8388609"), (123, b"32768"), (124, b" 31\n"), (125, b"4096"), (126, b"4194305"), (127, b" 131\n"), (128, b" 99\n"), (129, b" 47\n"), (130, b"67108864"), (131, b"709551615"), (132, b"2147483648"), (133, b"32768"), (134, b"4088"), (135, b"32768"), (136, b"32768"), (137, b"8192"), (138, b"53477376"), (139, b"8192"), (140, b" 147\n"), (141, b" 3232\n"), (142, b" 4097\n"), (143, b" 10000\n"), (144, b" 16785408\n"), (145, b" 1000000000\n"), (146, b" 48238592\n"), (147, b" 12582912\n"), (148, b" 16384\n"), (149, b" 1\n"), (150, b" 9223372036854775807\n"), (151, b" 16777343\n"), (152, b" 9223372036854774\n"), (153, b" 3\n"), (154, b" 8\n"), (155, b" 294912\n"), (156, b" 4294967295\n")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -6455,7 +6484,7 @@ def checked_policy(folder, stream, tools):
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
                      (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial"), (67, b"jobs"),
                      (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth"), (74, b"pump"), (75, b"snap"), (76, b"xchg"),
-                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess"), (84, b"life"), (85, b"life"), (86, b"flow"), (87, b"chan"), (88, b"chan"), (89, b"cred"), (90, b"cred"), (91, b"swap"), (92, b"load"), (93, b"serv"), (94, b"pair"), (95, b"leaf"), (96, b"leaf"), (97, b"wopt"), (98, b"prob"), (99, b"rows"), (100, b"entr"), (101, b"entr"), (102, b"perm"), (103, b"dirs"), (104, b"info"), (105, b"edit"), (106, b"resp"), (107, b"efds"), (108, b"mcpq"), (109, b"argv"), (110, b"msrc"), (111, b"eopn"), (112, b"estr"), (113, b"esel"), (114, b"prfs"), (115, b"edir"), (116, b"pref"), (117, b"duet"), (118, b"sopt"), (119, b"mopt"), (120, b"srvc"), (121, b"srvc"), (122, b"sget"), (123, b"targ"), (124, b"imgs"), (125, b"pbuf"), (126, b"pbuf"), (127, b"path"), (128, b"exec"), (129, b"tool"), (130, b"tool"), (131, b"tick"), (132, b"rept"), (133, b"rept"), (134, b"pull"), (135, b"pull"), (136, b"cert"), (137, b"cert"), (138, b"memo"), (139, b"boot"), (140, b"caps"), (141, b"nctl"), (142, b"dmsg"), (143, b"derr"), (144, b"test"), (145, b"nums"), (146, b"prev"), (147, b"main"), (148, b"wipe"), (149, b"wipe"), (150, b"step"), (151, b"bind"), (152, b"msec"), (153, b"rarg"), (154, b"rkey"), (155, b"proj")):
+                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess"), (84, b"life"), (85, b"life"), (86, b"flow"), (87, b"chan"), (88, b"chan"), (89, b"cred"), (90, b"cred"), (91, b"swap"), (92, b"load"), (93, b"serv"), (94, b"pair"), (95, b"leaf"), (96, b"leaf"), (97, b"wopt"), (98, b"prob"), (99, b"rows"), (100, b"entr"), (101, b"entr"), (102, b"perm"), (103, b"dirs"), (104, b"info"), (105, b"edit"), (106, b"resp"), (107, b"efds"), (108, b"mcpq"), (109, b"argv"), (110, b"msrc"), (111, b"eopn"), (112, b"estr"), (113, b"esel"), (114, b"prfs"), (115, b"edir"), (116, b"pref"), (117, b"duet"), (118, b"sopt"), (119, b"mopt"), (120, b"srvc"), (121, b"srvc"), (122, b"sget"), (123, b"targ"), (124, b"imgs"), (125, b"pbuf"), (126, b"pbuf"), (127, b"path"), (128, b"exec"), (129, b"tool"), (130, b"tool"), (131, b"tick"), (132, b"rept"), (133, b"rept"), (134, b"pull"), (135, b"pull"), (136, b"cert"), (137, b"cert"), (138, b"memo"), (139, b"boot"), (140, b"caps"), (141, b"nctl"), (142, b"dmsg"), (143, b"derr"), (144, b"test"), (145, b"nums"), (146, b"prev"), (147, b"main"), (148, b"wipe"), (149, b"wipe"), (150, b"step"), (151, b"bind"), (152, b"msec"), (153, b"rarg"), (154, b"rkey"), (155, b"proj"), (156, b"prnt")):
         original = definitions[i]
         # Some policies have no callback pointer to corrupt.
         wrong_type = (original.replace(b"i64 %p", b"i32 %p", 1) if i in (115, 140, 145, 146)
