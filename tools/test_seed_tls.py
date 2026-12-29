@@ -331,6 +331,66 @@ def run(exe, args=LAUNCH, status=0, trace=False):
             assert "ping" not in rest and "PING" not in rest
 
 
+EVENT_LOG = b"""
+@events = internal global i64 0
+define internal void @record(i64 %id) {
+  %old = load i64, ptr @events
+  %shift = mul i64 %old, 10
+  %next = add i64 %shift, %id
+  store i64 %next, ptr @events
+  ret void
+}
+"""
+
+
+def step_probe(folder, stream, tools):
+    # Use the last slot, a detached stream, and a timer. Count table scans,
+    # queue resets and provider calls without opening any sockets. Only the
+    # one accepted read may touch the provider, even after a retry mismatch.
+    module = command([stream, MODE], b"""
+module probe;
+#extern_c i64 linux_pull(i64 key,slice_mut<u8> data);
+i32 main() {
+    u8[2] bytes=[67,68];
+    #check(linux_pull(0,view_mut(bytes,0,1))== -9);
+    #check(linux_pull(14,view_mut(bytes,0,1))== -9);
+    #check(linux_pull(15,view_mut(bytes,0,1))== -9);
+    #check(linux_pull(16,view_mut(bytes,0,1))== -9);
+    #check(linux_pull(17,view_mut(bytes,0,0))== -22);
+    #check(linux_pull(17,view_mut(bytes,0,1))== -11);
+    #check(linux_pull(17,view_mut(bytes,0,2))== -71);
+    #check(bytes[0]==67 && bytes[1]==68);
+    return 0;
+}
+""")
+    for original, replacement in [
+            (b"call void @platform_args(ptr %stack)", b"""call void @publish_key(i32 0, i64 13, i64 15, i64 2, i64 71, i64 16)
+  call void @publish_key(i32 0, i64 14, i64 16, i64 4, i64 72, i64 17)
+  call void @publish_key(i32 0, i64 15, i64 17, i64 2, i64 73, i64 18)
+  %ssl = getelementptr %Resource, ptr @resources, i64 15, i32 3
+  store ptr inttoptr (i64 87 to ptr), ptr %ssl
+  %state = getelementptr %Resource, ptr @resources, i64 15, i32 4
+  store i32 -1, ptr %state"""),
+            (b"%i = call i64 @slots23(", b"call void @record(i64 1)\n  %i = call i64 @slots23("),
+            (b"call void @ERR_clear_error()", b"""%length = getelementptr %Resource, ptr @resources, i64 15, i32 5
+  %n = load i32, ptr %length
+  %saved = icmp eq i32 %n, 1
+  %id = select i1 %saved, i64 2, i64 9
+  call void @record(i64 %id)"""),
+            (b"%r = call i32 @SSL_read(ptr %ssl, ptr %buffer, i32 %size)",
+             b"call void @record(i64 3)\n  %r = add i32 0, -1"),
+            (b"%why = call i32 @SSL_get_error(ptr %ssl, i32 %rc)",
+             b"call void @record(i64 4)\n  %why = add i32 0, 2"),
+            (b"call void @exit(i32 %result)", b"""%log = load i64, ptr @events
+  %ordered = icmp eq i64 %log, 111112341
+  %code = select i1 %ordered, i32 %result, i32 99
+  call void @exit(i32 %code)""")]:
+        assert module.count(original) == 1, original
+        module = module.replace(original, replacement)
+    for level in (0, 2):
+        run(build(folder, "step", module + EVENT_LOG, level, tools), args=())
+
+
 def teardown_probe(folder, stream, tools):
     # Keep the emitted slot table, publication, revocation and actual buffer
     # cleansing. Replace only process entry, provider handles and Linux close.
@@ -349,15 +409,7 @@ def teardown_probe(folder, stream, tools):
     # Record revocation, both close attempts, both context releases and
     # provider shutdown in that order. The first close fails with EINTR.
     # Repeat with aliased contexts to check that only one release occurs.
-    module += b"""
-@events = internal global i64 0
-define internal void @record(i64 %id) {
-  %old = load i64, ptr @events
-  %shift = mul i64 %old, 10
-  %next = add i64 %shift, %id
-  store i64 %next, ptr @events
-  ret void
-}
+    module += EVENT_LOG + b"""
 define internal void @probe_SSL_free(ptr %handle) {
   %slot = getelementptr %Resource, ptr @resources, i64 0, i32 3
   %session = load ptr, ptr %slot
@@ -679,6 +731,7 @@ def main():
         folder = Path(name)
         credentials(folder)
         teardown_probe(folder, args.stream, tools)
+        step_probe(folder, args.stream, tools)
         if args.cli:
             cli_cases(args.cli.resolve(), folder, tools, args.trace)
         for level in (0, 2):
