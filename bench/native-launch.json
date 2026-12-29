@@ -1,0 +1,904 @@
+{
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "affinity": [
+    2
+  ],
+  "versions": [
+    "Debian LLVM version 19.1.7",
+    "GNU ld (GNU Binutils for Debian) 2.44"
+  ],
+  "sha256": {
+    "before": "39b33ea753acd5172ac434aa53839d2a04a07d2a4f9361e78b637c27f1d10059",
+    "after": "93fd1027c9543903d1bb3153cca62fd3b020473df3a27b24820ffcfea14284f2"
+  },
+  "pairs": [
+    [
+      {
+        "side": "before",
+        "command_cpu_us": 476893,
+        "report": {
+          "schema": 1,
+          "engine": "standalone-native",
+          "samples": 5,
+          "warmup": 1,
+          "peak_rss_kib": 38836,
+          "results": [
+            8,
+            16
+          ],
+          "cold_us": [
+            904538,
+            791539
+          ],
+          "p50_us": 280938,
+          "p95_us": 373537,
+          "totals": {
+            "semantic_checked": 5,
+            "semantic_reused": 495,
+            "ir_reused": 495,
+            "native_emitted": 5,
+            "native_reused": 495,
+            "proof_reused": 0
+          },
+          "times_us": [
+            280938,
+            350969,
+            179110,
+            246401,
+            373537
+          ],
+          "ready_us": [
+            249707,
+            339278,
+            178784,
+            227499,
+            349719
+          ],
+          "reused": [
+            99,
+            99,
+            99,
+            99,
+            99
+          ],
+          "body_totals_us": {
+            "resolve": 483,
+            "relocate": 1382,
+            "check": 37343
+          },
+          "native_totals_us": {
+            "prepare": 3224,
+            "llc": 867060,
+            "merge": 186842,
+            "link": 162406,
+            "probe": 9614
+          },
+          "phase_totals_us": {
+            "snapshot": 9407,
+            "lex": 2471,
+            "declarations": 39982,
+            "plan": 1273,
+            "bodies": 39208,
+            "finish": 26,
+            "native": 1229146,
+            "publish": 23474,
+            "execute": 85968
+          }
+        }
+      },
+      {
+        "side": "after",
+        "command_cpu_us": 494605,
+        "report": {
+          "schema": 1,
+          "engine": "standalone-native",
+          "samples": 5,
+          "warmup": 1,
+          "peak_rss_kib": 38920,
+          "results": [
+            8,
+            16
+          ],
+          "cold_us": [
+            914312,
+            760195
+          ],
+          "p50_us": 356841,
+          "p95_us": 379607,
+          "totals": {
+            "semantic_checked": 5,
+            "semantic_reused": 495,
+            "ir_reused": 495,
+            "native_emitted": 5,
+            "native_reused": 495,
+            "proof_reused": 0
+          },
+          "times_us": [
+            362014,
+            322318,
+            379607,
+            356841,
+            339238
+          ],
+          "ready_us": [
+            320358,
+            318520,
+            348176,
+            352427,
+            306070
+          ],
+          "reused": [
+            99,
+            99,
+            99,
+            99,
+            99
+          ],
+          "body_totals_us": {
+            "resolve": 468,
+            "relocate": 1065,
+            "check": 67367
+          },
+          "native_totals_us": {
+            "prepare": 29815,
+            "llc": 1132023,
+            "merge": 236438,
+            "link": 123611,
+            "probe": 8684
+          },
+          "phase_totals_us": {
+            "snapshot": 10807,
+            "lex": 2055,
+            "declarations": 30256,
+            "plan": 756,
+            "bodies": 68900,
+            "finish": 26,
+            "native": 1530571,
+            "publish": 2180,
+            "execute": 114467
+          }
+        }
+      }
+    ],
+    [
+      {
+        "side": "after",
+        "command_cpu_us": 468677,
+        "report": {
+          "schema": 1,
+          "engine": "standalone-native",
+          "samples": 5,
+          "warmup": 1,
+          "peak_rss_kib": 38936,
+          "results": [
+            8,
+            16
+          ],
+          "cold_us": [
+            816505,
+            749719
+          ],
+          "p50_us": 254314,
+          "p95_us": 309030,
+          "totals": {
+            "semantic_checked": 5,
+            "semantic_reused": 495,
+            "ir_reused": 495,
+            "native_emitted": 5,
+            "native_reused": 495,
+            "proof_reused": 0
+          },
+          "times_us": [
+            309030,
+            249581,
+            254314,
+            300030,
+            251150
+          ],
+          "ready_us": [
+            297041,
+            237876,
+            242566,
+            286316,
+            247118
+          ],
+          "reused": [
+            99,
+            99,
+            99,
+            99,
+            99
+          ],
+          "body_totals_us": {
+            "resolve": 530,
+            "relocate": 1039,
+            "check": 3184
+          },
+          "native_totals_us": {
+            "prepare": 9851,
+            "llc": 911288,
+            "merge": 163134,
+            "link": 115508,
+            "probe": 12716
+          },
+          "phase_totals_us": {
+            "snapshot": 18170,
+            "lex": 2175,
+            "declarations": 70561,
+            "plan": 708,
+            "bodies": 4753,
+            "finish": 26,
+            "native": 1212497,
+            "publish": 2027,
+            "execute": 53188
+          }
+        }
+      },
+      {
+        "side": "before",
+        "command_cpu_us": 475167,
+        "report": {
+          "schema": 1,
+          "engine": "standalone-native",
+          "samples": 5,
+          "warmup": 1,
+          "peak_rss_kib": 38836,
+          "results": [
+            8,
+            16
+          ],
+          "cold_us": [
+            745308,
+            708721
+          ],
+          "p50_us": 289979,
+          "p95_us": 359556,
+          "totals": {
+            "semantic_checked": 5,
+            "semantic_reused": 495,
+            "ir_reused": 495,
+            "native_emitted": 5,
+            "native_reused": 495,
+            "proof_reused": 0
+          },
+          "times_us": [
+            207008,
+            289979,
+            359556,
+            291538,
+            269610
+          ],
+          "ready_us": [
+            206336,
+            289565,
+            330018,
+            287611,
+            266342
+          ],
+          "reused": [
+            99,
+            99,
+            99,
+            99,
+            99
+          ],
+          "body_totals_us": {
+            "resolve": 520,
+            "relocate": 1237,
+            "check": 21403
+          },
+          "native_totals_us": {
+            "prepare": 1766,
+            "llc": 907616,
+            "merge": 172276,
+            "link": 193267,
+            "probe": 7969
+          },
+          "phase_totals_us": {
+            "snapshot": 6629,
+            "lex": 2127,
+            "declarations": 42802,
+            "plan": 729,
+            "bodies": 23160,
+            "finish": 26,
+            "native": 1282894,
+            "publish": 21505,
+            "execute": 37819
+          }
+        }
+      }
+    ],
+    [
+      {
+        "side": "before",
+        "command_cpu_us": 449988,
+        "report": {
+          "schema": 1,
+          "engine": "standalone-native",
+          "samples": 5,
+          "warmup": 1,
+          "peak_rss_kib": 38828,
+          "results": [
+            8,
+            16
+          ],
+          "cold_us": [
+            854180,
+            789419
+          ],
+          "p50_us": 296001,
+          "p95_us": 296883,
+          "totals": {
+            "semantic_checked": 5,
+            "semantic_reused": 495,
+            "ir_reused": 495,
+            "native_emitted": 5,
+            "native_reused": 495,
+            "proof_reused": 0
+          },
+          "times_us": [
+            296001,
+            290814,
+            296297,
+            296883,
+            190688
+          ],
+          "ready_us": [
+            278155,
+            282042,
+            282269,
+            284146,
+            184014
+          ],
+          "reused": [
+            99,
+            99,
+            99,
+            99,
+            99
+          ],
+          "body_totals_us": {
+            "resolve": 20278,
+            "relocate": 14855,
+            "check": 3263
+          },
+          "native_totals_us": {
+            "prepare": 1593,
+            "llc": 933545,
+            "merge": 194758,
+            "link": 106486,
+            "probe": 4849
+          },
+          "phase_totals_us": {
+            "snapshot": 17090,
+            "lex": 2049,
+            "declarations": 9124,
+            "plan": 669,
+            "bodies": 38396,
+            "finish": 26,
+            "native": 1241231,
+            "publish": 2041,
+            "execute": 60057
+          }
+        }
+      },
+      {
+        "side": "after",
+        "command_cpu_us": 457260,
+        "report": {
+          "schema": 1,
+          "engine": "standalone-native",
+          "samples": 5,
+          "warmup": 1,
+          "peak_rss_kib": 39000,
+          "results": [
+            8,
+            16
+          ],
+          "cold_us": [
+            726328,
+            716476
+          ],
+          "p50_us": 308801,
+          "p95_us": 393294,
+          "totals": {
+            "semantic_checked": 5,
+            "semantic_reused": 495,
+            "ir_reused": 495,
+            "native_emitted": 5,
+            "native_reused": 495,
+            "proof_reused": 0
+          },
+          "times_us": [
+            271617,
+            237408,
+            393294,
+            308801,
+            330234
+          ],
+          "ready_us": [
+            271175,
+            228369,
+            387366,
+            302679,
+            327164
+          ],
+          "reused": [
+            99,
+            99,
+            99,
+            99,
+            99
+          ],
+          "body_totals_us": {
+            "resolve": 494,
+            "relocate": 1297,
+            "check": 35392
+          },
+          "native_totals_us": {
+            "prepare": 36467,
+            "llc": 1031289,
+            "merge": 166088,
+            "link": 204885,
+            "probe": 11637
+          },
+          "phase_totals_us": {
+            "snapshot": 2246,
+            "lex": 2323,
+            "declarations": 21623,
+            "plan": 812,
+            "bodies": 37183,
+            "finish": 26,
+            "native": 1450366,
+            "publish": 2174,
+            "execute": 24601
+          }
+        }
+      }
+    ],
+    [
+      {
+        "side": "after",
+        "command_cpu_us": 503244,
+        "report": {
+          "schema": 1,
+          "engine": "standalone-native",
+          "samples": 5,
+          "warmup": 1,
+          "peak_rss_kib": 38820,
+          "results": [
+            8,
+            16
+          ],
+          "cold_us": [
+            805447,
+            833725
+          ],
+          "p50_us": 288090,
+          "p95_us": 499965,
+          "totals": {
+            "semantic_checked": 5,
+            "semantic_reused": 495,
+            "ir_reused": 495,
+            "native_emitted": 5,
+            "native_reused": 495,
+            "proof_reused": 0
+          },
+          "times_us": [
+            283633,
+            288090,
+            212258,
+            423925,
+            499965
+          ],
+          "ready_us": [
+            273431,
+            276371,
+            207639,
+            412297,
+            484847
+          ],
+          "reused": [
+            99,
+            99,
+            99,
+            99,
+            99
+          ],
+          "body_totals_us": {
+            "resolve": 455,
+            "relocate": 1161,
+            "check": 11796
+          },
+          "native_totals_us": {
+            "prepare": 52550,
+            "llc": 1148844,
+            "merge": 162947,
+            "link": 150709,
+            "probe": 6653
+          },
+          "phase_totals_us": {
+            "snapshot": 7197,
+            "lex": 2132,
+            "declarations": 107010,
+            "plan": 919,
+            "bodies": 13412,
+            "finish": 24,
+            "native": 1521703,
+            "publish": 2188,
+            "execute": 53286
+          }
+        }
+      },
+      {
+        "side": "before",
+        "command_cpu_us": 441000,
+        "report": {
+          "schema": 1,
+          "engine": "standalone-native",
+          "samples": 5,
+          "warmup": 1,
+          "peak_rss_kib": 38840,
+          "results": [
+            8,
+            16
+          ],
+          "cold_us": [
+            709853,
+            769757
+          ],
+          "p50_us": 316018,
+          "p95_us": 351566,
+          "totals": {
+            "semantic_checked": 5,
+            "semantic_reused": 495,
+            "ir_reused": 495,
+            "native_emitted": 5,
+            "native_reused": 495,
+            "proof_reused": 0
+          },
+          "times_us": [
+            259644,
+            349241,
+            314573,
+            316018,
+            351566
+          ],
+          "ready_us": [
+            240288,
+            340246,
+            304989,
+            304148,
+            312712
+          ],
+          "reused": [
+            99,
+            99,
+            99,
+            99,
+            99
+          ],
+          "body_totals_us": {
+            "resolve": 504,
+            "relocate": 1186,
+            "check": 3243
+          },
+          "native_totals_us": {
+            "prepare": 1879,
+            "llc": 1042509,
+            "merge": 186929,
+            "link": 206711,
+            "probe": 23598
+          },
+          "phase_totals_us": {
+            "snapshot": 8953,
+            "lex": 2171,
+            "declarations": 21840,
+            "plan": 643,
+            "bodies": 4933,
+            "finish": 26,
+            "native": 1461626,
+            "publish": 2191,
+            "execute": 88659
+          }
+        }
+      }
+    ],
+    [
+      {
+        "side": "before",
+        "command_cpu_us": 445465,
+        "report": {
+          "schema": 1,
+          "engine": "standalone-native",
+          "samples": 5,
+          "warmup": 1,
+          "peak_rss_kib": 38816,
+          "results": [
+            8,
+            16
+          ],
+          "cold_us": [
+            923419,
+            921219
+          ],
+          "p50_us": 328948,
+          "p95_us": 359122,
+          "totals": {
+            "semantic_checked": 5,
+            "semantic_reused": 495,
+            "ir_reused": 495,
+            "native_emitted": 5,
+            "native_reused": 495,
+            "proof_reused": 0
+          },
+          "times_us": [
+            359122,
+            328948,
+            283905,
+            336163,
+            308479
+          ],
+          "ready_us": [
+            313794,
+            307526,
+            271136,
+            311657,
+            300091
+          ],
+          "reused": [
+            99,
+            99,
+            99,
+            99,
+            99
+          ],
+          "body_totals_us": {
+            "resolve": 480,
+            "relocate": 1147,
+            "check": 3183
+          },
+          "native_totals_us": {
+            "prepare": 1702,
+            "llc": 1069275,
+            "merge": 197435,
+            "link": 182288,
+            "probe": 5954
+          },
+          "phase_totals_us": {
+            "snapshot": 10955,
+            "lex": 6426,
+            "declarations": 22613,
+            "plan": 676,
+            "bodies": 4810,
+            "finish": 27,
+            "native": 1456654,
+            "publish": 2043,
+            "execute": 112413
+          }
+        }
+      },
+      {
+        "side": "after",
+        "command_cpu_us": 491245,
+        "report": {
+          "schema": 1,
+          "engine": "standalone-native",
+          "samples": 5,
+          "warmup": 1,
+          "peak_rss_kib": 38836,
+          "results": [
+            8,
+            16
+          ],
+          "cold_us": [
+            1023686,
+            1092169
+          ],
+          "p50_us": 391305,
+          "p95_us": 651988,
+          "totals": {
+            "semantic_checked": 5,
+            "semantic_reused": 495,
+            "ir_reused": 495,
+            "native_emitted": 5,
+            "native_reused": 495,
+            "proof_reused": 0
+          },
+          "times_us": [
+            391305,
+            363659,
+            413049,
+            371975,
+            651988
+          ],
+          "ready_us": [
+            380729,
+            344068,
+            399876,
+            344281,
+            627742
+          ],
+          "reused": [
+            99,
+            99,
+            99,
+            99,
+            99
+          ],
+          "body_totals_us": {
+            "resolve": 493,
+            "relocate": 1235,
+            "check": 3532
+          },
+          "native_totals_us": {
+            "prepare": 2000,
+            "llc": 1555853,
+            "merge": 214980,
+            "link": 227902,
+            "probe": 9576
+          },
+          "phase_totals_us": {
+            "snapshot": 20061,
+            "lex": 2334,
+            "declarations": 55826,
+            "plan": 807,
+            "bodies": 5260,
+            "finish": 25,
+            "native": 2010311,
+            "publish": 2072,
+            "execute": 95280
+          }
+        }
+      }
+    ],
+    [
+      {
+        "side": "after",
+        "command_cpu_us": 485581,
+        "report": {
+          "schema": 1,
+          "engine": "standalone-native",
+          "samples": 5,
+          "warmup": 1,
+          "peak_rss_kib": 38840,
+          "results": [
+            8,
+            16
+          ],
+          "cold_us": [
+            956978,
+            1394853
+          ],
+          "p50_us": 323614,
+          "p95_us": 358327,
+          "totals": {
+            "semantic_checked": 5,
+            "semantic_reused": 495,
+            "ir_reused": 495,
+            "native_emitted": 5,
+            "native_reused": 495,
+            "proof_reused": 0
+          },
+          "times_us": [
+            341205,
+            358327,
+            313376,
+            288494,
+            323614
+          ],
+          "ready_us": [
+            320621,
+            343917,
+            297503,
+            272463,
+            303639
+          ],
+          "reused": [
+            99,
+            99,
+            99,
+            99,
+            99
+          ],
+          "body_totals_us": {
+            "resolve": 468,
+            "relocate": 1551,
+            "check": 56241
+          },
+          "native_totals_us": {
+            "prepare": 2320,
+            "llc": 1047320,
+            "merge": 142616,
+            "link": 236548,
+            "probe": 17091
+          },
+          "phase_totals_us": {
+            "snapshot": 11002,
+            "lex": 4751,
+            "declarations": 15358,
+            "plan": 651,
+            "bodies": 58260,
+            "finish": 25,
+            "native": 1445895,
+            "publish": 2201,
+            "execute": 86873
+          }
+        }
+      },
+      {
+        "side": "before",
+        "command_cpu_us": 458037,
+        "report": {
+          "schema": 1,
+          "engine": "standalone-native",
+          "samples": 5,
+          "warmup": 1,
+          "peak_rss_kib": 38840,
+          "results": [
+            8,
+            16
+          ],
+          "cold_us": [
+            948835,
+            1060584
+          ],
+          "p50_us": 296379,
+          "p95_us": 415688,
+          "totals": {
+            "semantic_checked": 5,
+            "semantic_reused": 495,
+            "ir_reused": 495,
+            "native_emitted": 5,
+            "native_reused": 495,
+            "proof_reused": 0
+          },
+          "times_us": [
+            296379,
+            288874,
+            415688,
+            324016,
+            290062
+          ],
+          "ready_us": [
+            282708,
+            276893,
+            391878,
+            307010,
+            284848
+          ],
+          "reused": [
+            99,
+            99,
+            99,
+            99,
+            99
+          ],
+          "body_totals_us": {
+            "resolve": 526,
+            "relocate": 1423,
+            "check": 41202
+          },
+          "native_totals_us": {
+            "prepare": 1825,
+            "llc": 1062889,
+            "merge": 182526,
+            "link": 178852,
+            "probe": 22339
+          },
+          "phase_totals_us": {
+            "snapshot": 39825,
+            "lex": 2089,
+            "declarations": 7042,
+            "plan": 717,
+            "bodies": 43151,
+            "finish": 29,
+            "native": 1448431,
+            "publish": 2053,
+            "execute": 71682
+          }
+        }
+      }
+    ]
+  ]
+}
