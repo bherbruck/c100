@@ -234,7 +234,14 @@ compare_module() {
 # Send both statuses and output presence to the rebuilt planner.
 # The adapter still compares complete streams, including diagnostics.
 compare_replay() {
-    mode=$2
+    case $1 in
+        T) mode=--tokens ;; C) mode=--check ;;
+        I) mode=--test-interpret ;; L) mode=--test-print-result ;;
+        G) mode=--lock-project ;; g) mode=--project-locked-emit-llvm ;;
+        N) mode=--linux-loopback-lock ;; n) mode=--linux-loopback-project-locked ;;
+        S) mode=--linux-loopback-tls-lock ;; s) mode=--linux-loopback-tls-project-locked ;;
+        *) fail 'unknown replay operation' ;;
+    esac
     # Keep each lock until its own compiler has consumed it on fd 5.
     result=out
     case $1 in G|N|S) result=pin ;; esac
@@ -254,10 +261,7 @@ compare_replay() {
                 "$work/$generation" "$mode" < "$work/$fixture" \
                     > "$work/$generation.out" 2> "$work/$generation.err" || status=$? ;;
         esac
-        case "$mode/$status" in
-            */0|*/1|--test-interpret/101) ;;
-            *) fail "failed $generation $mode $fixture (status $status)" ;;
-        esac
+        [ "$status" = "$2" ] || fail "self-rebuild mismatch $generation $mode $fixture (status $status)"
         # The planner needs both presence bits, even for a silent check.
         # Compare every nonempty stream. Two readable empty regular files
         # already agree, without a separate process.
@@ -277,61 +281,40 @@ compare_replay() {
         done
     done
 }
-compare_cases() {
-    {
-        printf '\000B'
-        for source in $files; do printf '%s\000' "$source"; done
-        printf '\000'
-    } > "$work/replay"
-    for fixture in $files; do
-        case "$fixture" in
-            tests/cases/*) continue ;;
-            *.c100)
-                printf '%s\000' "$fixture" >> "$work/replay"
-                compare_replay T --tokens
-                case $fixture in
-                    examples/network/secure.c100)
-                        compare_replay S --linux-loopback-tls-lock
-                        compare_replay s --linux-loopback-tls-project-locked ;;
-                    examples/network/frames.c100)
-                        compare_replay G --lock-project
-                        compare_replay g --project-locked-emit-llvm ;;
-                    examples/network/*)
-                        compare_replay N --linux-loopback-lock
-                        compare_replay n --linux-loopback-project-locked ;;
-                    examples/*)
-                        compare_replay G --lock-project
-                        compare_replay g --project-locked-emit-llvm ;;
-                esac ;;
-        esac
-    done
-    for fixture in $corpus; do
-        printf '%s\000' "${fixture##*/}" >> "$work/replay"
-        compare_replay T --tokens
-        scanned=$status
-        if [ "$scanned" = 1 ]; then cp "$work/stage3.err" "$work/lexical"; fi
-        compare_replay C --check
-        checked=$status
-        if [ "$scanned" = 1 ]; then
-            [ "$checked" = 1 ] && cmp "$work/lexical" "$work/stage3.err" >&2 ||
-                fail "self-rebuild mismatch $fixture lexical rejection"
-        fi
-        if [ "$checked" = 1 ]; then cp "$work/stage3.err" "$work/rejection"; fi
-        for operation in I L; do
-            if [ "$operation" = I ]; then compare_replay I --test-interpret
-            else compare_replay L --test-print-result; fi
-            # A trap means the program passed checking. A rejected input
-            # must give exactly the same primary diagnostic in every mode.
-            if [ "$checked" = 1 ]; then
-                [ "$status" = 1 ] && [ -s "$work/rejection" ] &&
-                    cmp "$work/rejection" "$work/stage3.err" >&2 ||
-                    fail "self-rebuild mismatch $fixture $mode rejection"
-            elif [ "$status" = 1 ]; then
-                fail "self-rebuild mismatch $fixture $mode accepted by --check"
+replay_inventory() {
+    printf '\000%s' "$1"
+    for source in $files; do printf '%s\000' "$source"; done
+    printf '\000'
+}
+compare_cases() (
+    # The rebuilt planner supplies modes and expected statuses, never
+    # paths. Each step runs twice before its transcript can be accepted.
+    set -f
+    replay_inventory P | "$work/bin/c100-plan" --project 3< "$work/tests/manifest.json" \
+        > "$work/routes" || fail 'invalid replay inventory'
+    replay_inventory B > "$work/replay"
+    exec < "$work/routes"
+    for fixture in $files $corpus; do
+        IFS= read -r route || fail 'incomplete replay schedule'
+        if [ "$route" = - ]; then continue; fi
+        printf '%s\000' "${fixture#tests/cases/}" >> "$work/replay"
+        rejection=
+        for step in $route; do
+            compare_replay "${step%"${step#?}"}" "${step#?}"
+            # All rejecting modes must emit the same primary diagnostic.
+            if [ "$status" = 1 ]; then
+                if [ -z "$rejection" ]; then
+                    rejection=$work/rejection
+                    cp "$work/stage3.err" "$rejection"
+                else
+                    cmp "$rejection" "$work/stage3.err" >&2 || fail "self-rebuild mismatch $fixture rejection"
+                fi
             fi
         done
     done
-}
+    IFS= read -r end && [ "$end" = + ] || fail 'missing replay trailer'
+    if IFS= read -r extra || [ -n "$extra" ]; then fail 'trailing replay data'; fi
+)
 link_module() {
     assemble "$1"
     [ -n "$self" ] || return 0

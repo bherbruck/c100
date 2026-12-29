@@ -6899,17 +6899,21 @@ def rebuild_transcript(planner):
         paths = [str(Path(e.name).relative_to(NAME)).encode() for e in archive
                  if e.isfile() and e.mode == 0o644]
     inventory = b"\0B" + b"\0".join(paths) + b"\0\0"
-    sources = []
+    sources, schedule = [], []
     for path in paths:
         if not path.endswith(b".c100") or path.startswith(b"tests/"):
+            schedule.append(b"-\n")
             continue
+        route = b"T0 "
         item = path + b"\0T0+-0+-"
         if path.startswith(b"examples/"):
             grant = b"G"
             if path.startswith(b"examples/network/") and not path.endswith(b"/frames.c100"):
                 grant = b"S" if path.endswith(b"/secure.c100") else b"N"
+            route += grant+b"0 "+grant.lower()+b"0 "
             item += grant + b"0+-0+-" + grant.lower() + b"0+-0+-"
         sources.append(item)
+        schedule.append(route+b"\n")
     prefix = inventory + b"".join(sources)
 
     def observation(mode, status, shape):
@@ -6921,6 +6925,7 @@ def rebuild_transcript(planner):
         bad = want.startswith("E")
         trap = want.startswith("T")
         lex = want == "E0001"
+        schedule.append(f"T{int(lex)} C{int(bad)} I{101 if trap else int(bad)} L{int(bad)} \n".encode())
         cases.append(Path(row["file"]).name.encode() + b"\0" +
                      observation(b"T", int(lex), b"-+" if lex else b"+-") +
                      observation(b"C", int(bad), b"-+" if bad else b"--") +
@@ -6930,12 +6935,27 @@ def rebuild_transcript(planner):
     with tempfile.TemporaryDirectory() as temp:
         src = Path(temp)/"manifest"
 
-        def check(frame, ok=False, data=manifest):
+        def check(frame, ok=False, data=manifest, expected=b"ok\n"):
             src.write_bytes(data)
             p = subprocess.run(["/bin/sh", "-c", 'exec "$1" --project 3< "$2"', "stages", planner, src],
                                input=frame, capture_output=True, timeout=10, env={"PATH": ""})
-            assert (p.returncode, p.stdout, p.stderr) == ((0, b"ok\n", b"") if ok else (2, b"", b"")), p
+            assert (p.returncode, p.stdout, p.stderr) == ((0, expected, b"") if ok else (2, b"", b"")), p
 
+        # Preflight grants no paths and uses manifest outcomes in archive
+        # order. Reject incomplete inventories before emitting a single step.
+        plan = b"\0P" + inventory[2:]
+        routes = b"".join(schedule) + b"+\n"
+        check(plan, True, expected=routes)
+        check(plan, True, json.dumps(rows[::-1]).encode(), routes)
+        for wrong in (plan[:-1], plan+b"\0", plan+b" T0", plan+cases[0],
+                      plan.replace(b"secure.c100", b"frames.c100"),
+                      plan.replace(b"cases/lex.c100", b"cases/add_overflow.c100")):
+            assert wrong != plan
+            check(wrong)
+        for changed in (rows[:-1], [*rows[1:], rows[-1]],
+                        [{**rows[0], "file":"cases/foreign.c100"}, *rows[1:]]):
+            check(plan, data=json.dumps(changed).encode())
+        check(plan, data=manifest+b"\0")
         good = prefix + b"".join(cases)
         check(good, True)
         check(good, True, json.dumps(rows[::-1]).encode())
