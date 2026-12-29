@@ -714,6 +714,19 @@ still comes from the checked private copy.
 Unrelated files, unsafe paths, a changed directory or damaged staging
 abort publication.
 
+Slot review can span several reads. After review and before any cache
+write, the launcher asks the compiler to check the locked graph again
+and the planner to recheck the publication inputs, destination and
+product. A change detected here leaves the previous slots and public
+certificate alone. This check also runs on a hit. The
+[publication tests](../tools/test_direct_commands.py) change the source,
+an import, the lock and the output after slot review. They cover
+creation, a hit and a collision with an existing lemma.
+
+These checks cannot freeze the filesystem. Keep the inputs stable
+until the command returns. A save after the last check may race the
+rename and the public certificate has a separate final check.
+
 Each rename is atomic on its own. A writer that ignores the directory
 lock can still race the final replacement of an existing slot. An I/O
 failure can leave a mix of old and new records, so every future lookup

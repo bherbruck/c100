@@ -2360,6 +2360,7 @@ case $(head -c1 frame.$$) in
         cp frame.$$ captured
         "$REAL" "$@" < frame.$$
         if [ "$EDIT" = late ]; then cp rival "$SLOT"; fi
+        if [ "$EDIT" = source ]; then printf '\n// changed after slot review\n' >> main.c100; fi
         exit 0 ;;
 esac
 exec "$REAL" "$@" < frame.$$
@@ -2399,6 +2400,11 @@ exec "$MV" "$@"
                            timeout=15, env=dict(os.environ, REAL=str(real), EDIT=""),
                            capture_output=True)
 
+    # The last slot review can take long enough for a save. A failed
+    # proof must leave both the existing artifact and the cache alone.
+    issue("source", status=2)
+    assert src.read_text().endswith("// changed after slot review\n")
+    assert not slot.exists(), "published a lemma from a stale source"
     # All three valid goals collide. Preserve a newly created slot,
     # even after the final decision, and an inode replaced in place
     # with exactly the original bytes.
@@ -2416,6 +2422,10 @@ exec "$MV" "$@"
     slot.unlink()
     issue("", 66)
     prior = slot.read_bytes()
+    for divisor in (66, 2):  # direct hit, then a colliding replacement
+        issue("source", divisor, status=2)
+        assert src.read_text().endswith("// changed after slot review\n")
+        assert slot.read_bytes() == prior
     issue("replace")
     assert slot.read_bytes() == prior
     issue("bytes")
@@ -2475,6 +2485,12 @@ esac
     planner = proxy / "c100-plan"
     planner.write_text(r'''#!/bin/sh
 set -eu
+if [ "$EDIT" = reviewed ] && [ "${1:-}" = --compiler ]; then
+    cat > request.$$
+    "$PLAN" "$@" < request.$$
+    if [ "$(head -c1 request.$$)" = Q ]; then printf ' ' >> "$TARGET"; fi
+    exit 0
+fi
 if [ "$EDIT" = late ] && [ "${1:-}" = --interpret ]; then
     cat > request
     "$PLAN" "$@" < request
@@ -2502,6 +2518,8 @@ exec "$PLAN" "$@"
         assert proc.returncode == status, (cmd, proc)
         if status:
             assert not proc.stdout and proc.stderr, proc
+            if edit == "reviewed" and project and target == dep:
+                assert proc.stderr.startswith(b"E0304 at "), proc
         else:
             return json.loads(proc.stdout)
 
@@ -2516,6 +2534,20 @@ exec "$PLAN" "$@"
         assert out.read_bytes() == b"previous" and not list(cache.iterdir())
         if target in snapshot:
             target.write_bytes(snapshot[target])
+    # Change the graph or destination after the planner has checked
+    # every slot. No lemma may escape from a rejected publication.
+    for target in (src, pin, dep, out):
+        before = target.read_bytes()
+        issue("reviewed", target, *cached)
+        assert target.read_bytes() == before + b" "
+        assert not list(cache.iterdir())
+        target.write_bytes(before)
+        assert out.read_bytes() == b"previous"
+    for target in (src, dep):
+        issue("reviewed", target, *cached, project=True, status=1 if target == dep else 2)
+        assert target.read_bytes() == snapshot[target] + b" "
+        assert out.read_bytes() == b"previous" and not list(cache.iterdir())
+        target.write_bytes(snapshot[target])
     issue("bytes", None, project=True)
     assert out.read_bytes() == b"previous"
     destination = root / "dest"
