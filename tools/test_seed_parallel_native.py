@@ -167,8 +167,11 @@ def cases():
     yield "cancel", CANCEL, 0
     yield "packed-cancel", CANCEL.replace("u32", "u8"), 0
     yield "packed-trap", CANCEL.replace("u32", "u8").replace("6,0,99", "6,99,0"), "T0004"
-    yield "serial-cancel", CANCEL.replace("pick,3", "pick,1"), 0
-    yield "serial-late", CANCEL.replace("pick,3", "pick,1").replace("6,0,99", "6,7,99"), "T0004"
+    serial = CANCEL.replace("pick,3", "pick,1")
+    yield "serial-cancel", serial, 0
+    yield "serial-first", serial.replace("6,0,99", "0,99,98").replace("i==1", "i==0"), 0
+    yield "serial-last", serial.replace("6,0,99", "6,7,0").replace("i==1", "i==2"), 0
+    yield "serial-late", serial.replace("6,0,99", "6,7,99"), "T0004"
     yield "mixed-claims", repeated(2).replace("pick,3", "pick,1"), 42
     yield "first", CANCEL.replace("6,0,99", "0,6,99").replace("i==1", "i==0"), 0
     yield "last", CANCEL.replace("6,0,99", "6,7,0").replace("i==1", "i==2"), 0
@@ -293,19 +296,19 @@ def child_faults(folder, exe, text):
 
 
 def watch_claims(ir):
-    # Only a child has @jobClaims set. Check the actual callback and
+    # Only a child has @jobClaims set. Check the selected path and
     # counter on each dispatch, including serial calls with an idle pool.
     entry = b"  %context = alloca %BatchWorker"
     assert ir.count(entry) == 1
     shared = ir.split(b"define internal i64 @claimIndex(", 1)[1].split(b"\n}", 1)[0]
     assert b"atomicrmw add ptr %claims, i32 1 acq_rel" in shared
+    assert b"ptr @claimIndex, ptr @invokeJob, ptr @cancelJob)" in ir
     return ir.replace(entry, b"""  %active = load ptr, ptr @jobClaims
   %owner = icmp eq ptr %active, null
-  %private = icmp eq ptr %claim, @claimSerial
-  %atomic = icmp eq ptr %claim, @claimIndex
+  %is_shared = xor i1 %serial, true
   %registered = icmp eq ptr %claims, %active
-  %shared = and i1 %atomic, %registered
-  %proper = select i1 %owner, i1 %private, i1 %shared
+  %valid = and i1 %is_shared, %registered
+  %proper = select i1 %owner, i1 %serial, i1 %valid
   br i1 %proper, label %checked, label %bad
 bad:
   call void @exit(i32 97)
@@ -1005,6 +1008,7 @@ usize fakeClaim(usize job){return job;}
 bool noInvoke(usize job,usize index){#check(false);return false;}
 bool cancelLast(usize job,usize index){#check(job==index && index==65535);return false;}
 void didCancel(usize job){#check(job==65535);}
+bool stopAt(usize job,usize index){#check(index<=job);return index!=job;}
 isize gateEOF(i32 fd){#check(fd==3);return 0;}
 isize gateError(i32 fd){#check(fd==3);return -5;}
 isize gateData(i32 fd){#check(fd==3);return 1;}
@@ -1149,6 +1153,9 @@ void auditPolicy(){
 void workers(){
     auditPolicy();
     wirePolicy();
+    #check(runSerial(0,0,noInvoke,none));
+    #check(runSerial(2,2,stopAt,none));
+    #check(!runSerial(65536,1,stopAt,checkOne));
     #check(runClaims(0,0,fakeClaim,noInvoke,none));
     #check(runClaims(65536,65536,fakeClaim,noInvoke,none));
     #check(runClaims(65536,2147483648,fakeClaim,noInvoke,none));
@@ -1885,6 +1892,8 @@ def checked_policy(folder, stream, tools):
         ("retire", POLICY_CASE.replace("noParent,consume,noCopy,checkTwo", "noParent,consume,noCopy,none")),
         ("tls-retry", POLICY_CASE.replace("16384,16384,writeStage,nextTls", "16384,16384,noStage,nextTls")),
         ("tls-prefix", POLICY_CASE.replace("tlsOutcome(0,1,1,2,1,0", "tlsOutcome(0,0,1,2,1,0")),
+        ("serial-limit", POLICY_CASE.replace("65536,1,stopAt", "65537,1,stopAt")),
+        ("serial-stop", POLICY_CASE.replace("stopAt,checkOne", "stopAt,none")),
         ("claim-limit", POLICY_CASE.replace("65536,65536,fakeClaim", "65537,65536,fakeClaim")),
         ("cancel-publish", POLICY_CASE.replace("cancelLast,didCancel", "cancelLast,none")),
         ("reader-close", POLICY_CASE.replace("closeGood,gateError", "writerOnly,gateError")),
@@ -1906,7 +1915,7 @@ def checked_policy(folder, stream, tools):
         status = 0 if name == "ok" else 101
         reference = run(ZERO, "run", src, "--print-result", status=status)
         if status:
-            trap = b"T0004" if name in ("bad-records", "claim-limit") else b"T0003"
+            trap = b"T0004" if name in ("bad-records", "claim-limit", "serial-limit") else b"T0003"
             assert reference[1].startswith(trap + b" at [")
         else:
             assert reference == (b"42\n", b"")
@@ -1933,11 +1942,11 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 70
+    assert len(definitions) >= 71
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
-    modules = [(emitted, {"queue", "reaps", "stops", "works", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
-               (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "doors", "teams", "apply", "audit"}),
+    modules = [(emitted, {"queue", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
+               (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "solos", "doors", "teams", "apply", "audit"}),
                (command([stream, "--async", "test"], job), roles | {"bytes"})]
     for flag, extra in (("--stdin", set()), ("--input-file", {"files", "drops"}),
                         ("--input-tcp", {"socks", "tcpin", "drops"})):
@@ -1970,7 +1979,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -1995,7 +2004,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -2051,11 +2060,11 @@ def checked_policy(folder, stream, tools):
                        (52, b"255"), (53, b"2147483647"), (54, b" 0\n"),
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
-                       (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n")):
+                       (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -2139,7 +2148,7 @@ def checked_policy(folder, stream, tools):
                      (52, b"emit"), (53, b"name"), (54, b"drop"),
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
                      (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial"), (67, b"jobs"),
-                     (68, b"open"), (69, b"shut")):
+                     (68, b"open"), (69, b"shut"), (70, b"solo")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),
