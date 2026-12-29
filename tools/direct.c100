@@ -327,6 +327,12 @@ i32 limit(i32 start) {
 }
 
 // Action numbers are consumed by the command adapter in tools/direct.sh.
+// Snapshot actions precede replay and translation. A cached build
+// already has its own final graph and tool identity check.
+const i32 SNAPSHOT = 290;
+const i32 SNAPSHOT_REVIEW = 291;
+const i32 SNAPSHOT_TRIAL = 292;
+const i32 SNAPSHOT_IMPORTS = 293;
 const i32 REPORT_BACKEND = 181;
 const i32 VERIFY = 1;
 const i32 VERIFY_PIN = 2;
@@ -1537,7 +1543,10 @@ i32 streamPlan(i32 command, i32 cursor) {
             planSelector(TRIAL_OPTION,position);
             position=position+1;
         }
-        if (project) { send(APP); }
+        if (project) {
+            send(APP);
+            if (save!=0 || replay!=0) { send(SNAPSHOT_TRIAL); }
+        }
         send(SCHEDULE); send(prefix+1); send(replay);
         return io_finish();
     }
@@ -2606,6 +2615,7 @@ i32 samplePlan(i32 command,i32 end) {
         if (root!=0) { return 2; }
         send(count); send(3); send(pin); send(save); send(APP);
     } else { send(count); send(root); send(pin); send(save); }
+    if (project || guards!=0 || save!=0 || prior!=0) { send(SNAPSHOT_TRIAL); }
     emitRequirements(guards);
     // The file driver checks the pinned graph before opening a witness.
     // Unpinned runs already check it while creating the private lock.
@@ -3320,6 +3330,32 @@ void loopbackPlan(bool secure,bool pinned) {
     }
 }
 
+// Project execution always uses a private graph. Only a proof read
+// after the normal project recheck needs a second launch receipt.
+// File adapters also pin the graph between C header and IR emission.
+void executableSnapshot(bool project,bool pinned,bool guarded,bool cached,bool imports,bool needsHeader) {
+    if (cached || (project && !guarded)) { send(SNAPSHOT); return; }
+    if (imports) {
+        if (pinned || needsHeader) { send(SNAPSHOT_IMPORTS); }
+        return;
+    }
+    if (pinned || guarded) { send(SNAPSHOT_REVIEW); }
+}
+
+i32 applicationActions(i32 command,i32 opt,bool pinned,bool print) {
+    if (print) {
+        if (pinned) { send(TRANSLATE_PIN_PRINT); } else { send(TRANSLATE_PRINT); }
+    } else {
+        if (pinned) { send(TRANSLATE_PIN); } else { send(TRANSLATE); }
+    }
+    if (opt==2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
+    send(LINK);
+    if (command==TEST) { send(TEST_RESULT); }
+    if (command==BUILD) { send(PUBLISH); }
+    if (command==RUN) { send(EXECUTE); }
+    return io_finish();
+}
+
 void adapterArguments(i32 declarations,i32 object,i32 adapter) {
     bindArgument(DECLARATIONS,declarations);
     bindArgument(FOREIGN_OBJECT,object);
@@ -3606,6 +3642,10 @@ i32 projectPlan(i32 command,i32 start) {
     launchArguments(task,input,dataArg,credentials);
     bindArgument(BUILD_CACHE,nativeCache);
     if (entry) { send(APP); } else { send(SUITE); }
+    if (!api) {
+        if (native) { executableSnapshot(true,pin!=0,guards!=0,nativeCache!=0,imports,false); }
+        if (command==C_HEADER || (command==CHECK && guards!=0 && !reportCheck)) { send(SNAPSHOT); }
+    }
     if (core) { return corePlan(command,target,pin,opt,reportCheck); }
     if (command==C_HEADER && !api) { send(FOREIGN_HEADER); return io_finish(); }
     if (api || (imports && (command==EMIT_LLVM || command==CHECK))) {
@@ -3653,25 +3693,11 @@ i32 projectPlan(i32 command,i32 start) {
         } else {
             if (pinned) { send(VERIFY_PIN); } else { send(VERIFY); }
         }
-    } else {
-        if (command==INTERPRET) { send(VM_RUN); }
-        else {
-            if (command==TEST && opt<0) { send(TEST_VM); }
-            else {
-                if (print || command==TEST) {
-                    if (pinned) { send(TRANSLATE_PIN_PRINT); } else { send(TRANSLATE_PRINT); }
-                } else {
-                    if (pinned) { send(TRANSLATE_PIN); } else { send(TRANSLATE); }
-                }
-                if (opt==2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
-                send(LINK);
-                if (command==TEST) { send(TEST_RESULT); }
-                if (command==BUILD) { send(PUBLISH); }
-                if (command==RUN) { send(EXECUTE); }
-            }
-        }
+        return io_finish();
     }
-    return io_finish();
+    if (command==INTERPRET) { send(VM_RUN); return io_finish(); }
+    if (command==TEST && opt<0) { send(TEST_VM); return io_finish(); }
+    return applicationActions(command,opt,pinned,print || command==TEST);
 }
 
 // The private --symbols entry validates a complete tests/manifest.json
@@ -7613,7 +7639,14 @@ i32 filePlan(i32 command, i32 end) {
         return io_finish();
     }
     if (command==CHECK && importProfile) { planSelector(FOREIGN_LOCK,0); }
-    if (!api) { emitRequirements(guards); }
+    if (!api) {
+        if (native && !core && !local) {
+            executableSnapshot(false,pin!=0,guards!=0,nativeCache!=0,object!=0 || adapter!=0,
+                               adapter!=0 || declarations!=0);
+        }
+        if (command==CHECK && guards!=0 && !reportCheck) { send(SNAPSHOT); }
+        emitRequirements(guards);
+    }
     if (command==C_HEADER && !api) {
         if (root!=0 || pin!=0) { send(FOREIGN_HEADER); }
         else { send(ADAPTER_HEADER); }
@@ -7642,15 +7675,8 @@ i32 filePlan(i32 command, i32 end) {
         send(PUBLISH);
         return io_finish();
     }
-    if (local) {
-        loopbackPlan(secure,pin!=0);
-    } else {
-        if (pin != 0 || guards > 0 || nativeCache!=0) {
-            if (print) { send(TRANSLATE_PIN_PRINT); } else { send(TRANSLATE_PIN); }
-        } else {
-            if (print) { send(TRANSLATE_PRINT); } else { send(TRANSLATE); }
-        }
-    }
+    if (!local) { return applicationActions(command,opt,pin!=0 || guards!=0 || nativeCache!=0,print); }
+    loopbackPlan(secure,pin!=0);
     if (opt == 2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
     if (secure) { send(TLS_LINK); } else { send(LINK); }
     if (publish) { send(PUBLISH); } else { send(EXECUTE); }

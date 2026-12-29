@@ -46,6 +46,8 @@ def verify(planner):
                 elif command == "lock":
                     expected.extend([3, 11])
                 else:
+                    if pin:
+                        expected.append(291)
                     expected.extend([4 + int(pin) + 2 * int(printing), 8 if debug else 9,
                                      10, 12 if command == "run" else 11])
                 data = ("\0".join(args) + "\0\0").encode()
@@ -67,7 +69,7 @@ def verify(planner):
             "--locked", "pins", "--require-cert", "x", "proof", "--json"]
     frame = ("\0".join(args) + "\0\0").encode()
     assert list(map(int, invoke(planner, frame, 0).split())) == [
-        12, 3, 8, 0, 61, 47, 10, 11, 64, 50, 0, 0, 6, 0]
+        12, 3, 8, 0, 61, 292, 47, 10, 11, 64, 50, 0, 0, 6, 0]
     # Reject missing evidence paths before emitting any project, lock,
     # proof or publication actions. Do not swallow the next graph flag.
     for args in (("check", "src"), ("check", "--project", "dir", "--entry"),
@@ -188,7 +190,7 @@ def schedule_parser(planner):
 
     # Forward an empty script and only the original trial options.
     request=b"schedule\0--project\0root\0--locked\0dir\0task\0--input-hex\0\0--steps\0003\0--save\0file\0\0"
-    assert invoke(planner,request,0).split()==b"12 3 5 12 284:7 284:8 284:9 284:10 61 193 6 0".split()
+    assert invoke(planner,request,0).split()==b"12 3 5 12 284:7 284:8 284:9 284:10 61 292 193 6 0".split()
     replay_request=b"schedule\0file\0task\0--replay\0sample\0\0"
     assert invoke(planner,replay_request,0).split()==b"5 0 0 0 193 3 5".split()
 
@@ -458,7 +460,8 @@ def task_plans(planner):
                                      for w in ("root", "pin", "out")),
                         f"23:{args.index('_entry2')+1}",
                         *([f"{source}:{args.index(value)+1 if has_arg else 0}"] if source else []),
-                        *([61] if project else []), 4+int(pinned)+2*int(printing), 8 if level == "0" else 9,
+                        *([61, 290] if project else [291] if pin else []),
+                        4+int(pinned)+2*int(printing), 8 if level == "0" else 9,
                         10, 11 if cmd == "build" else 12]
                 data = ("\0".join(args)+"\0\0").encode()
                 assert invoke(planner, data, 0).split() == [str(v).encode() for v in plan], args
@@ -514,9 +517,18 @@ def input_selectors(folder):
         ("prove --project root --entry --async job --strict --json", "8 3 0 0 157:6 157 1"),
         ("replay-proof --project root --entry half art --async job --json", "9 3 0 0 23:8 39:5 40:6 61 40"),
         ("build --project root --cache cache --locked pins --require-cert half art -o out",
-         "12 3 7 12 182:5 61 47 9 10 5 8 10 11"),
+         "12 3 7 12 182:5 61 290 47 9 10 5 8 10 11"),
         ("check --project root --entry --c-api --export hi --export there --c-declarations reviewed",
          "11 3 0 0 150:7 150:9 268:11 61 15 140 16 17 142"),
+        ("run --project root --require-cert half cert", "6 3 0 0 61 291 47 5 6 5 8 10 12"),
+        ("check app --require-cert half cert", "5 0 0 0 290 47 4 5 2"),
+        ("run app --c-imports bridge", "4 0 0 0 128:4 293 128 8 129 12"),
+        ("run app --c-object obj", "4 0 0 0 127:4 128 8 129 12"),
+        ("run app --c-object obj --locked pin", "6 0 6 0 127:4 293 128 8 129 12"),
+        ("fuzz app probe", "3 0 0 0 49 0 0 0 0"),
+        ("fuzz --project root probe", "4 3 0 0 61 292 49 0 0 0 0"),
+        ("schedule --project root goal", "4 3 0 0 61 193 4 0"),
+        ("schedule --project root goal --replay file", "6 3 0 0 61 292 193 4 6"),
         ("test --async go --input-hex ff input", "6 0 0 0 23:3 13:5 13 6 8 10 14 0 6"),
         ("run src --trace --steps 7 --seed 2 --async race --input-hex 2a",
          "11 0 0 0 23:9 13:11 36:7 286:5 285"),
@@ -539,7 +551,8 @@ def input_selectors(folder):
         path.write_text("#!/bin/sh\n" + script + "\n")
         path.chmod(0o700)
     for fields in ("150:2 23:3 1", "23:0 1", "13: 1", "127:-1 1", "23:02 1",
-                   "150:2:2 1", "44:2 1", "999:1 1", "23:2", "45:2 1", "36:0 1", "272:0 1"):
+                   "150:2:2 1", "44:2 1", "999:1 1", "23:2", "45:2 1", "36:0 1", "272:0 1",
+                   "47 1 2 2", "5 8 10 12", "7 9 10 11", "291", "294 5 8 10 12"):
         proc = subprocess.run([proxy / "c100", "check", "app"], cwd=proxy,
                               env={"PATH": "", "FIELDS": fields}, capture_output=True, timeout=5)
         assert proc.returncode == 2 and not proc.stdout and not (proxy / "invoked").exists(), (fields, proc)
@@ -3489,8 +3502,8 @@ def project_loopback(folder):
             ("lock --project app --entry --linux-loopback -o pins", [7,3,0,7,"36:0",66,68,237]),
             ("lock --project app --linux-loopback --entry --verify pins", [7,3,7,0,"36:0",68,237]),
             ("run --project app --input-file request --locked pins --linux-loopback",
-             [8,3,7,0,"36:0","37:5",61,35,8,10,12]),
-            ("build --project app --linux-loopback --opt 2 -o program", [8,3,0,8,"36:0",61,35,9,10,11])):
+             [8,3,7,0,"36:0","37:5",61,290,35,8,10,12]),
+            ("build --project app --linux-loopback --opt 2 -o program", [8,3,0,8,"36:0",61,290,35,9,10,11])):
         frame = ("\0".join(raw.split()) + "\0\0").encode()
         assert invoke(planner, frame, 0).split() == [str(v).encode() for v in plan]
     base = BUILD.parent/"examples/network"

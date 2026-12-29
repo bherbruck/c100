@@ -457,7 +457,7 @@ runtime_frame PKC1 "$work/pack"
 link_module "$work/bin/c100-plan"
 printf '%s\000' run main.c100 --locked pin --print-result --opt 2 '' |
     "$work/bin/c100-plan" > "$work/plan"
-printf '7 0 4 0 7 9 10 12 ' | cmp - "$work/plan" || fail "invalid command plan"
+printf '7 0 4 0 291 7 9 10 12 ' | cmp - "$work/plan" || fail "invalid command plan"
 
 if [ -n "$self" ]; then
     # Both rebuilds of the new planner have already matched. Require a

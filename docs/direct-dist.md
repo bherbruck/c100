@@ -863,7 +863,11 @@ The check also applies to the default x86-64 `--freestanding` file lock.
 Other target and provider lock modes use their own writers.
 
 The C100 planner reads NUL-separated arguments. Its result contains
-argument indices and a sequence of fixed operation numbers. The
+argument indices and a sequence of fixed operation numbers. Before
+any proof replay or translation, the planner selects which commands
+need a private entry and lock, which need a final launch check and
+which must track a saved case or witness. A schedule trial without
+`--save` or `--replay` can run without filesystem utilities. The
 installed shell adapter keeps paths in the original argument vector
 and passes them directly to programs or file operations. It never
 evaluates the plan as shell code. It runs `mktemp`, `rm` and GNU `mv`
@@ -3631,8 +3635,9 @@ against the exact declarations.
 
 File builds and runs with `--locked`, `--c-imports ADAPTER.c` or
 `--c-declarations` compare the original C100 entry and any supplied
-pin to their private copies after linking. The planner also checks a
-fresh compiler report for that locked dependency graph. A mismatch
+pin to their private copies after linking. The C100 entry and lock
+are staged before copying or inspecting the adapter object. The planner
+also checks a fresh compiler report for that locked dependency graph. A mismatch
 stops publication and execution. This check excludes foreign inputs
 and an unpinned object-only request without a reviewed header. Keep
 all inputs stable through the last read and publication.
