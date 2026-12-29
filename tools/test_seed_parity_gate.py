@@ -41,6 +41,24 @@ class ParityGate(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     enforce_baseline(baseline, report)
 
+    def test_debug_native_coverage(self):
+        for original in (LITERALS, IMPORTS):
+            baseline = deepcopy(original)
+            baseline["nativeO0"] = {"matchedResult": 6, "matchedTrap": 4}
+            baseline["async"].update(debugResult=3, debugTrap=1)
+            for section, keys in (("nativeO0", ("matchedResult", "matchedTrap")),
+                                  ("async", ("debugResult", "debugTrap"))):
+                for key in keys:
+                    report = deepcopy(baseline)
+                    report[section][key] -= 1
+                    report["nativeO2"]["matchedResult"] += 1
+                    with self.assertRaisesRegex(SystemExit, section + " coverage for " + key):
+                        enforce_baseline(baseline, report)
+            report = deepcopy(baseline)
+            del report["nativeO0"]
+            with self.assertRaisesRegex(SystemExit, "Missing nativeO0"):
+                enforce_baseline(baseline, report)
+
     def test_token_coverage(self):
         for original in (LITERALS, IMPORTS):
             baseline = deepcopy(original)

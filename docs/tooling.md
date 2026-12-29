@@ -46,7 +46,13 @@ messages. The installed `check --json` reports up to eight caller frames
 for a failing specialization in one file or an imported graph. These
 include calls inside lifted lambdas. The raw stream's `--check` reports
 only the underlying failure. The optional execution checks run synchronous
-and async entries through both interpreters and an optimized standalone build.
+and async entries through both interpreters and fresh standalone builds
+at O0 and O2. Each executable must match exit status and the exact
+result or trap bytes, including spans. The `nativeO0` and `nativeO2`
+sections count synchronous outcomes. In `async`, `debugResult` and
+`debugTrap` count O0 runs and `nativeResult` and `nativeTrap` count O2.
+Each count has its own regression check. The same explicitly identified
+infinite loops are excluded at both levels.
 Its totals change as the validation suite grows. A matching count alone
 cannot establish equivalent traps, resource bounds or code generation.
 

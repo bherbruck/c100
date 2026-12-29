@@ -179,7 +179,8 @@ def import_cases():
 
 
 def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
-    emission, execution, optimized = Counter(), Counter(), Counter()
+    emission, execution = Counter(), Counter()
+    debug, optimized = Counter(), Counter()
     counts = Counter()
     groups = {name: Counter() for name in ("std", *TREES.values(), "literal")}
     outcomes = {"reference": Counter(), "standalone": Counter()}
@@ -243,7 +244,7 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
                         outcome, reference = compare_vm(zero, None, source, data, origin, digest.hex(), cli, flags)
                         execution[outcome] += 1
                         if native:
-                            optimized[compare_native(cli, opt, source, origin, reference, flags)] += 1
+                            compare_builds(cli, opt, source, origin, reference, debug, optimized, flags)
             except (AssertionError, ValueError, subprocess.TimeoutExpired) as exc:
                 raise AssertionError((origin, exc)) from exc
         outcomes["reference"]["rejected" if expected else "accepted"] += 1
@@ -289,8 +290,12 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
         report["async"] = tasks
     if native:
         assert sum(optimized.values()) == emission["verified"]
+        assert debug == optimized
+        assert tasks["debugResult"] == tasks["nativeResult"] == tasks["matchedResult"]
+        assert tasks["debugTrap"] == tasks["nativeTrap"] == tasks["matchedTrap"]
+        report["nativeO0"] = debug
         report["nativeO2"] = optimized
-    for key in ("bindings", "llvm", "vm", "async", "nativeO2"):
+    for key in ("bindings", "llvm", "vm", "async", "nativeO0", "nativeO2"):
         if key in report:
             print("Imported", key, json.dumps(report[key], sort_keys=True))
     return report
@@ -493,8 +498,9 @@ def compare_tasks(zero, stream, cli, opt, source, data, origin, digest, native, 
                          and name == "recursion")
             if recursive:
                 assert expected == (101, b"", b"T0007 at [15,63)\n"), (case, expected)
-            outcome = compare_native(cli, opt, source, case, expected, flags, recursive)
-            tasks["native" + outcome.removeprefix("matched")] += 1
+            for level, prefix in (("0", "debug"), ("2", "native")):
+                outcome = compare_native(cli, opt, source, case, expected, level, flags, recursive)
+                tasks[prefix + outcome.removeprefix("matched")] += 1
 
 
 def bound_task_mappings():
@@ -504,23 +510,28 @@ def bound_task_mappings():
         resource.setrlimit(resource.RLIMIT_AS, (cap, hard))
 
 
-def compare_native(cli, opt, source, origin, reference, flags=(), bound=False):
-    """Build via the shipped optimizer and linker path. Run without a host."""
+def compare_builds(cli, opt, source, origin, reference, debug, optimized, flags=()):
+    debug[compare_native(cli, opt, source, origin, reference, "0", flags)] += 1
+    optimized[compare_native(cli, opt, source, origin, reference, "2", flags)] += 1
+
+
+def compare_native(cli, opt, source, origin, reference, level, flags=(), bound=False):
+    """Build a fresh executable at the requested level. Run without a host."""
     if reference is None:
         # Only the digest-pinned infinite loop in compare_vm lacks an oracle.
         return "unboundedLoopExcluded"
-    exe = source.parent / "probe"
+    exe = source.parent / ("probe-O" + level)
     assert not exe.exists()
-    compiled = subprocess.run([cli, "build", source, *flags, "--print-result", "--opt", "2", "-o", exe],
+    compiled = subprocess.run([cli, "build", source, *flags, "--print-result", "--opt", level, "-o", exe],
                               input=b"", env=dict(os.environ, C100_OPT=str(opt), LC_ALL="C"),
                               capture_output=True, timeout=30)
-    assert compiled.returncode == 0 and exe.is_file(), (origin, compiled.stderr[:500])
+    assert compiled.returncode == 0 and exe.is_file(), (origin, level, compiled.stderr[:500])
     native = subprocess.run([exe], input=b"", preexec_fn=bound_task_mappings if bound else None,
                             env={"PATH": "", "LC_ALL": "C"},
                             capture_output=True, timeout=30)
     exe.unlink()
     observed = native.returncode, native.stdout, native.stderr
-    assert observed == reference, (origin, reference, observed)
+    assert observed == reference, (origin, level, reference, observed)
     return "matchedTrap" if native.returncode else "matchedResult"
 
 
@@ -660,7 +671,7 @@ def compare_index(zero, cli, source, origin, totals, flags=()):
 def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     index = Counter()
     tasks = Counter()
-    optimized = Counter()
+    debug, optimized = Counter(), Counter()
     execution = Counter()
     emission = Counter()
     counts = Counter()
@@ -714,7 +725,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
                 outcome, reference = compare_vm(zero, stream, source, data, origin, digest.hex(), cli)
                 execution[outcome] += 1
                 if native:
-                    optimized[compare_native(cli, opt, source, origin, reference)] += 1
+                    compare_builds(cli, opt, source, origin, reference, debug, optimized)
         if vm and got is None and expected is None:
             compare_tasks(zero, stream, cli, opt, source, data, origin, digest.hex(), native, tasks, names)
         if got == expected:
@@ -758,14 +769,16 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
         report["vm"] = execution
         report["async"] = tasks
         assert tasks["verified"] == tasks["matchedResult"] + tasks["matchedTrap"] + tasks["unboundedLoopExcluded"]
-        if native:
-            assert tasks["nativeResult"] == tasks["matchedResult"]
-            assert tasks["nativeTrap"] == tasks["matchedTrap"]
         print("Async entry outcomes", json.dumps(tasks, sort_keys=True))
         print("Interpreter outcomes", json.dumps(execution, sort_keys=True))
     if native:
         assert sum(optimized.values()) == emission["verified"]
+        assert debug == optimized
+        assert tasks["debugResult"] == tasks["nativeResult"] == tasks["matchedResult"]
+        assert tasks["debugTrap"] == tasks["nativeTrap"] == tasks["matchedTrap"]
+        report["nativeO0"] = debug
         report["nativeO2"] = optimized
+        print("Debug native outcomes", json.dumps(debug, sort_keys=True))
         print("Optimized native outcomes", json.dumps(optimized, sort_keys=True))
     return report
 
@@ -815,7 +828,9 @@ def enforce_baseline(previous, report):
         "llvm": ("verified", "explicitAdapter"),
         "vm": ("matchedResult", "matchedTrap", "infiniteLoopDirectOnly",
                "matchedResultWithExplicitFuel"),
-        "async": ("verified", "matchedResult", "matchedTrap", "nativeResult", "nativeTrap"),
+        "async": ("verified", "matchedResult", "matchedTrap", "nativeResult", "nativeTrap",
+                  "debugResult", "debugTrap"),
+        "nativeO0": ("matchedResult", "matchedTrap"),
         "nativeO2": ("matchedResult", "matchedTrap"),
     }
     for section, keys in metrics.items():
@@ -848,7 +863,7 @@ if __name__ == "__main__":
     parser.add_argument("--compare-vm", action="store_true",
                         help="compare adapter-free main and async entries in both interpreters")
     parser.add_argument("--compare-native", action="store_true",
-                        help="build through the installed CLI at O2 and compare with stage zero")
+                        help="build through the installed CLI at O0 and O2 and compare both with stage zero")
     args = parser.parse_args()
     if args.imports:
         if not args.cli or not __debug__:
@@ -876,7 +891,7 @@ if __name__ == "__main__":
     if args.imports:
         if args.verify_llvm and (report["llvm"]["verified"] < 134 or report["llvm"]["explicitAdapter"] < 7):
             raise SystemExit("Missing imported LLVM or foreign adapter checks")
-        for key in ("vm", "nativeO2"):
+        for key in ("vm", "nativeO0", "nativeO2"):
             if key in report and (report[key]["matchedResult"] < 120 or report[key]["matchedTrap"] < 14):
                 raise SystemExit("Reduced imported execution coverage for " + key)
         groups = report["groups"]
