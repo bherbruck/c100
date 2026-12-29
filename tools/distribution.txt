@@ -900,6 +900,8 @@
 - tests/cases/zero_div.c100
 - tests/cases/zero_rem.c100
 - tests/manifest.json
+- tests/parallel/async_jobs.c100
+- tests/parallel/async_jobs.ll
 - tests/replay/scalars.c100
 - tests/replay/scan-v1.json
 - tests/replay/scan.c100

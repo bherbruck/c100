@@ -1,5 +1,8 @@
 """Check worker budget decisions and observe the kernel workers they select."""
 import argparse
+import json
+import os
+import signal
 from pathlib import Path
 import re
 import subprocess
@@ -189,7 +192,90 @@ def trace_workers(folder, exe, backend, expected, output):
     assert "clone3(" not in calls and calls.count("clone(") == len(threads)
 
 
+def async_jobs(folder, stream, tools):
+    """Bind only the private fixture to the real pool and task descriptor paths."""
+    root = ROOT / "tests/parallel"
+    fixture = root / "async_jobs.c100"
+    sample = fixture.read_bytes()
+
+    def module(entry, src=fixture, status=0):
+        return command(["/bin/sh", "-c", 'exec "$1" --project --async "$2" --stdin 3< "$3" 4< "$4" < "$5"',
+                        "jobs", stream.resolve(), entry, root, ROOT, src], status=status)
+
+    def bind(unit):
+        # Refuse signature drift or more than one candidate. No user input.
+        adapter, = re.findall(rb"^define internal i64 (@f\d+)\(i32 %depth, (?:i64 %p\d+, ){2}i64 %p\d+\)", unit, re.M)
+        job, = re.findall(rb"^define internal i1 (@job\d+)\(", unit, re.M)
+        stub = unit.split(b"define internal i64 " + adapter + b"(", 1)[1].split(b"\n}", 1)[0]
+        guard = sample.index(b"#check(false);")
+        assert f"@guard(i1 false, i32 3, i32 {guard}, i32 {guard+14})".encode() in stub
+        unit = unit.replace(b"call i64 " + adapter + b"(", b"call i64 @fixture(")
+        header = next(line for line in unit.splitlines() if line.startswith(b"define internal i1 " + job + b"("))
+        unit = unit.replace(header, header + b"\n  call void @claimed()")
+        driver = b"%result = call i32 @drive(ptr %root)"
+        assert unit.count(driver) == 1
+        unit = unit.replace(driver, b"call void @prewarm()\n" + driver)
+        return unit + b"\n" + (root / "async_jobs.ll").read_bytes().replace(b"@JOB", job)
+
+    def observe(exe, status, forks, fault="", diagnostic=b""):
+        trace = folder / "drain.trace"
+        args = ["strace", "-qq", "-o", trace, "-e", "trace=fork,wait4,poll,read,sendto,shutdown"]
+        if fault:
+            args += ["-e", "inject=" + fault]
+        with subprocess.Popen([*args, exe], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, start_new_session=True) as p:
+            try:
+                out, err = p.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                raise
+        assert (p.returncode, out) == (status, b""), (status, p.returncode, out, err)
+        if diagnostic.endswith(b" "):
+            assert err.startswith(diagnostic), err
+        else:
+            assert err == diagnostic, err
+        calls = trace.read_bytes()
+        launched = re.findall(rb"^fork\(\)\s+= (\d+)", calls, re.M)
+        joined = re.findall(rb"^wait4\((\d+),.* = \1$", calls, re.M)
+        assert len(launched) == forks and launched == joined, calls
+        assert bool(fault) == (b"(INJECTED)" in calls)
+        if status == 42 and forks:
+            assert b"poll(" in calls and calls.count(b"sendto(") == 16, calls
+
+    for old, new in (
+        (b"bool complete = await replies;", b"bool complete = false;"),
+        (b"bool complete = await replies;", b"bool complete = await replies; bool again = await replies;"),
+        (b"u64 elapsed = await clock;", b"u64[2] pair = [1,2]; auto borrowed = view(pair,0,2);"
+         b"u64 elapsed = await clock; #check(borrowed[1]==2);"),
+    ):
+        broken = sample.replace(old, new)
+        path = folder / "bad.c100"
+        path.write_bytes(broken)
+        p = subprocess.run([ZERO, "check", path, "--json"], capture_output=True, timeout=30)
+        assert p.returncode == 1
+        issue = json.loads(p.stdout)["diagnostics"][0]
+        assert issue["code"] == "E0500"
+        assert module("probe", path, 1) == f"E0500 at [{issue['start']},{issue['end']})\n".encode()
+
+    assert command([ZERO, "run", fixture, "--async", "baseline", "--print-result"]) == b"42\n"
+    serial, success, failure = module("baseline"), bind(module("probe")), bind(module("fail_pair"))
+    clause = b"#requires(ticket != 7)"
+    start = sample.index(clause)
+    trap = f"T0004 at [{start},{start+len(clause)})\n".encode()
+    for opt in (0, 2):
+        _, exe = compile_module(folder, "one", serial, opt, tools)
+        observe(exe, 42, 0)
+        _, exe = compile_module(folder, "join", success, opt, tools)
+        observe(exe, 42, 2)
+        observe(exe, 42, 2, "read:error=EINTR:when=4")
+        observe(exe, 101, 1, "fork:error=EAGAIN:when=2", b"T0007 ")
+        observe(exe, 101, 2, "read:error=EIO:when=3", b"T0007 ")
+        _, exe = compile_module(folder, "failure", failure, opt, tools)
+        observe(exe, 101, 2, diagnostic=trap)
+
+
 def exercise_limits(folder, stream, tools):
+    async_jobs(folder, stream, tools)
     assert w.cpu_max(b"max 100000\n") == (0, 100000, True)
     assert w.cpu_max(b"1234 1000") == (1234, 1000, False)
     for malformed in (b"max 0", b"0 1", b"-1 100", b"max 2\nmax 1", b"3 4 trailing",
@@ -244,4 +330,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         exercise_limits(Path(tmp), args.stream, tool_env())
-    print("Checked worker counts, changing quotas, isolation, replay and invalid requests passed")
+    print("Checked worker counts, changing quotas, isolation, replay, invalid requests and async join prototype passed")
