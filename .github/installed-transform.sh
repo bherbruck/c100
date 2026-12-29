@@ -138,8 +138,9 @@ exercise_transforms() {
         --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
         -e C100_LLC=/bin/llc -e C100_LD=/bin/ld -v "$project:/project" \
         -v "$fixtures:/fixtures:ro" -w /project "$@" "$image" \
-        /bin/strace -ff -qq -s 1024 -o trace -e trace=execve,execveat,open,openat,openat2,creat \
+        /bin/strace -ff -qq -s 1024 -o trace -e trace=execve,execveat,open,openat,openat2,creat,fork,vfork,clone,clone3 \
         /bin/sh /fixtures/run.sh
+    awk -v libraries="$root/backend-libraries" -f .github/backend-inputs.awk "$project"/trace.*
     awk -F'"' -v requested="$requested" '
     function reject() { print "Unexpected transform operation", $0; bad=1 }
     function shape(s) { return s ~ /^(combined|split|below|equal|above|fault)$/ }

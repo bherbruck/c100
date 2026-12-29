@@ -87,6 +87,26 @@ old planner must keep the new version but reject the alias. These
 controls distinguish stale executable reuse from an actual source
 upgrade. The alias is absent from normal releases.
 
+### Offline compiler and linker inputs
+
+The [host trace checker](../.github/backend-inputs.awk) inspects each
+invocation of `llc`, `opt` and GNU `ld` in the repack, self-rebuild,
+upgrades, CLI and transform runs. LLVM reads IR through standard input.
+Each `llc` compilation must create its requested object. Each link must
+open its own objects and any version script exactly once for reading
+and create its own output. The checker rejects extra opens, attempted
+executions and new tasks in these backends. It accepts shared library
+reads only from the tool’s own host-resolved dependency list. Failed
+opens are allowed only for missing glibc hardware variants of those
+same libraries.
+
+The two-sample compiler edit benchmark also traces its forked workers.
+Only the reader for each generation may open the corresponding edited
+or original input. [Negative controls](../.github/test-backend-inputs.sh)
+exercise both checks. These Linux x86-64 checks cover traced operations
+in the specified processes. They trust the host tools and do not verify
+the contents of inherited file descriptors.
+
 ### Installed freestanding parity
 
 The [offline transform test](../.github/installed-transform.sh) uses

@@ -10,6 +10,7 @@ cleanup() {
     rm -rf "$root"
 }
 trap cleanup EXIT
+sh .github/test-backend-inputs.sh "$root"
 name=c100-ir-linux-x86_64
 archive=$(sh tools/package-ir.sh)
 [ "$archive" = "build/$name.tar" ]
@@ -271,8 +272,10 @@ for tool in sh mkdir mktemp rm cp mv cmp cat wc ln chmod flock stat id dd strace
     cp -L "$(command -v "$tool")" "$base/bin/$tool"
 done
 cp -L /lib64/ld-linux-x86-64.so.2 "$base/lib64/"
-for exe in "$base"/bin/*; do
-    ldd "$exe" > "$root/deps"
+# Keep separate allowlists. A library used by a shell command or llc
+# does not automatically become an input to a link.
+record_libraries() {
+    ldd "$1" > "$root/deps"
     while read -r lib arrow rest; do
         [ "$arrow" = '=>' ] || continue
         case "$lib" in *clang*|*Clang*) exit 1 ;; esac
@@ -281,10 +284,16 @@ for exe in "$base"/bin/*; do
         if [ -f "$base/lib/$lib" ]; then
             cmp "$dep" "$base/lib/$lib"
         else
+            # The optional optimizer must use the existing image.
+            [ "${1##*/}" != opt ] || exit 1
             cp -L "$dep" "$base/lib/$lib"
         fi
+        case ${1##*/} in
+            ld|llc|opt) printf '/bin/%s /lib/%s\n' "${1##*/}" "$lib" >> "$root/backend-libraries" ;;
+        esac
     done < "$root/deps"
-done
+}
+for exe in "$base"/bin/*; do record_libraries "$exe"; done
 chmod -R a+rX "$base"
 tar -C "$base" -cf "$root/base.tar" .
 image=$(docker import "$root/base.tar")
@@ -292,10 +301,11 @@ docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
     --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
     --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
     -e C100_LLC=/bin/llc -e C100_LD=/bin/ld -v "$root/work:/install/build" -w /install "$image" \
-    /bin/strace -ff -qq -s 1024 -o build/trace -e trace=execve,execveat,open,openat,openat2,creat \
+    /bin/strace -ff -qq -s 1024 -o build/trace -e trace=execve,execveat,open,openat,openat2,creat,fork,vfork,clone,clone3 \
     /bin/sh tools/package-ir.sh --check
 cmp "$archive" "$root/work/$name.tar"
 audit_rebuild() {
+awk -v libraries="$root/backend-libraries" -f .github/backend-inputs.awk "${3:-$root/work}/$2".*
 awk -F'"' -v self="$1" -v catalog="$root/standard" '
     BEGIN {
         while ((getline path < catalog) > 0) { known[path]=1; count++ }
@@ -497,7 +507,7 @@ docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
     --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
     -e C100_LLC=/bin/llc -e C100_LD=/bin/ld -e TMPDIR=/install/build \
     -v "$root/work:/install/build" -w /install "$image" \
-    /bin/strace -ff -qq -s 1024 -o build/self -e trace=execve,execveat,open,openat,openat2,creat \
+    /bin/strace -ff -qq -s 1024 -o build/self -e trace=execve,execveat,open,openat,openat2,creat,fork,vfork,clone,clone3 \
     /install/bin/c100 self-rebuild --verify
 audit_rebuild 1 self
 # Upgrade from a trusted installed compiler and planner into an empty
@@ -510,7 +520,7 @@ offline_upgrade() {
         --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
         -e C100_LLC=/bin/llc -e C100_LD=/bin/ld \
         -v "$output:/source/build" -w /source "$@" "$image" \
-        /bin/strace -ff -qq -s 1024 -o build/upgrade -e trace=execve,execveat,open,openat,openat2,creat \
+        /bin/strace -ff -qq -s 1024 -o build/upgrade -e trace=execve,execveat,open,openat,openat2,creat,fork,vfork,clone,clone3 \
         /install/bin/c100 dist --from /source -o "/source/build/$name.tar.gz"
     # Decode independently on the host after the offline build has exited.
     gzip -dc "$output/$name.tar.gz" > "$output/$name.tar"
@@ -602,9 +612,10 @@ exercise_cli() {
         --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
         -e C100_LLC=/bin/llc -e C100_LD=/bin/ld -v "$project:/project" \
         -v "$root/commands.sh:/commands.sh:ro" -w /project "$@" "$image" \
-        /bin/strace -ff -qq -s 1024 -o trace -e trace=execve,execveat,open,openat,openat2,creat,renameat2 \
+        /bin/strace -ff -qq -s 1024 -o trace -e trace=execve,execveat,open,openat,openat2,creat,renameat2,fork,vfork,clone,clone3 \
         /bin/sh /commands.sh /install
     samples=$(printf '%s\n' "$base"/install/examples/*.c100 | wc -l)
+    awk -v libraries="$root/backend-libraries" -f .github/backend-inputs.awk "$project"/trace.*
     awk -F'"' -v requested="$requested" -v samples="$samples" -v inventory="$root/standard" '
     BEGIN {
         while ((getline path < inventory)>0) { shipped[path]=1; modules++ }
@@ -858,6 +869,7 @@ exercise_cli "$root/project" 0 -e C100_OPT=off
 if [ -n "${C100_OPT:-}" ]; then
     cp -L "$C100_OPT" "$root/opt"
     chmod a+rx "$root/opt"
+    record_libraries "$root/opt"
     exercise_cli "$root/optimized" 1 -v "$root/opt:/bin/opt:ro"
 fi
 # Exercise the real issue 4 layouts against a separate, audited ABI caller.
