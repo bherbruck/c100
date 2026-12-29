@@ -432,6 +432,7 @@
 - docs/0.15.md
 - docs/0.150.md
 - docs/0.151.md
+- docs/0.152.md
 - docs/0.16.md
 - docs/0.17.md
 - docs/0.18.md
