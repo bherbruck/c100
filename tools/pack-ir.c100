@@ -389,7 +389,7 @@ bool stopChild(i32 fd,isize pid,EndLink shutdown,EndLink finish,JoinChild join) 
 }
 
 // A private handle identifies one worker's stack-local job description.
-// The atomic counter returns a zero-extended u32. All exhausted indices
+// The claim callback returns a zero-extended u32. All exhausted indices
 // and all claims after the stop bit is set are outside the legal range.
 // Once claimed, a job always runs even if another worker has since failed.
 type ClaimIndex = fn(usize job)->usize;

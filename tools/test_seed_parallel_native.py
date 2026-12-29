@@ -168,6 +168,8 @@ def cases():
     yield "packed-cancel", CANCEL.replace("u32", "u8"), 0
     yield "packed-trap", CANCEL.replace("u32", "u8").replace("6,0,99", "6,99,0"), "T0004"
     yield "serial-cancel", CANCEL.replace("pick,3", "pick,1"), 0
+    yield "serial-late", CANCEL.replace("pick,3", "pick,1").replace("6,0,99", "6,7,99"), "T0004"
+    yield "mixed-claims", repeated(2).replace("pick,3", "pick,1"), 42
     yield "first", CANCEL.replace("6,0,99", "0,6,99").replace("i==1", "i==0"), 0
     yield "last", CANCEL.replace("6,0,99", "6,7,0").replace("i==1", "i==2"), 0
     yield "trap-first", CANCEL.replace("6,0,99", "6,99,0"), "T0004"
@@ -288,6 +290,28 @@ def child_faults(folder, exe, text):
             stop = text.index(";", start)
             assert (p.returncode, p.stdout, p.stderr) == (
                 101, b"", f"T0007 at [{start},{stop})\n".encode()), log
+
+
+def watch_claims(ir):
+    # Only a child has @jobClaims set. Check the actual callback and
+    # counter on each dispatch, including serial calls with an idle pool.
+    entry = b"  %context = alloca %BatchWorker"
+    assert ir.count(entry) == 1
+    shared = ir.split(b"define internal i64 @claimIndex(", 1)[1].split(b"\n}", 1)[0]
+    assert b"atomicrmw add ptr %claims, i32 1 acq_rel" in shared
+    return ir.replace(entry, b"""  %active = load ptr, ptr @jobClaims
+  %owner = icmp eq ptr %active, null
+  %private = icmp eq ptr %claim, @claimSerial
+  %atomic = icmp eq ptr %claim, @claimIndex
+  %registered = icmp eq ptr %claims, %active
+  %shared = and i1 %atomic, %registered
+  %proper = select i1 %owner, i1 %private, i1 %shared
+  br i1 %proper, label %checked, label %bad
+bad:
+  call void @exit(i32 97)
+  unreachable
+checked:
+""" + entry)
 
 
 def watch_output(ir, packed=False):
@@ -659,7 +683,11 @@ def exercise(folder, stream, tools):
                     race = force_reverse_completion(watch_output(variant, name.startswith("packed-")))
                     _, reversed_order = compile_module(folder, "reverse", race, level, tools)
                     assert run(reversed_order, status=status) == reference, (name, level)
-            if name in ("ordered", "one", "pool", "cancel"):
+            if name == "mixed-claims":
+                for variant in (ir, isolated):
+                    _, observed = compile_module(folder, "claims", watch_claims(variant), level, tools)
+                    assert run(observed, status=status) == reference
+            if name in ("ordered", "one", "pool", "cancel", "serial-late"):
                 _, observed = compile_module(folder, "watch", watch_output(ir), level, tools)
                 assert run(observed, status=status) == reference
             _, fresh = compile_module(folder, "isolated", isolated, level, tools)
