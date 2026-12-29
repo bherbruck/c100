@@ -445,6 +445,8 @@ const i32 MANIFEST_REQUEST = 281;
 const i32 TRIAL_OPTION = 284;
 const i32 RUN_TRACE = 285;
 const i32 TRACE_STEPS = 286;
+const i32 SERVE_FILE_GRAPH = 287;
+const i32 SERVE_FILE_WATCH = 288;
 const i32 INSTALLED_CASES = 132;
 const i32 INSTALLED_DEBUG = 133;
 const i32 INSTALLED_OPT = 134;
@@ -2609,6 +2611,7 @@ i32 servicePlan(i32 service,bool grow,i32 backend,i32 task,i32 guards,
     send(SERVICE_ARGS); send(service);
     if (grow) { send(1); } else { send(0); }
     if (service==VM_LIVE || service==START_NATIVE) { send(2); }
+    if (service==SERVE_FILE_GRAPH || service==SERVE_FILE_WATCH) { send(4); }
     if (service==START_SESSION || service==WATCH_SESSION) { send(4); send(2); }
     if (service==PROJECT_SERVE || service==PROJECT_SERVE_WATCH) { send(5); }
     if (backend!=0) {
@@ -2645,6 +2648,8 @@ i32 sessionPlan(i32 command,i32 end) {
     i32 name=end+1;
     end=limit(name);
     if (end<0 || end-name>64) { return 2; }
+    i32 root=0;
+    i32 pin=0;
     i32 backend=0;
     i32 guards=0;
     if (server) {
@@ -2660,6 +2665,8 @@ i32 sessionPlan(i32 command,i32 end) {
             i32 first=end+1;
             end=limit(first);
             if (end<0) { return 2; }
+            if (key==ROOT && root==0) { count=count+1; root=count; continue; }
+            if (key==PIN && pin==0) { count=count+1; pin=count; continue; }
             if (key==NATIVE_FLAG && backend==0) {
                 if (io_read(first)!=47 || io_read(end+1)!=47) { return 2; }
                 backend=count+1;
@@ -2680,7 +2687,11 @@ i32 sessionPlan(i32 command,i32 end) {
         if (count==2) { return 2; }
     }
     if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
-    send(count); send(0); send(0); send(0);
+    if (root!=0 || pin!=0) {
+        if (action==START_SESSION) { action=SERVE_FILE_GRAPH; }
+        else { action=SERVE_FILE_WATCH; }
+    }
+    send(count); send(root); send(pin); send(0);
     if (server) { return servicePlan(action,grow,backend,0,guards,0,0,count); }
     send(action);
     return io_finish();

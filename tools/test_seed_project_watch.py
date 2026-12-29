@@ -798,6 +798,10 @@ def service_arguments(cli, root):
            ["--live-file-locked", entry.name, pin.name, *backend, *guard])
     launch(["serve", entry, *name, *guard, "--watch", *backend],
            ["--serve-watch", name[1], entry, *backend[1:], *guard])
+    launch(["serve", entry, *name, "--root", app],
+           ["--serve-file", entry.name, name[1]])
+    launch(["serve", entry, *name, "--watch", "--extend", *guard, "--locked", pin, *backend],
+           ["--extend", "--serve-file-watch-locked", entry.name, pin.name, name[1], *backend[1:], *guard])
     launch(["serve", *project, *name, *guard, *task, "--extend", "--locked", pins],
            ["--extend", "--serve-project-locked", name[1], *task, *guard])
     launch(["watch", entry, *backend, "--root", app, "--extend", *guard, "--locked", pin],
