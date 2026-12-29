@@ -4556,6 +4556,8 @@ i32 publishedData(i32 p) {
     /* examples/network/secure.c100 */ p=artifact(p,DIST_EXAMPLES,8313556500207186670,27352986085,DIST_MODULE);
     /* examples/packet.c100 */ p=artifact(p,DIST_EXAMPLES,4013067661552,0,DIST_MODULE);
     /* examples/packets.c100 */ p=artifact(p,DIST_EXAMPLES,509788416438512,0,DIST_MODULE);
+    /* examples/parallel/batch.c100 */ p=artifact(p,DIST_EXAMPLES,3447953457497813232,28126818530,DIST_MODULE);
+    /* examples/parallel/try_map.c100 */ p=artifact(p,DIST_EXAMPLES,3447953457497813232,495943564556660,DIST_MODULE);
     /* examples/partial.c100 */ p=artifact(p,DIST_EXAMPLES,478350348693744,0,DIST_MODULE);
     /* examples/positions.c100 */ p=artifact(p,DIST_EXAMPLES,8349039631533930480,0,DIST_MODULE);
     /* examples/quarter.c100 */ p=artifact(p,DIST_EXAMPLES,504879015033585,0,DIST_MODULE);
@@ -7816,6 +7818,7 @@ i32 ciPlan(i32 cursor) {
     // The preview and the executed schedule use the same fixed names.
     /* check-lock examples fuzz issue replay  */ lit(7196665818727937123); lit(7339111945512505451); lit(8345878021843554419); lit(7050881298861751027); lit(4217);
     /* acceptance-O0 acceptance-O2 async-O2  */ lit(7196056931150655969); lit(7333987791410550501); lit(3647554157450656368); lit(3647554091707330720); lit(32);
+    /* maps-VM maps-serial-O2 maps-pool-O2 maps-threads-O2  */ lit(7872633765485097197); lit(7049201245390436449); lit(8350104073564051180); lit(2334339527973009453); lit(7342454687410172141); lit(142476777943649);
     /* core-x86_64 core-aarch64 self-rebuild */ lit(6876121157154420707); lit(7015367519295248950); lit(7342698781384178017); lit(7841847867253420908); lit(100);
     if (full) { /* -O2 */ lit(829357); }
     return io_finish();

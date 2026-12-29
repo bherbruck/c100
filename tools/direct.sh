@@ -125,7 +125,7 @@ case $actions in
     '220 '*|'221 '*)
         request=${actions%% *}
         jobs=${actions#* }
-        steps='check-lock examples fuzz issue replay acceptance-O0 acceptance-O2 async-O2 core-x86_64 core-aarch64 self-rebuild'
+        steps='check-lock examples fuzz issue replay acceptance-O0 acceptance-O2 async-O2 maps-VM maps-serial-O2 maps-pool-O2 maps-threads-O2 core-x86_64 core-aarch64 self-rebuild'
         case $jobs in
             "$steps"|"$steps-O2") ;;
             *) fail 'incomplete installed validation plan' ;;
@@ -136,6 +136,8 @@ case $actions in
         trap 'exit 2' HUP INT TERM PIPE
         examples=$bin/../examples
         sample=$examples/midpoint.c100
+        batch=$examples/parallel/batch.c100
+        cancel=$examples/parallel/try_map.c100
         for job in $jobs; do
             printf 'CI %s\n' "$job" >&2
             case $job in
@@ -156,6 +158,15 @@ case $actions in
                 acceptance-O2) "$bin/c100" test --opt 2 ;;
                 async-O2)
                     "$bin/c100" test --async example --opt 2 "$examples/channels.c100" "$examples/clock.c100" ;;
+                maps-VM)
+                    printf '0\n' > "$work/expected"
+                    for src in "$batch" "$cancel"; do
+                        "$bin/c100" interpret "$src" > "$work/result"
+                        cmp -s -- "$work/expected" "$work/result" || fail 'unexpected map result'
+                    done ;;
+                maps-serial-O2) "$bin/c100" test --opt 2 --serial "$batch" "$cancel" ;;
+                maps-pool-O2) "$bin/c100" test --opt 2 "$batch" "$cancel" ;;
+                maps-threads-O2) "$bin/c100" test --opt 2 --threads "$batch" "$cancel" ;;
                 core-x86_64|core-aarch64)
                     target=x86_64-pc-linux-gnu
                     if [ "$job" = core-aarch64 ]; then target=aarch64-linux-gnu; fi
