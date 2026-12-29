@@ -2709,6 +2709,52 @@ i32 encode(i32 size,i32 passes) {
     return size;
 }
 
+// Pair codes never contain control bytes other than LF. Use 1 for
+// block start and 11..31 for matches of 4..24 symbols. Distance minus
+// one has two nonzero base-255 digits so padding is still unambiguous.
+// Bank 2 holds the output (at most one byte longer than the input).
+// Bank 3 holds candidate positions and their block numbers. Never
+// compare against a previous block, including on a hash collision.
+i32 compact(i32 size,i32 block) {
+    i32 ignored=io_set(2,0,1);
+    i32 p=0;
+    i32 next=0;
+    i32 used=1;
+    while (p<size) {
+        i32 n=0;
+        i32 prior=0;
+        if (p+4<=size) {
+            i32 key=(io_get(0,p)*257+io_get(0,p+1))%65536;
+            key=(key*257+io_get(0,p+2))%65536;
+            key=(key*257+io_get(0,p+3))%65536;
+            if (p==next && io_get(3,key+65536)==block) {
+                prior=io_get(3,key);
+                if (p-prior<=65025) {
+                    while (n<24 && p+n<size && io_get(0,p+n)==io_get(0,prior+n)) { n=n+1; }
+                }
+            }
+            ignored=io_set(3,key+65536,block);
+            ignored=io_set(3,key,p);
+        }
+        if (p==next) {
+            if (n>=4) {
+                i32 back=p-prior-1;
+                ignored=io_set(2,used,n+7);
+                ignored=io_set(2,used+1,back/255+1);
+                ignored=io_set(2,used+2,back%255+1);
+                used=used+3;
+                next=p+n;
+            } else {
+                ignored=io_set(2,used,io_get(0,p));
+                used=used+1;
+                next=p+1;
+            }
+        }
+        p=p+1;
+    }
+    return used;
+}
+
 void emit(i32 size) {
     i32 cursor=0;
     while (cursor<size) {
@@ -2722,7 +2768,7 @@ void emit(i32 size) {
             while (j>0) {
                 j=j-1;
                 if (cursor+j<size) {
-                    packed=packed*256+cast<u64>(io_get(0,cursor+j));
+                    packed=packed*256+cast<u64>(io_get(2,cursor+j));
                 }
             }
             number(packed);
@@ -3464,7 +3510,7 @@ i32 main() {
                 if (byte==10) { break; }
             }
         }
-        emit(encode(n,passes));
+        emit(compact(encode(n,passes),blocks+1));
         blocks=blocks+1;
         while (generated(p)) {
             p=p+11;
