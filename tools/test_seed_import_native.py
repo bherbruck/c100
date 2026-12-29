@@ -402,8 +402,17 @@ pub f64 test(i32 n) {
     if (n == 3) { x = invoke(scale, x); }
     return scale(x);
 }
+pub u64 bits64(f64 x, f64 y) { return f64_bits(x / y); }
+pub u32 bits32(f32 x, f32 y) { return f32_bits(x / y); }
 """
     ir = clean(stream, "--c-api", data=source, isolated=True)
+    # Weight successful guards and ordered arithmetic, while retaining
+    # both alternatives. The optimizer may choose its own inlining.
+    assert ir.count(b'!23 = !{!"branch_weights", i32 2000, i32 1}') == 1
+    assert ir.count(b'!26 = !{!"branch_weights", i32 1, i32 2000}') == 1
+    assert re.search(rb"br i1 %x\d+, label %b\d+, label %b\d+, !prof !23", ir)
+    for nan in (b"i32 2143289344", b"i64 9221120237041090560"):
+        assert re.search(rb"select i1 %x\d+, " + nan + rb", i\d+ %x\d+, !prof !26", ir)
     marker = b"define internal i1 @fpEnv() {\n"
     assert ir.count(marker) == 1
     ir = ir.replace(marker, b"@probe_count = global i32 0\n" + marker + b"""
@@ -433,6 +442,19 @@ pub f64 test(i32 n) {
             out = ct.c_double()
             assert fn(n, ct.byref(out)) == 0 and out.value == expected
             assert probes.value == count, (level, n, probes.value, count)
+        for div, fp, word, canonical in [
+                (lib.c100abi1_checks_bits32_Iff, ct.c_float, ct.c_uint32, 0x7fc00000),
+                (lib.c100abi1_checks_bits64_Ldd, ct.c_double, ct.c_uint64, 0x7ff8000000000000)]:
+            div.argtypes = (fp, fp, ct.POINTER(word))
+            div.restype = ct.c_int32
+            payload = fp.from_buffer_copy(word(canonical + 17))
+            negative_zero = 1 << (ct.sizeof(word)*8-1)
+            for x, y, expected in ((0, 0, canonical), (payload, 1, canonical),
+                                   (-0.0, 1, negative_zero), (0, 1, 0)):
+                probes.value = 0
+                bits = word(17)
+                assert div(x, y, ct.byref(bits)) == 0 and bits.value == expected
+                assert probes.value == 1
 
 
 def floating_environment(folder, stream, zero):
