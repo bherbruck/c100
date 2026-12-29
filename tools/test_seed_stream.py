@@ -593,6 +593,21 @@ def services(folder, compiler):
 
 
 def declaration_walk(compiler):
+    # Check the first malformed token, including the zero-width cursor
+    # at EOF. A storage or ABI diagnostic must not mask a syntax error.
+    prefix = b"module aliases; type T="
+    for left, token in (
+            (b"", b"false"), (b"", b"1"), (b"own", b";"), (b"mut", b""),
+            (b"i32[", b"]"), (b"i32[", b"x"), (b"i32[3", b";"),
+            (b"slice<", b">"), (b"slice<", b""), (b"slice<i32", b";"),
+            (b"fn(i32)->", b";"), (b"Result<i32,", b";"), (b"Option<", b""),
+            (b"X.", b";"), (b"X[", b"?"), (b"i32 ", b"i32"),
+            (b"Result<i32>", b"")):
+        first = len(prefix + left)
+        expected = f"E0100 at [{first},{first + len(token)})\n".encode()
+        for flag in ("--check", "--interpret", "--print-result"):
+            assert command([compiler, flag], prefix + left + token, 1) == expected
+
     # Alternate ordinary signatures and bodies with every kind of type
     # declaration, a generic and an inline callback signature.
     source = b"""module sequence;
