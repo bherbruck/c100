@@ -119,6 +119,15 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
                     "bytes[255]=42;#check(bytes.len==256);return cast<i32>(bytes[255]);}")
     compare(path, out, 42)
 
+    # Packing a u8 buffer must retain the entire length, including the
+    # partial final word just beyond the original single-byte limit.
+    for n in (257, 512):
+        values = ",".join(str(i % 256) for i in range(n))
+        path.write_text(f"module limit;type Buf=u8[{n}];i32 main(){{Buf a=[{values}];"
+                        f"#check(a.len=={n} && a[{n-1}]=={(n-1)%256});"
+                        "a[a.len-1]=42;return cast<i32>(a[a.len-1]);}")
+        compare(path, out, 42)
+
     # Two full literal tables once exhausted 1024 temporaries. Their
     # aggregate storage still counts, so four tables must be rejected.
     tables = [f"u64[256] tab{i}=[{items}];" for i in range(4)]
@@ -196,13 +205,21 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
                     "i32 main(){auto nested=[[1],[2]];B b=nested;return b[1][0];}")
     compare(path, out, status=2)
 
-    # An unused alias has no storage requirement. Keep all previous
-    # over-capacity fixtures as executable tests, then request storage
-    # and confirm failure leaves the old binary in place.
-    wide = [
+    # Materialize the old refusal cases as by-value parameters.
+    for decl, name in [
         ("type A=i32[257];", "A"),
         ("type Row=u8[129];type Table=Row[2];", "Table"),
         ("type Fn=fn(i32)->i32;type Callbacks=Fn[257];", "Callbacks"),
+    ]:
+        path.write_text("module demo; " + decl + f"void use({name} a){{}} i32 main(){{return 0;}}")
+        check(path)
+
+    # An unused alias has no storage requirement. Request storage
+    # and confirm failure leaves the old binary in place.
+    wide = [
+        ("type A=i32[513];", "A"),
+        ("type Row=u8[257];type Table=Row[2];", "Table"),
+        ("type Fn=fn(i32)->i32;type Callbacks=Fn[513];", "Callbacks"),
         ("type Fn=fn()->void;type Table=Fn[1152921504606846975];type Alias=Table;", "Alias"),
     ]
     for decl, name in wide:
@@ -213,8 +230,8 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")
         check(path, "E0400")
     for decl in [text + f"void use({name} a){{}}" for text, name in wide] + [
-        "struct Pair{i32 x;i32 y;};type A=Pair[129];",
-        "struct Box{Rows r;};type Row=Pair[8];type Rows=Row[17];struct Pair{i32 x;i32 y;};",
+        "struct Pair{i32 x;i32 y;};type A=Pair[257];",
+        "struct Box{Rows r;};type Row=Pair[8];type Rows=Row[33];struct Pair{i32 x;i32 y;};",
     ]:
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")
         # The cold IR also rejects the maximal layout as a parameter.
