@@ -3117,7 +3117,7 @@ the file and process operations and enforces the package inventory.
 Both rebuilt tar writers must agree. Both rebuilt gzip writers must
 produce identical bytes. The staged C100 decoder then checks the fixed
 block, CRC-32 and length and the adapter compares every decoded byte
-with the tar. The tar and compressed member must each fit in 8 MiB
+with the tar. The tar and compressed member must each fit in 12 MiB
 minus one byte. Only the installed distribution is included. The
 separate C99 bootstrap and its development tools stay outside this tar.
 
@@ -3231,7 +3231,7 @@ Its compiler must still accept the stage 1 sources.
 The C100 archive writer receives the ordered manifest and length-prefixed
 bytes, validates the names and emits a deterministic ustar archive with
 zero timestamps. Its input
-limit with `--archive` is 8 MiB including the manifest and framing. Each
+limit with `--bundle` is 12 MiB including the manifest and framing. Each
 member is limited to 4 MiB. Compiler source and project inputs keep
 their separate 4 MiB limit.
 

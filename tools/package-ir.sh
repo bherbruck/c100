@@ -618,17 +618,17 @@ printf 'ok\n' | cmp - "$work/receipt" >&2 || fail 'missing package manifest veri
         cat "$work/$file"
     done
 } > "$work/input"
-"$work/package" --archive < "$work/input" > "$work/output"
+"$work/package" --bundle < "$work/input" > "$work/output" || fail 'package rejected distribution input'
 [ -s "$work/output" ] || fail "empty archive"
 if [ -n "$self" ]; then
-    "$work/compare-package" --archive < "$work/input" > "$work/other.tar"
+    "$work/compare-package" --bundle < "$work/input" > "$work/other.tar" || fail 'compare-package rejected distribution input'
     cmp "$work/output" "$work/other.tar" >&2 || fail 'archive writer mismatch'
     { printf E; cat "$work/output"; } > "$work/encode"
-    "$work/gzip" --archive < "$work/encode" > "$work/output.gz"
-    "$work/compare-gzip" --archive < "$work/encode" > "$work/other.gz"
+    "$work/gzip" --bundle < "$work/encode" > "$work/output.gz" || fail 'gzip rejected distribution encode'
+    "$work/compare-gzip" --bundle < "$work/encode" > "$work/other.gz" || fail 'compare-gzip rejected distribution encode'
     [ -s "$work/output.gz" ] && cmp "$work/output.gz" "$work/other.gz" >&2 || fail 'gzip writer mismatch'
     { printf D; cat "$work/output.gz"; } > "$work/decode"
-    "$work/gzip" --archive < "$work/decode" > "$work/decoded" || fail 'gzip verification failed'
+    "$work/gzip" --bundle < "$work/decode" > "$work/decoded" || fail 'gzip verification failed'
     cmp "$work/output" "$work/decoded" >&2 || fail 'gzip content mismatch'
     standard_snapshot
     if [ -n "$dist" ]; then

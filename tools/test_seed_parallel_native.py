@@ -3290,6 +3290,8 @@ def checked_policy(folder, stream, tools):
     # Only the trusted packer reads framed pairs. Normal compiler input,
     # including --modules, still stops at 4 MiB.
     assert command([stream, "--archive"], b"PKC1"+framed, 2) == b""
+    assert command([stream, "--bundle"], b"module test; i32 main(){return 42;}", 2) == b""
+    assert command([pack, "--bundle"], b"PKC1"+framed, 2) == b""
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)

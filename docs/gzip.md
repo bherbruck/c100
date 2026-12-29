@@ -15,12 +15,14 @@ of a general-purpose decompressor.
 Use [`bin/c100 dist`](direct-dist.md#publish-a-compressed-standalone-release)
 to build and verify a compressed installation. The standalone compiler
 builds the same writer from source with the bounded stream services.
-The private `--archive` protocol takes one operation byte followed by
-the complete input. The frame limit is 8 MiB including the operation.
+The private `--bundle` protocol takes one operation byte followed by
+the complete input. Its 12 MiB budget includes the operation. The
+ordinary `--archive` protocol keeps its 8 MiB budget.
 `E` encodes the remaining bytes. `D` accepts only the writer's exact
 header and one final fixed block. It checks every length and distance,
 zero padding, CRC-32, original length and end of input before releasing
-any decoded bytes. Its output limit is 8 MiB minus one byte. Publication
+any decoded bytes. Decoded bytes must fit in the same budget minus the
+operation byte, so the writer can accept the result again. Publication
 also requires a byte comparison against the staged tar.
 
 The decoder uses a 32 KiB history ring and shares the writer's CRC tables.
