@@ -598,6 +598,7 @@ docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
         [ "$status" = 2 ] && [ ! -s actual ] && [ -s error ]
     '
 echo 'Offline source edits changed the compiler and planner and both stale substitutions were detected.'
+sh .github/installed-upgrade-cache.sh "$root" "$image"
 
 # Exercise the installed CLI separately from the repack. The clean
 # project directory contains no checkout, compiler or prebuilt outputs.

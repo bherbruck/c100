@@ -87,6 +87,17 @@ old planner must keep the new version but reject the alias. These
 controls distinguish stale executable reuse from an actual source
 upgrade. The alias is absent from normal releases.
 
+The [cache upgrade test](../.github/installed-upgrade-cache.sh) builds a
+locked two-module project, then swaps the compiler and planner one at
+a time using private links to both read-only installations. Their
+paths stay fixed. The [native cache key](build-cache.md#standalone-builds)
+includes each executable’s identity, so each swap must cause a miss
+even though the LLVM and final program are byte-identical. The next
+build must hit, reread the imported module and check the lock without
+running LLVM or the linker. Adding one newline to the import preserves
+the unlocked LLVM but must invalidate the lock before cache lookup.
+The output, lock and cache records must remain unchanged.
+
 ### Offline compiler and linker inputs
 
 The [host trace checker](../.github/backend-inputs.awk) inspects each
