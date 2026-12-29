@@ -12255,6 +12255,16 @@ bool liveCompatible() {
     if (liveProject() && io_get(VM_FRAME,LIVE_CALLABLE)!=liveOld(VM_FRAME,LIVE_CALLABLE)) {
         return false;
     }
+    // A single ordinary module can replay its original declaration
+    // tokens if folding joined trivia into a checked span. Only use
+    // boundaries recorded in both signature passes, never synthetic
+    // declarations, proof-selected snapshots or reordered roots.
+    bool mixed=!templates && !liveProject() && !liveRequired() &&
+        io_get(VM_FRAME,LIVE_MIXED)!=0 && liveOld(VM_FRAME,LIVE_MIXED)!=0 &&
+        count==io_get(VM_FRAME,LIVE_TOTAL) && count==liveOld(VM_FRAME,LIVE_TOTAL) &&
+        liveOld(0,TEMPLATES)==0;
+    i32 boundary=0;
+    i32 previousBoundary=0;
     i32 n = 0;
     i32 i = 1;
     i32 j = 1;
@@ -12280,10 +12290,20 @@ bool liveCompatible() {
         } else {
             if (brace-i != oldBrace-j) { return false; }
             while (i < brace) {
-                if (!liveSameToken(i,j)) { return false; }
+                if (!liveSameToken(i,j)) {
+                    // Compare the entire prefix, including constants
+                    // preceding this function and all its contracts.
+                    if (!mixed || !livePrefixBytes(boundary,start(brace),
+                        previousBoundary,liveOld(START,oldBrace))) { return false; }
+                    break;
+                }
                 i = i+1;
                 j = j+1;
             }
+        }
+        if (mixed) {
+            boundary=finish(last);
+            previousBoundary=liveOld(END,previous);
         }
         i = last+1;
         j = previous+1;
@@ -12305,7 +12325,11 @@ bool liveCompatible() {
         return true;
     }
     while (kind(i) != 0) {
-        if (!liveSameToken(i,j)) { return false; }
+        if (!liveSameToken(i,j)) {
+            // A final declaration need not be followed by a function.
+            return mixed && livePrefixBytes(boundary,io_get(VM_FRAME,1024),
+                previousBoundary,liveOld(VM_FRAME,1024));
+        }
         i = i+1;
         j = j+1;
     }

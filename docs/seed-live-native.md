@@ -542,8 +542,15 @@ relocatable object from scratch. Recompiling every caller and dispatcher
 allows internal ordinals to move without retaining stale relocations.
 For an ordinary reload every token outside function bodies must match,
 including signatures, contracts and global constants. Changes to those
-tokens or published effects reject the revision. Within that compatible
-interface, the compiler compares each complete function declaration
+tokens or published effects reject the revision. In a single file eligible
+for mixed body reuse, checking can widen a constant or contract span to
+include comments and whitespace. When those spans differ, the VM and
+native interface checks compare the original declaration tokens. An edit
+from `1+2` to `1 + 2` can accompany a function change. Replacing it with
+`2 + 1` still changes the interface.
+
+Within that compatible interface, the compiler compares each complete
+function declaration
 byte for byte, including comments and whitespace. It emits LLVM definitions
 for changed declarations. Other identical callers can retain their
 machine code when a callee changes. The linker resolves their existing

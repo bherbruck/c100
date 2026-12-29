@@ -3425,6 +3425,56 @@ i32 main(){return change(middle())+second();}
                     assert ask("call main")["value"] == expected
 
 
+def folded_prefix_reload(exe, source, tools):
+    # The checker widens spans across operators and whole contracts.
+    # A real body edit and trivia inside those spans must still leave
+    # the same interface. Check trap offsets against a fresh VM.
+    base = """module folded;
+const i32 extra=1+2;
+i32 edit(i32 n){return n+3;}
+const i32 low=-2;
+i32 safe(i32 n) #requires(n>low) #ensures(result>2){return n+extra;}
+i32 relay(i32 n){return safe(n)+low;}
+i32 main(){return relay(edit(7));}
+"""
+    shifted = (base.replace("1+2", "1 + 2").replace("n+3", "n+1+4")
+               .replace("-2", "- 2").replace("n>low", "n /* guard */ > low")
+               .replace("result>2", "result > 2"))
+    commands = ["call main", "call safe -2", "call safe -1"]
+    vm = [exe, "--live", source]
+    for args in (vm, native(exe, source, tools)):
+        source.write_text(base)
+        with loan_session(args) as ask:
+            for rev, (text, expected) in enumerate(((shifted, 13), (base, 11)), 1):
+                source.write_text(text)
+                row = ask(f"reload {rev}")
+                assert row["ok"] and row["semantic_reused"] == 2, row
+                replies = [ask(cmd) for cmd in commands]
+                fresh = batch(vm, "\n".join([*commands, "quit", ""]))[1:]
+                assert replies == [{**item, "revision": rev+1} for item in fresh], replies
+                assert replies[0]["value"] == expected
+                assert [item["trap"] for item in replies[1:]] == ["T0004", "T0005"]
+                if rev == 1:
+                    # A different expression with the same folded value,
+                    # a changed guard and a renamed binding still fail.
+                    for bad in (text.replace("1 + 2", "2 + 1"),
+                                text.replace("> low", ">= low"),
+                                text.replace("result > 2", "result > 1"),
+                                text.replace("low", "floor")):
+                        source.write_text(bad)
+                        assert ask("reload 2")["error"] == "incompatible interface"
+                        assert [ask(cmd) for cmd in commands] == replies
+
+        # No following signature delimits a final folded declaration.
+        source.write_text(base + "const i32 tail=5+6;")
+        with loan_session(args) as ask:
+            source.write_text(shifted + "const i32 tail=5 /* end */ + 6;")
+            assert ask("reload 1")["ok"]
+            source.write_text(base + "const i32 tail=6 + 5;")
+            assert ask("reload 2")["error"] == "incompatible interface"
+            assert ask("call main")["value"] == 13
+
+
 def record_reload(exe, source, tools):
     # Reuse the nominal layout, including projections whose operand
     # is a call or an aggregate literal without its own instruction.
@@ -3610,6 +3660,7 @@ def exercise(exe, folder, tools):
     insert_helpers(exe, source, tools)
     mixed_reload(exe, source, tools)
     shifted_constants(exe, source, tools)
+    folded_prefix_reload(exe, source, tools)
     record_reload(exe, source, tools)
     stable_dispatch(exe, source, tools)
     heap_calls(exe, source, tools)
