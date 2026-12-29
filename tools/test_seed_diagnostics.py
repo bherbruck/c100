@@ -2021,6 +2021,45 @@ def stalled_backedge(cli, zero):
     print("Stalled first backedges matched stage zero and excluded unverified paths")
 
 
+def empty_guards(cli, zero):
+    """Compare exact unsigned endpoints and their reachable neighbours."""
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / "empty.c100"
+        for ty, maximum in (("u8", 255), ("u16", 65535), ("u32", 2**32-1),
+                            ("u64", 2**64-1), ("usize", 2**64-1)):
+            for guard in (f"n>{maximum}", f"{maximum}<n", "n<0", "0>n"):
+                for test, empty in ((guard, True), (guard.replace(">", ">=").replace("<", "<="), False)):
+                    for body in ("n=n/0;", "n=n%0;continue;", "n=n-0;", "n=n*2;",
+                                 "n=n+1;", "return n/0;", "n=true;", "n=unknown;"):
+                        valid = empty and body not in ("n=true;", "n=unknown;")
+                        source.write_text(f"module loops;#terminates {ty} f({ty} n){{while({test})"
+                                          f"#decreases(n){{{body}}}return n;}}")
+                        status = int(not valid)
+                        a, b = (json.loads(run(exe, "check", source, "--json", status=status))
+                                for exe in (zero, cli))
+                        assert a["ok"] == b["ok"] == valid, (test, body, a, b)
+                        if empty:
+                            assert a == b, (test, body, a, b)
+
+        # An empty inner loop cannot discharge the outer backedge. The
+        # marker must also expire at a break and before a later return.
+        for body in ("while(n>255)#decreases(n){break;}return n/0;",
+                     "while(n>255)#decreases(n){n=n/0;}return n/0;",
+                     "while(n>0)#decreases(n){while(n>255)#decreases(n){break;}}return n;",
+                     "while(n>255)#decreases(n){}while(n>0)#decreases(n){continue;}return n;",
+                     "while(n>254)#decreases(n){n=n/0;}return n;"):
+            source.write_text("module loops;#terminates u8 f(u8 n){" + body + "}")
+            for exe in (zero, cli):
+                data = json.loads(run(exe, "check", source, "--json", status=1))
+                assert data["diagnostics"][0]["code"] == "E0700", (body, data)
+        source.write_text("module loops;#terminates u8 f(u8 n){while(n>255)#decreases(n)"
+                          "{n=n/0;continue;}return n;}i32 main(){#check(f(255)==255);return 42;}")
+        for exe in (zero, cli):
+            run(exe, "check", source)
+        assert run(cli, "interpret", source) == b"42\n"
+    print("Checked unsigned guard endpoints, type errors, nested scopes and exits")
+
+
 def byte_progress(stream):
     """Exhaust the admitted byte values, checking traps before strict progress."""
     updates = []
@@ -2266,6 +2305,7 @@ def secondary_proof_messages(cli, zero):
 def effect_obligation_messages(cli, zero):
     """The primary message must identify the obligation at the existing span."""
     stalled_backedge(cli, zero)
+    empty_guards(cli, zero)
     decreasing_strides(cli, zero)
     secondary_proof_messages(cli, zero)
     with tempfile.TemporaryDirectory() as directory:
