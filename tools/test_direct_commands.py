@@ -2040,6 +2040,18 @@ def stream_commands(folder):
     full = [cli, "eval", source, "last", *map(str, range(64))]
     assert result([*full, "--fuel", "1000"], 0) == (b"63\n", b"")
     result([*full, "64", "--fuel", "1000"], 2)
+    with_root = [*full[:4], "--root", folder, *full[4:]]
+    assert result([*with_root, "--fuel", "1000"], 0) == (b"63\n", b"")
+    result([*with_root, "64", "--fuel", "1000"], 2)
+    # Names, arguments and fuel words include their terminating NULs.
+    # Directory words are sent on descriptors, outside that byte budget.
+    planner = folder/"bin/c100-plan"
+    capacity = 32768 - sum(len(word)+1 for word in ("pick", "", "--fuel", "1"))
+    for flags in (["--root", "path", "pick"], ["pick", "--root", "path"]):
+        for size, status in ((capacity, 0), (capacity+1, 2)):
+            words = ["eval", "file", *flags, "9"*size, "--fuel", "1"]
+            frame = ("\0".join(words)+"\0\0").encode()
+            assert bool(invoke(planner, frame, status)) == (status == 0)
     # Root entry selection and trap ranges belong to their defining files.
     root = folder / "local $ modules"
     root.mkdir()
@@ -2061,6 +2073,32 @@ def stream_commands(folder):
         assert result([cli,*args],101) == (b"", f"T0002 at [{start},{start+4})\n".encode())
     call = [cli,"eval",source,"--root",root]
     assert result([*call,"call","1"],0) == (b"42\n",b"")
+    # Keep the original path words intact, including shell metacharacters
+    # and newlines. The same lock is understood by the cold checker.
+    lock = folder/"call $ \n pin"
+    snapshot = result(["/bin/sh", "-c", 'exec "$1" --lock-project < "$2" 3< "$3" 4< "$4"',
+                       "lock", raw, source, root, folder], 0)[0]
+    lock.write_bytes(snapshot)
+    rooted, locked = ["--root", root], ["--locked", lock]
+    local = root/"entry.c100"
+    local.write_bytes(source.read_bytes())
+    assert result([cli, "eval", local, "call", *locked, "2"], 0) == (b"21\n", b"")
+    for graph in (rooted, rooted+locked, locked+rooted):
+        for n, status in (("-2", 0), ("0", 101)):
+            reference = result([BUILD/"c100", "eval", source, "call", *graph, n], status)
+            for words in (["call", *graph], [*graph, "call"]):
+                assert result([cli, "eval", source, *words, n], status) == reference
+    for args in (["call", *rooted, *rooted, "1"], ["call", *locked, *locked],
+                 [*rooted, "call", *locked, "1"], ["call", "1", *rooted],
+                 ["call", "--locked"], ["call", "--root"]):
+        result([cli, "eval", source, *args], 2)
+    invocation = [cli, "eval", source, "call", *locked, *rooted, "1", "--fuel", "100"]
+    saved = lib.read_bytes()
+    lib.write_bytes(saved+b" ")
+    assert result(invocation, 1) == (b"", b"E0304 at [0,0)\n")
+    assert lock.read_bytes() == snapshot
+    lib.write_bytes(saved)
+    assert result(invocation, 0) == (b"42\n", b"")
     import json
     race = folder / "race.c100"
     race.write_text("module race;async i32 race(){await yield_now();return 42;}")
@@ -2072,6 +2110,7 @@ def stream_commands(folder):
     event, err = result([cli, "eval", race, *flags], 0)
     assert not err and json.loads(event)["value"] == 42
     assert result([raw, "--eval", *flags], 0, race.read_bytes()) == (event, b"")
+    assert result([cli, "eval", race, "race", "--root", folder, *flags[1:]], 0) == (event, b"")
     for args in (["divide","1"], ["--root",root,"call","1"], [], ["--locked"]):
         result([*call,*args],2)
     lib.write_bytes(lib.read_bytes()+b"async i32 ready(){return 1;}")

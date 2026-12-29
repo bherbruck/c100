@@ -45,6 +45,7 @@ help_text() {
         'c100 schedule FILE [--root DIR] [--locked PIN] NAME [--seed N] [--steps N] [--runs N] [--input-hex HEX] [--shrink] [--save FILE]' \
         'c100 schedule FILE [--root DIR] [--locked PIN] NAME --replay FILE' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...] [--fuel N]' \
+        'c100 eval FILE FUNCTION [--root DIR] [--locked PIN] [ARG ...] [--fuel N]' \
         'c100 prove --project DIR --entry [--locked PINS] [--strict] [--timeout 0] [--json]' \
         'c100 prove --project DIR --certificate-coverage --json [--locked PINS]' \
         'c100 prove FILE --exhaustive NAME [--strict] [--timeout MS] [--json] [--root DIR] [--locked PIN]' \
@@ -2591,8 +2592,13 @@ EOF
         ln -T -- "$work/witness" "$out" || fail 'cannot publish schedule'
         cat "$work/report"
         exit "$status" ;;
-    '33 '*)
-        shift "${actions#33 }"
+    '33 '*|'249 '*)
+        # The planner locates the call suffix. In the name-first form
+        # the third word precedes the graph options being removed.
+        case $actions in
+            '249 '*) target=$3; shift "${actions#249 }"; set -- "$target" "$@" ;;
+            *) shift "${actions#33 }" ;;
+        esac
         if [ -n "$pin" ]; then
             exec "$bin/c100-ir" --eval-project-locked "$@" < "$source" 3< "$root" 4< "$bin/.." 5< "$pin"
         fi

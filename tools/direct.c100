@@ -360,6 +360,7 @@ const i32 LLVM_TRANSFORM_ARM = 30;
 const i32 LLVM_EXPORTS = 31;
 const i32 LLVM_PRINT = 32;
 const i32 VM_EVAL = 33;
+const i32 VM_EVAL_NAME_FIRST = 249;
 const i32 NET_COMPILE = 34;
 const i32 NET_PINNED = 35;
 const i32 NET_LOCK = 36;
@@ -1293,11 +1294,20 @@ i32 streamPlan(i32 command, i32 cursor) {
     i32 root = 0;
     i32 pin = 0;
     i32 prefix = 2;
+    i32 nameBytes=0;
     bool grow=false;
     if (command == INDEX || command == DOCUMENT || command == SCHEDULE || command == EVAL || command == CHECKED_IR || command == INTERPRET || command == C_HEADER) {
         while (io_read(end+1) > 0) {
             i32 next = limit(end+1);
             if (next < 0) { return 2; }
+            // Stage zero accepts graph options immediately after the
+            // function. Keep its argv position and consume only one name.
+            if (command==EVAL && count==2 && io_read(end+1)!=45) {
+                nameBytes=next-end;
+                end=next;
+                count=count+1;
+                continue;
+            }
             i32 key = keyword(end+1,next);
             if (command==INDEX && key==BINDINGS && action!=BINDINGS) {
                 action=BINDINGS;
@@ -1358,25 +1368,39 @@ i32 streamPlan(i32 command, i32 cursor) {
         return io_finish();
     }
     if (command == EVAL) {
-        // File, name and up to 64 scalar inputs. Only the compiler
-        // knows the signature and can validate the argument types.
-        i32 first = end+1;
-        if (io_read(first)==45) { return 2; }
-        while (io_read(end+1) > 0) {
-            i32 arg = end+1;
-            end = limit(arg);
-            count = count+1;
-            if (end < 0 || end-first >= 32768) { return 2; }
-            if (count>prefix+1 && keyword(arg,end)==FUEL_ARG) {
-                end = limit(end+1);
-                count = count+1;
-                if (end<0 || end-first>=32768) { return 2; }
+        action=VM_EVAL;
+        if (nameBytes==0) {
+            // The original standalone form lists graph options first.
+            i32 name=end+1;
+            if (io_read(name)==45) { return 2; }
+            end=limit(name);
+            if (end<0) { return 2; }
+            nameBytes=end-name+1;
+            count=count+1;
+        } else {
+            if (root==0 && pin==0) { prefix=2; }
+            else { action=VM_EVAL_NAME_FIRST; }
+        }
+        // Count only words sent to the VM, including their NULs. The
+        // name and argument suffix need not be contiguous in argv.
+        if (nameBytes>32768) { return 2; }
+        i32 tail=end;
+        i32 before=count;
+        while (io_read(end+1)>0) {
+            i32 arg=end+1;
+            end=limit(arg);
+            count=count+1;
+            if (end<0 || nameBytes+end-tail>32768) { return 2; }
+            i32 key=keyword(arg,end);
+            if (key==ROOT || key==PIN) { return 2; }
+            if (key==FUEL_ARG) {
+                end=limit(end+1);
+                count=count+1;
+                if (end<0 || nameBytes+end-tail>32768) { return 2; }
                 break;
             }
-            if (count-prefix > 65) { return 2; }
+            if (count-before>64) { return 2; }
         }
-        if (count == prefix) { return 2; }
-        action = VM_EVAL;
     }
     if (command == DOCUMENT) { action = DOCUMENT_FILE; }
     if (command == CHECKED_IR) { action = CHECKED_IR; }
@@ -1482,7 +1506,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     send(count); send(root); send(pin); send(0); emitExports(exports);
     if (grow) { send(EXTEND); send(3); }
     send(action);
-    if (action == VM_EVAL) { send(prefix); }
+    if (action==VM_EVAL || action==VM_EVAL_NAME_FIRST) { send(prefix); }
     return io_finish();
 }
 
