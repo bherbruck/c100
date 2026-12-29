@@ -275,6 +275,10 @@ def specialized_types(exe, stream, folder, level, tools):
               "if(io_mode()==149 && io_read(0)==95){"
               "note(0,4);note(1,82);note(2,49);note(3,io_read(1));note(4,10);"
               "i32 end=2;while(io_read(end)>=0){end=end+1;}return io_error(400,2,end);}"
+              # Mirror a synthetic graph diagnostic for protocol tests.
+              "if(io_mode()==81 && io_read(0)==95){"
+              "i32 pos=1;while(io_read(pos)>=0){put(io_read(pos));pos=pos+1;}"
+              "i32 flushed=io_finish();return 1;}"
               "if(io_mode()==85){")
     # A well-formed successful response can still redirect a use. For
     # the same-width q -> r proposal only, point the final use at p.
@@ -339,6 +343,37 @@ def specialized_types(exe, stream, folder, level, tools):
             c.change(uri, 110, "_5name")
             issue, = c.diagnostics(uri, 110)
             assert issue["message"] == "Compiler unavailable", issue
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    # Only a one-module GRF2 with an original error code, an in-bounds
+    # dependency range and a matching note can receive a detailed message.
+    header = b"GRF\2" + offset(1) + offset(120) + offset(124) + b"\3leaf\0name"
+    issue = b"E0400 at [120,124)\n"
+    valid = header + issue + b"R13\n"
+    invalid = [header + issue, valid.replace(b"GRF\2", b"GRF\1"), valid.replace(b"GRF\2", b"GRF\3"),
+               valid.replace(b"E0400", b"E5400"), valid.replace(b"E0400", b"E0401"),
+               valid.replace(b"120,", b"119,"), valid.replace(b"124)", b"125)"),
+               valid.replace(b"R13", b"R15"), valid + b"trailing", valid.replace(b"leaf", b"../x")]
+    with subprocess.Popen([exe, "--stdio", fake, folder, ROOT, "--graph"], env={"PATH": ""},
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        try:
+            c = Client(proc)
+            c.request("initialize")
+            c.open(uri, "ok")
+            for version, data in enumerate(invalid + [valid], 2):
+                c.change(uri, version, "_" + data.decode("ascii"))
+                row, = c.diagnostics(uri, version)
+                if data == valid:
+                    related, = row["relatedInformation"]
+                    assert row["message"] == related["message"] == "Generic function 'name' requires explicit type arguments"
+                    assert related["location"] == dict(uri=(folder/"leaf.c100").as_uri(), range=span("name", "name"))
+                else:
+                    assert row["message"] == "Project inputs unavailable or changed" and "code" not in row, row
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -795,6 +830,60 @@ def diagnostic_details(launch, folder, reference=False):
                 assert raw.returncode == 1 and not raw.stdout and raw.stderr == expected, raw
             c.change(uri, 100, source + "i32 f(){return 1;}")
             assert not c.diagnostics(uri, 100)
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def dependency_details(launch, folder, reference=False):
+    """Compare transitive push and pull reports with a fixed root buffer."""
+    cases = [
+        ("pub i32 get(){return true;}", "E0400", "true", "Expected i32, got bool"),
+        ("pub i32 get(){return 2147483648;}", "E0401", "2147483648", "Literal is outside i32 range"),
+        ("pub i32 get(){return id_2(42);} T id_2<T>(T x){return x;}", "E0400", "id_2",
+         "Generic function 'id_2' requires explicit type arguments"),
+        ("pub i32 get(){auto x=alloc(1);return 2;}", "E0500", "return 2;", "Live owner at function exit"),
+        ("pub #pure i32 get(){free(alloc(1));return 2;}", "E0600",
+         "pub #pure i32 get(){free(alloc(1));return 2;}", "Function violates its #pure promise"),
+        ("pub i32 get(){#prove(false);return 3;}", "E0701", "#prove(false);", "prove refuted"),
+        ("pub i32 get(){return 3;} void f(bool b){#prove(b);}", "E0700", "#prove(b);", "prove unknown"),
+        ("pub i32 get(){return missing;}", "E0301", "missing", "Unknown name 'missing'"),
+    ]
+    if not reference:
+        cases.append(("pub i32 get(){return 42;} void f(u8[2049] a){}", "E0200", "u8",
+                      "Exceeded cells per array (limit 2048, requested 2049)"))
+    entry = folder / "main.c100"
+    source = "module app; import helper; i32 main(){return helper.get();}"
+    entry.write_text(source)
+    (folder / "helper.c100").write_text("module helper; import leaf; pub i32 get(){return leaf.get();}")
+    leaf = folder / "leaf.c100"
+    prefix = "module leaf;\r\n/*🌙α*/ "
+    clean = prefix + "pub i32 get(){return 42;}"
+    leaf.write_text(clean)
+    with subprocess.Popen(launch, cwd=folder, env={"PATH": ""}, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        try:
+            c = Client(proc)
+            c.request("initialize")
+            uri = entry.as_uri()
+            doc = dict(uri=uri)
+            c.open(uri, source)
+            for version, (body, code, token, message) in enumerate(cases, 2):
+                text = prefix + body
+                leaf.write_text(text)
+                c.change(uri, version, source)
+                issue, = c.diagnostics(uri, version)
+                related, = issue["relatedInformation"]
+                assert issue["code"] == code and issue["range"] == span(source, ""), issue
+                assert related["location"] == dict(uri=leaf.as_uri(), range=span(text, token)), issue
+                assert issue["message"] == related["message"] == message, issue
+                assert c.request("textDocument/diagnostic", textDocument=doc)["items"] == [issue]
+                assert not c.request("textDocument/documentSymbol", textDocument=doc)
+            leaf.write_text(clean)
+            assert not c.request("textDocument/diagnostic", textDocument=doc)["items"]
+            assert [f["name"] for f in c.request("textDocument/documentSymbol", textDocument=doc)] == ["main"]
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -1614,12 +1703,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="C100 editor $ ") as name:
         folder = Path(name)
         reference = None
+        imports = folder / "import reports 🌙"
+        imports.mkdir()
         if args.zero:
             command([args.zero, "check", SOURCE, "--json"])
             reference = session([args.zero.resolve(), "lsp"], folder, False)
             outline = navigation_session([args.zero.resolve(), "lsp"], folder, False)
             inferred_locals([args.zero.resolve(), "lsp"], folder, False)
             diagnostic_details([args.zero.resolve(), "lsp"], folder, reference=True)
+            dependency_details([args.zero.resolve(), "lsp", "--project", imports], imports, reference=True)
         for level in (0, 2):
             _, exe = compile_module(folder, "editor", module, level, tools)
             launch = [exe, "--stdio", stream]
@@ -1627,6 +1719,8 @@ def main():
             symbols = navigation_session(launch, folder, True)
             rename_session(launch, folder)
             diagnostic_details(launch, folder)
+            dependency_details([*launch, imports, ROOT, "--graph"], imports)
+            dependency_details([*launch, imports, ROOT, "--entry"], imports)
             inferred_locals(launch, folder, True)
             if reference is not None:
                 assert actual == reference and symbols == outline

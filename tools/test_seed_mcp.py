@@ -98,6 +98,10 @@ def parity(args, direct):
     # regression, including when the source has no main function.
     ok = report(query(args, [call("check", "array", file="array.c100")])[0])
     assert ok["ok"] and not ok["diagnostics"]
+    # The installed editor and MCP share the E0400 rule table.
+    rejected = report(query(args, [call("check", "call", file="call.c100")])[0])
+    bad_call, = rejected["diagnostics"]
+    assert bad_call["code"] == "E0400" and bad_call["message"] == "Expected a callable value", bad_call
     issue, = invalid["diagnostics"]
     assert issue["file"] == ("bad.c100" if direct else str(args[2] / "bad.c100"))
     return declarations, goals, {**issue, "file": "bad.c100"}
@@ -580,7 +584,7 @@ i32 main(){
                               wrong_range.replace(b"E0401", b"E0400"), wrong_range[:-1],
                               rule+b"R0\n", rule+b"R01\n", rule+b"R32\n", rule+b"R1\nextra",
                               rule+b"R1", rule+b"R-1\n", rule+b"R1\"\n", header+b"R1\n",
-                              wrong_type.split(b"\n")[0]+b"\nR7\n", b"1E0701 at [0,1)\nR5\n",
+                              wrong_type.split(b"\n")[0]+b"\nR15\n", b"1E0701 at [0,1)\nR5\n",
                               b"1E0301 at [0,999)\n", header)):
         path = folder / f"case{i}.c100"
         path.write_bytes(data)
@@ -953,6 +957,7 @@ def main():
         shutil.copyfile(ROOT / "compiler/seed.c100", root / "compiler.c100")
         (root / "bad.c100").write_text("module bad; i32 main(){return missing;}")
         (root / "array.c100").write_text("module demo; void f(u8[257] a){}")
+        (root / "call.c100").write_text("module demo; i32 f(){i32 n=2;return n();}")
         (root / "empty.c100").write_text("module empty;")
         (root / "imports.c100").write_text("module app; import empty; i32 main(){return 0;}")
         (root / "nul.c100").write_bytes(MIDPOINT.read_bytes() + b"\0bad")
