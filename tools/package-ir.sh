@@ -613,9 +613,8 @@ printf 'ok\n' | cmp - "$work/receipt" >&2 || fail 'missing package manifest veri
     cat "$work/manifest"
     printf '\000'
     for file in $programs $files; do
-        size=$(wc -c < "$work/$file")
-        printf '%s\n' "$size"
-        cat "$work/$file"
+        [ ! -L "$work/$file" ] && [ -f "$work/$file" ] || fail "invalid staged member $file"
+        "$work/package" --check < "$work/$file" || fail "cannot frame staged member $file"
     done
 } > "$work/input"
 "$work/package" --archive < "$work/input" > "$work/output"

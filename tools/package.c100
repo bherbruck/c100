@@ -18,6 +18,35 @@ const i32 FIRST = 1;
 const i32 LAST = 2;
 const i32 SIZE = 3;
 
+const i32 MEMBER_LIMIT = 4194304;
+
+// In the standalone writer --check reads one immutable binary input.
+// Read and count that same snapshot. A changing filename can never
+// combine a size from one open with bytes from a second open.
+i32 frame_member() {
+    if (io_read(MEMBER_LIMIT) >= 0) { return 2; }
+    i32 lo = 0;
+    i32 hi = MEMBER_LIMIT;
+    while (lo < hi) {
+        i32 mid = (lo + hi) / 2;
+        if (io_read(mid) < 0) { hi = mid; }
+        else { lo = mid + 1; }
+    }
+    i32 scale = 1;
+    while (scale <= lo / 10) { scale = scale * 10; }
+    while (scale > 0) {
+        if (io_write(48 + lo / scale % 10) != 0) { return 2; }
+        scale = scale / 10;
+    }
+    if (io_write(10) != 0) { return 2; }
+    i32 pos = 0;
+    while (pos < lo) {
+        if (io_write(io_read(pos)) != 0) { return 2; }
+        pos = pos + 1;
+    }
+    return io_finish();
+}
+
 i32 archive_manifest(i32 index) {
     i32 ch = io_read(index);
     if (ch == 0) { return -1; }
@@ -39,7 +68,7 @@ i32 archive_open(i32 start, i32 end) {
         size = size*10 + (ch-48);
         pos = pos+1;
     }
-    if (pos == first || size > 4194304 || (size > 0 && io_read(pos+size) < 0)) {
+    if (pos == first || size > MEMBER_LIMIT || (size > 0 && io_read(pos+size) < 0)) {
         return -1;
     }
     i32 ignored = io_set(0,FIRST,start);
@@ -140,6 +169,7 @@ bool ordered(i32 previous, i32 start) {
 }
 
 i32 main() {
+    if (io_mode() == 1) { return frame_member(); }
     i32 pos = 0;
     i32 prev = -1;
     while (archive_manifest(pos) >= 0) {
