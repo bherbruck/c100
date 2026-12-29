@@ -17,7 +17,7 @@ import test_reduction as reduction
 import test_transform as abi
 import test_seed_array_native as array_tests
 from test_seed_ownership import MATRIX_ALIASES, THIN_SLOTS, deep_rows
-from test_seed_record_native import TAG_NESTED
+from test_seed_record_native import PACKET_TYPES, TAG_NESTED
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
@@ -1397,6 +1397,34 @@ int test_runner(void) {
 """.replace("NEED", str(need))
 
 
+PACKET_LOANS = PACKET_TYPES + """
+i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
+    dst[0]=13;
+    Batch b=Batch{head:7,entries:[Err([2,17]),Ok(None)],tail:19};
+    auto row=&mut b.entries;
+    Table before=*row;
+    fill(view_mut(*row,0,2));
+    auto q=&mut (*row)[0];
+    *q=Ok(Some([8,7,6,5,4,3,2,1,3]));
+    #check(value(before[0])==17 && value(before[1])==1);
+    #check(b.head==7 && b.tail==19 && value(b.entries[0])==3);
+    dst[0]=cast<u8>(value(b.entries[1]));
+    if (src[0]==1) { b.entries[2]=Err([1,1/0]); }
+    if (src[0]==2) { b.entries[1]=Ok(Some([0,1,2,3,4,5,6,7,dst[0]+255])); }
+    if (src[0]==3) { #check(false); }
+    if (src[0]==4) { b.entries[1]=Err([1,1/0]); }
+    return cast<i32>(dst[0]);
+}
+"""
+
+
+def packet_loan_budget(frames):
+    # The nine-byte payload packs into two native words. Each slot
+    # still costs nine logical cells and two discriminants.
+    peak = max(frames["value"], frames["fill"])
+    return loan_runner(2 + frames["transform_main"] + peak, (0,6,1,3,2))
+
+
 TAG_ROWS = """module batches;
 type Step=Result<Option<u8>,u8>;
 type Pair=Step[2];
@@ -2278,7 +2306,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
                                             "nested", "parray", "dispatch", "grid", "capture", "borrow",
                                             "shift", "fill", "local", "places", "records", "sequences",
                                             "slot_dispatch", "inline_dispatch", "tag_loans", "rows", "tag_slots",
-                                            "matrix_alias", "inactive", "tag_rows", "frame_windows"):
+                                            "matrix_alias", "inactive", "tag_rows", "packet_loans", "frame_windows"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -2834,6 +2862,7 @@ def main():
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
                   cross.MAIN.replace("EXPECTED", "0"), "c100_run")
         probe(tmp, args, "frame_windows", FRAME_WINDOWS, frame_budget)
+        probe(tmp, args, "packet_loans", PACKET_LOANS, packet_loan_budget)
         probe(tmp, args, "tag_rows", TAG_ROWS, tag_row_budget)
         probe(tmp, args, "parray", TAGGED_ARRAYS, tagged_array_budget)
         probe(tmp, args, "tagtable", TAGGED_TABLE, cross.MAIN.replace("EXPECTED", "42"), "c100_run")

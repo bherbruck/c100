@@ -136,6 +136,43 @@ i32 main() {
 """
 
 
+PACKET_TYPES = """module packed_rows;
+type Entry=Result<Option<u8[9]>,u16[2]>;
+type Table=Entry[2];
+struct Batch {u8 head; Table entries; u8 tail;};
+i32 value(Entry x) {
+    match(x) {
+        Ok(q)=>{match(q){Some(v)=>{return cast<i32>(v[8]);} None=>{return 1;}}}
+        Err(e)=>{return cast<i32>(e[1]);}
+    }
+}
+void fill(slice_mut<Result<Option<u8[9]>,u16[2]>> slots) {
+    slots[1]=Ok(Some([255,1,2,3,4,5,6,7,42]));
+}
+"""
+
+PACKET_ROWS = PACKET_TYPES + """
+Option<T>[2] pair<T>(T x){return [None,Some(x)];}
+i32 main() {
+    Batch b=Batch{head:7,entries:[Err([2,17]),Ok(None)],tail:19};
+    auto p=&mut b.entries;
+    Table before=*p;
+    fill(view_mut(*p,0,2));
+    auto q=&mut (*p)[0];
+    *q=Ok(Some([8,7,6,5,4,3,2,1,3]));
+    #check(value(before[0])==17 && value(before[1])==1);
+    #check(b.head==7 && b.tail==19 && value(b.entries[0])==3);
+    auto rows=[before,b.entries];
+    auto read=fn[rows]()->i32{return value(rows[1][1]);};
+    rows[1][1]=Err([7,8]);
+    auto copy=alloc(pair::<i32[2]>([17,read()]));
+    auto table=*copy;
+    free(copy);
+    match(table[1]) {Some(v)=>{return v[1];} None=>{return 0;}}
+}
+"""
+
+
 TAG_ROWS = """module tagged_rows;
 type Step=Result<Option<i32>,i32>;
 type Pair=Step[2];
@@ -795,6 +832,9 @@ i32 main(){
 """, 42
     yield "nested_dispatch", DISPATCH, 42
     yield "invalid_index", DISPATCH.replace("ops[1](x)", "ops[2](1/0)"), ("T0006", "ops[2]")
+    yield "tag_rows_packed", PACKET_ROWS, 42
+    yield "tag_rows_packed_trap", PACKET_ROWS.replace("rows[1][1]=Err([7,8])", "rows[1][2]=Err([7,1/0])"), (
+        "T0006", "rows[1][2]")
     yield "tag_rows", TAG_ROWS, 42
     yield "tag_rows_trap", TAG_ROWS.replace("rows[1][1]=Err(-1)", "rows[1][2]=Err(1/0)"), (
         "T0006", "rows[1][2]")
