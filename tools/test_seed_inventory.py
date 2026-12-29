@@ -2220,6 +2220,83 @@ i64 signed(i64 x,i64 y,i64 k){return k%(x/y+1);}
         assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
 
 
+def signed_steps(path, compare, cli, zero, traps):
+    source = """module relations;
+i32 moved(i32 x,i32 y,i32 z,i32 w,i32 end){if(w<=0||x<=w||y<=x||end<=y){return 0;}return x+(z-end);}
+i32 later(i32 x,i32 y,i32 z,i32 w,i32 end){if(w<=0||x<=w||y<=x||end<=y){return 0;}return y+(z-end);}
+i32 missing(i32 x,i32 y,i32 z,i32 w,i32 end){if(x<=w||y<=x||end<=y){return 0;}return x+(z-end);}
+i32 large(i32 x,i32 y,i32 z,i32 w,i32 end){if(w<=0||x<=w||y<=x||end>=y){return 0;}return y+(z-end);}
+i32 diff(i32 a,i32 b,i32 c){if(b>=2 && b<=a-c){return a-b;}return 0;}
+i32 flip(i32 a,i32 b,i32 c){if(b>=2 && b>=a-c){return a-b;}return 0;}
+i32 unbounded(i32 a,i32 b,i32 c){if(b<=a-c){return a-b;}return 0;}
+i32 step(i32 x,i32 y,i32 z){i32 n=y+z;if(n>=2*y||x>n){return 0;}return x+1;}
+i32 equal(i32 x,i32 y,i32 z){i32 n=y+z;if(n>z||x>n){return 0;}return x+1;}
+i32 guard(i32 i,i32 n){i32 a=n+2;if(i<n){return i+2;}return 0;}
+i32 weak(i32 i,i32 n){i32 a=n+1;if(i<=n){return i+2;}return 0;}
+i32 stale(i32 i,i32 n,i32 z){i32 a=n+2;n=z;if(i<n){return i+2;}return 0;}
+i32 scaled(i32 n){i32 a=704+4*n;return 4*(n+1);}
+i32 edge(i32 n){i32 a=3+4*n;return 4*(n+1);}
+i32 earlier(i32 n){i32 a=704+4*n;return 4*(n-1);}
+i32 mismatch(i32 n){i32 a=704+4*n;return 5*(n+1);}
+"""
+    path.write_text(source)
+
+    def rows(data, fn):
+        return [g for g in data["obligations"] if g["function"] == fn]
+
+    for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
+        results = compare(path, *flags, status=int(bool(flags)))
+        for data in results:
+            for fn in ("moved", "later", "diff", "step", "guard", "scaled"):
+                checks = rows(data, fn)
+                assert checks[0]["enforcement"] == mode and checks[-1]["status"] == "proved", fn
+            for fn in ("missing", "large", "flip", "unbounded", "equal", "weak", "stale",
+                       "edge", "earlier", "mismatch"):
+                assert rows(data, fn)[-1]["enforcement"] == mode, fn
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+
+    for call in ("moved 2 3 -2147483648 1 4", "missing -1 0 -2147483647 -2 1",
+                 "large 2 3 2147483647 1 0", "diff -2147483648 2 1", "flip -2147483648 2 0",
+                 "unbounded 2147483647 -1 0", "step 0 2147483647 0", "equal 2147483647 0 2147483647",
+                 "guard 0 2147483647", "weak 2147483646 2147483646", "stale 2147483646 0 2147483647",
+                 "scaled 536870911", "edge 536870911", "earlier -536870912", "mismatch 429496729"):
+        runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True,
+                               timeout=15) for cc in (cli, zero)]
+        assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr, call
+        site = re.fullmatch(rb"T0001 at \[(\d+),(\d+)\)", runs[0].stderr.strip())
+        assert site, call
+        for data in results:
+            assert any(g["enforcement"] == "blocked" and (g["start"], g["end"]) == tuple(map(int, site.groups()))
+                       for g in rows(data, call.split()[0])), call
+
+    for expr, site in (("scaled(536870911)", "704+4*n"),
+                       ("weak(2147483646,2147483646)", "i+2"),
+                       ("moved(2,3,-2147483648,1,4)", "z-end")):
+        start = source.index(site, source.index(" " + expr.split("(")[0] + "("))
+        result = traps(source + "i32 main(){return " + expr + ";}", b"T0001")
+        assert result.strip() == f"T0001 at [{start},{start+len(site)})".encode()
+
+    # Exhaust the signed byte range for the scaled index. Every
+    # intermediate operation has to be checked in execution order.
+    import itertools
+    cases = list(itertools.product((2, 3, 5), (1, 2, 3), (0, 2, 3, 5, 7, 15)))
+    path.write_text("module stride;\n" + "".join(
+        f"i8 f{i}(i8 x){{i8 old={h}+{k}*x;return {k}*(x+{a});}}\n"
+        for i, (k, a, h) in enumerate(cases)))
+    for n, data in enumerate(compare(path)):
+        for i, (k, a, h) in enumerate(cases):
+            goals = rows(data, f"f{i}")
+            assert len(goals) == 4
+            for x in range(-128, 128):
+                for g, value in zip(goals, (k*x, h+k*x, x+a, k*(x+a))):
+                    if not -128 <= value <= 127:
+                        assert g["enforcement"] == "guarded", (g, x)
+                        break
+            if n == 0 and k*a <= h:
+                assert goals[-1]["status"] == "proved", (k, a, h)
+
+
 def checked_children(path, compare, cli, zero, traps):
     source = """module checked;
 i32 before(i32 x,i32 y){if(y<=0){return 0;}return x+y-1;}
@@ -3462,6 +3539,7 @@ def exercise(folder, cli, zero):
     guarded_paths(path, compare, cli, zero, traps)
     returned_guards(path, compare, cli, zero, traps)
     extra_bounds(path, compare, cli, zero, traps)
+    signed_steps(path, compare, cli, zero, traps)
     checked_children(path, compare, cli, zero, traps)
     signed_paths(path, compare, cli, zero, traps)
     unsigned_paths(path, compare, cli, zero, traps)
