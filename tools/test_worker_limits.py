@@ -43,7 +43,18 @@ def policy_vectors():
     for name in ("online", "affinity", "user", "callers", "period", "quota"):
         cases.append((9, 3, 1, "Missing", {name: 0}))
     cases.append((9, 3, 1, "Missing", dict(unlimited=True)))
-    lines = ["module demo;import std.workers;void grains(workers.Limits facts){"]
+    lines = ["""module demo;import std.workers;
+#pure #terminates i32 copy(i32 x){return x;}
+void indexed(workers.Limits facts){
+    i32[5] input=[1,2,3,4,5];
+    i32[5] output=[0,0,0,0,0];
+    auto choice=workers.plan_grain(input.len,8,facts,2);
+    usize lanes=choice.width;
+    #check(lanes==2 && choice.reason==workers.Reason.Grain);
+    parallel for (k in input, lanes) { output[k]=copy(input[k]); }
+    #check(output[0]==1 && output[1]==2 && output[2]==3 && output[3]==4 && output[4]==5);
+}
+void grains(workers.Limits facts){"""]
     for i, (n, request, minimum, width, active, reason) in enumerate((
             (0, 17, top, 17, 0, "Invalid"), (0, 3, top, 1, 0, "Empty"),
             (3, 3, 2, 1, 1, "Grain"), (4, 3, 2, 2, 2, "Grain"),
@@ -56,7 +67,7 @@ def policy_vectors():
     lines.append("} i32 main(){")
     lines.append("u8[5] cg=[48,58,58,47,10];u8[5] raw=[109,97,120,32,49];u8[2] bits=[255,1];"
                  "auto sampled=workers.linux_limits(view(cg,0,5),view(raw,0,5),view(bits,0,2),12,16,1,false);"
-                 "grains(sampled);auto allowed=workers.plan(100,16,sampled);"
+                 "indexed(sampled);grains(sampled);auto allowed=workers.plan(100,16,sampled);"
                  "#check(allowed.width==9 && allowed.reason==workers.Reason.Affinity);")
     for i, (count, request, active, reason, changes) in enumerate(cases):
         facts = dict(online=8, affinity=6, quota=800000, period=100000, unlimited=False,
@@ -140,6 +151,21 @@ i32 main(){
     parallel_map(input,output,copy,pair.width);
     #check(output[0]==1 && output[6]==7);
     output[0]=0;
+    // Reuse two quota observations and the minimum-work cap. The
+    // isolated backend must launch exactly 3 + 0 + 2 additional jobs.
+    usize lanes=p0.width;
+    #check(lanes==3 && p1.width==1);
+    parallel for (k in input,lanes){output[k]=copy(input[k]);}
+    #check(output[0]==1);
+    output[0]=0;
+    lanes=p1.width;
+    parallel for (k in input,lanes){output[k]=copy(input[k]);}
+    #check(output[0]==1);
+    output[0]=0;
+    lanes=pair.width;
+    parallel for (k in input,lanes){output[k]=copy(input[k]);}
+    #check(output[0]==1);
+    output[0]=0;
     match(parallel_try_map(view(input,0,7),view_mut(output,0,7),cancel,p2.width)){
         Ok(count)=>{return 1;}
         Err(index)=>{#check(index==1);}
@@ -166,6 +192,13 @@ def exercise_limits(folder, stream, tools):
     assert command([ZERO, "run", local, "--print-result"]) == b"42\n"
     assert command([stream, "--interpret"], linux) == b"42\n"
     snapshot = command([stream, "--print-result"], linux)
+    # Equal source spans must yield identical complete modules for
+    # the paired benchmark, including a policy-selected serial width.
+    setup, _ = w.snapshot_source((8, [1, 2, 5], b"0::/\n", b"max 100\n"), 16, 1, False)
+    for case in w.pool.CASES:
+        direct, indexed = (w.program(case, 8, setup, 96, form) for form in ("map", "loop"))
+        assert direct != indexed and b"parallel for (" in indexed
+        assert command([stream, "--threads-result"], direct) == command([stream, "--threads-result"], indexed)
     invalid = maps(True)
     start = invalid.index(b"parallel_map(")
     trap = f"T0006 at [{start},{invalid.index(b';',start)})\n".encode()
@@ -174,7 +207,7 @@ def exercise_limits(folder, stream, tools):
         assert command([exe]) == b"42\n"
         _, exe = compile_module(folder, "vectors", vectors, opt, tools)
         assert command([exe]) == b"42\n"
-        for backend, expected in (("serial", 0), ("pool", 4), ("isolated", 13), ("threads", 4)):
+        for backend, expected in (("serial", 0), ("pool", 4), ("isolated", 18), ("threads", 4)):
             mode = w.MODES[backend]
             module = command([stream, mode], maps())
             _, exe = compile_module(folder, "limited", module, opt, tools)

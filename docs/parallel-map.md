@@ -83,6 +83,23 @@ byte under default, isolated, threaded and forced-serial execution.
 This checks that the loop adds no extra traversal or index storage
 for that example.
 
+To opt into [worker sizing](seed-parallel-map.md#opt-in-cpu-limits),
+import `std.workers` and supply a snapshot of CPU limits. With `limits`
+and the two arrays from the example, choose the width before entering
+the loop. The minimum of two items per lane illustrates the interface.
+
+```c100
+auto choice = workers.plan_grain(input.len, 8, limits, 2);
+usize lanes = choice.width;
+parallel for (i in input, lanes) {
+    output[i] = translate(input[i]);
+}
+```
+
+See the [paired benchmark](../bench/worker-grain.md#indexed-loops-and-whole-array-maps)
+for validation and timing commands. The width is an explicit argument.
+Omitting it continues to request one worker.
+
 ## Whole arrays and slices
 
 Both map operations accept named fixed-size scalar arrays directly.

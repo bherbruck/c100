@@ -45,3 +45,71 @@ values. Copy and geometry process 192 f64 values each. Geometry checks
 transformed coordinates with the integer oracle in [pool.py](pool.py).
 Scheduling delays dominate some tails. These runs establish neither
 uncontended scaling nor a portable crossover point.
+
+## Indexed loops and whole-array maps
+
+`worker_limits.py --indexed` compares two spellings of the same checked
+operation. Both receive a named `usize` selected by C100
+[`plan_grain`](../std/workers.c100) from the same snapshot. The original
+view-based experiment above remains available without this flag.
+
+```c100
+usize lanes = choice.width;
+parallel_map(src, dst, job, lanes);
+```
+
+```c100
+usize lanes = choice.width;
+parallel for (k in src, lanes) { dst[k] = job(src[k]); }
+```
+
+The [validation records](indexed-builds.json) use compiler source
+`4c2a1703`, LLVM 19.1.7, GNU ld and the same CPU model as above.
+Affinity allowed three of five online CPUs, the quota allowed four,
+and the request and user cap were both 16. Each pair had different
+source hashes and byte-identical LLVM and instrumented static binaries.
+Sizes below include the timers, checks and startup code. Other compiler
+jobs were active on the host, so these records exclude timing results.
+
+| Workload | Backend | Minimum | Planned lanes | Reason | Fast bytes | Full bytes |
+| --- | --- | ---: | ---: | --- | ---: | ---: |
+| tiny | serial | 1 | 1 | Serial | 24,088 | 14,144 |
+| tiny | isolated | 1 | 3 | Affinity | 30,288 | 19,696 |
+| copy | threads | 128 | 1 | Grain | 41,584 | 24,616 |
+| geometry | pool | 96 | 2 | Grain | 49,760 | 31,272 |
+| geometry | threads | 1 | 3 | Affinity | 50,152 | 28,760 |
+
+Run one row in both pipelines on Linux x86-64 with the standalone
+compiler and LLVM. Use a matching compiler revision for the metadata.
+Substitute the case, backend and minimum from the table for other rows.
+
+```sh
+stream=build/c100-ir-linux-x86_64/bin/c100-ir
+for flags in --fast ''; do
+    taskset -c 0-2 python3 bench/worker_limits.py --stream "$stream" \
+        --compiler-revision "$(git rev-parse HEAD)" --indexed --check \
+        --backend pool --case geometry --minimum 96 $flags
+done
+```
+
+The fast pipeline runs llc O2 directly. Full also runs opt's default
+O2 passes first. To preserve the diagnostic comparison, the generator
+aligns the end of the map call with the loop's closing brace and puts
+the verification cursor before either spelling. A difference in
+complete LLVM or executable bytes fails validation. Each process
+checks every element of every batch against the independent oracle
+and resets the destination to a sentinel outside the measured interval.
+The plan is computed once before dispatch. Any observed limit change
+before or after a process invalidates the experiment.
+
+For throughput, remove `--check` on a controlled host and set
+`--trials 11`. Save stdout as JSON. The first order entry is a
+discarded validation process for each spelling. Subsequent entries
+randomize the pair order per trial. `timings` includes raw nanoseconds
+per process (first dispatch followed by warm calls), median and p95,
+and `warm_items_per_second` computed from total warm items divided by
+total warm dispatch time. Cold here means the first dispatch, excluding
+program startup. Timings include the batch call through join and
+publication. Since both programs are identical after lowering, any
+observed difference between the spellings measures run-to-run noise.
+Sweep the workload, minimum, width cap and backend for policy decisions.
