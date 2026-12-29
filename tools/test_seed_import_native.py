@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from unittest.mock import patch
 
 from test_imports import ADAPTER, CODE, SAMPLE, SOURCE
 from test_seed_imports import CALLBACKS, CALLBACK_CODE
@@ -875,7 +876,8 @@ def installed_exports(work, cli, stream, zero):
     clean(cli, "lock", root, "-o", pin)
     for level in ("0", "2"):
         dest = work/("direct "+level)
-        clean(cli, "build", root, "--c-api", "--locked", pin, "--opt", level, "-o", dest)
+        clean(cli, "build", root, "--c-api", "--locked", pin, "--opt", level, "-o", dest,
+              "--c-declarations", oracle/"c100.h")
         assert (dest/"c100.h").read_bytes() == header
         assert not clean("nm", "-u", dest/"libc100.so")
         for library in (dest, oracle):
@@ -894,6 +896,20 @@ def installed_exports(work, cli, stream, zero):
     chosen = (work/"only/c100.h").read_bytes()
     assert chosen == clean(stream, "--c-api-header", "bump", data=root.read_bytes(), isolated=True)
     assert b"c100_record_Big" in chosen and b"c100_record_Pair" not in chosen
+    # Compare the selected surface, including record fields and ABI version.
+    project = work/"pkg"
+    project.mkdir()
+    (project/"main.c100").write_text(source)
+    picked = ["--c-api", "--export", "bump", "--c-declarations", work/"only/c100.h"]
+    clean(cli, "build", "--project", project, *picked, "-o", work/"project lib")
+    assert (work/"project lib/c100.h").read_bytes() == chosen
+    stale = work/"stale.h"
+    for changed in (wrong, chosen, header.replace(b"field_value", b"field_stale", 1)):
+        assert changed != header
+        stale.write_bytes(changed)
+        out, err = run(cli, "build", root, "--c-declarations", stale, "--c-api",
+                       "-o", work/"missing", status=2)
+        assert not out and b"C declarations differ" in err and not (work/"missing").exists()
     for field in ("u8[4] member;", "One member;", "Option<i32> member;"):
         root.write_text("module bad; pub struct One{i32 n;};pub struct Bad{"+field+"};pub Bad id(Bad r){return r;}")
         rejected(stream, root.read_bytes(), "E0400", ("--c-api","--c-api-header"))
@@ -1017,6 +1033,51 @@ int32_t c100_import_start(int32_t x){
             clean(cli, "build", *graph, *flags, "-o", app, "--opt", opt)
             assert clean(app, status=42) == expected
     previous = app.read_bytes()
+    reviewed = work/"@review $z.h"
+    contract = header.read_bytes()
+    reviewed.write_bytes(contract)
+    check = ["--c-declarations", reviewed]
+    with patch.dict(os.environ, C100_CC="/missing/cc"):
+        assert clean(cli, "run", *locked, *check, *prebuilt, status=42) == expected
+        clean(cli, "build", *graph, *prebuilt, *check, "-o", work/"pinned app")
+        assert clean(work/"pinned app", status=42) == expected
+    assert clean(cli, "run", *graph, *check, *source, status=42) == expected
+    guarded = [cli, "build", *locked, "-o", app, *check]
+    for malformed in (b"", contract[:-1], contract+b"\0", contract+b"/* extra */\n",
+                      contract.replace(b"int32_t a0", b"uint32_t a0"),
+                      contract.replace(b"int32_t a0", b"void")):
+        assert malformed != contract
+        reviewed.write_bytes(malformed)
+        for flags in (source, prebuilt):
+            out, err = run(*guarded, *flags, status=2)
+            assert not out and b"C declarations" in err and app.read_bytes() == previous
+    reviewed.unlink()
+    reviewed.symlink_to(header)
+    run(*guarded, *prebuilt, status=2)
+    reviewed.unlink()
+    with reviewed.open("wb") as invalid:
+        invalid.truncate(8388609)
+    run(*guarded, *prebuilt, status=2)
+    reviewed.write_bytes(contract)
+    alias = work/"alias"
+    os.link(reviewed, alias)
+    for target in (alias, reviewed):
+        run(cli, "build", *graph, *prebuilt, *check, "-o", target, status=2)
+        assert reviewed.read_bytes() == contract
+    for extra in ([], [*prebuilt, *check], [*source, "--c-declarations"]):
+        run(*guarded, *extra, status=2)
+    run(cli, "check", *graph, *check, status=2)
+    run(cli, "lock", *graph, *check, "--c-imports", "-o", app, status=2)
+    # The linker runs after the snapshot. Its output must stay private
+    # if another process replaces the contract before publication.
+    wrapper = work/"late edit"
+    wrapper.write_text('#!/bin/sh\n"$REAL_LD" "$@" || exit 1\nprintf changed > "$HEADER"\n')
+    wrapper.chmod(0o700)
+    with patch.dict(os.environ, REAL_LD=os.environ.get("C100_LD") or "ld",
+                    HEADER=str(reviewed), C100_LD=str(wrapper)):
+        out, err = run(*guarded, *prebuilt, status=2)
+        assert not out and b"C declarations changed" in err and app.read_bytes() == previous
+    reviewed.write_bytes(contract)
     installed_adapter_symbols(work, cli, locked, obj, app)
     # A separately selected provider is only linked for a trusted adapter.
     consumer = work/"consumer.c"
@@ -1038,6 +1099,7 @@ int32_t c100_import_start(int32_t x){
     lib.write_text(lib.read_text().replace("40", "38"))
     for flags in (source, prebuilt):
         assert run(*build, *flags, status=1)[1].startswith(b"E0304 at ")
+    assert run(*guarded, *prebuilt, status=1)[1].startswith(b"E0304 at ")
     assert run(cli, "c-header", *locked, status=1)[0] == b""
     lib.write_text(lib.read_text().replace("38", "40"))
     for flags in (source, prebuilt):

@@ -161,6 +161,10 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Validate [ABI 2 borrowed ranges](seed-exports.md#checked-export-ranges)
   in C100 before staging caller data. Check overlap, alignment, size
   and budget failures with unchanged output at both optimization levels.
+- [x] Pin a [reviewed C header](direct-dist.md#pin-a-reviewed-c-header)
+  for installed Linux x86-64 import and export builds. Reject mismatched
+  signatures, layouts, export selections and edits during linking before
+  publishing the executable or library.
 - [ ] Check imports and exports against explicit C declarations and
   generated headers. Test signed and unsigned widths, views, record
   layout, calling conventions and incompatible signatures on each target.
