@@ -1481,6 +1481,11 @@ cache_save() {
         *[!NR-]*) fail 'invalid proof cache plan' ;;
         *[NR]*) [ "$fresh" = 1 ] || fail 'unexpected proof cache update' ;;
     esac
+    # Slot review reads every record and checks the staged product.
+    # A source, import, pin or destination may change during that work.
+    # Repeat the existing compiler and planner gates before any rename.
+    certificate_current publish
+    publication_decision
     index=0
     for number in $slots; do
         index=$((index+1))
