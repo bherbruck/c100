@@ -64,7 +64,10 @@ of bound UDP endpoints and releases them even on a failed exchange.
 [one accepted stream](../docs/seed-platform.md#one-inbound-tcp-connection)
 or [one connected UDP socket](../docs/seed-platform.md#one-connected-udp-peer)
 under the original deadline and timer. The launcher chooses the exact
-endpoint. The dial callback acquires the socket.
+endpoint. The dial callback acquires the socket. To serve a
+[bounded sequence of clients](../docs/seed-platform.md#bounded-plaintext-tcp-listener)
+on one pinned endpoint, use `linux_next` as the dial callback, pass
+the same budget to each `with_peer` call and finish with `linux_stop`.
 For [one inbound TLS session](../docs/seed-tls.md#inbound-tls-listener),
 use `linux_admit` as the dial callback and complete the handshake before I/O.
 Applications supply clock, readiness and I/O callbacks.

@@ -45,6 +45,7 @@ const i32 PEER_INPUT = 312;
 const i32 LISTEN_INPUT = 314;
 const i32 DNS_INPUT = 315;
 const i32 UDP_INPUT = 316;
+const i32 SERVE_INPUT = 318;
 
 const i32 INTERPRET = 17;
 const i32 CHECKED_IR = 195;
@@ -331,6 +332,8 @@ i32 actionKeyword(i32 start,i32 end,i32 a,i32 b,i32 c,i32 size) {
     if (size == 12 && a == 45045105 && b == 110112117 && c == 116045102 && triple(start+9,end) == 105108101) { return FILE_INPUT; }
     // --dns-query
     if (size==11 && a==45045100 && b==110115045 && c==113117101 && triple(start+9,end)==114121000) { return DNS_INPUT; }
+    // --tcp-serve
+    if (size==11 && a==45045116 && b==99112045 && c==115101114 && triple(start+9,end)==118101000) { return SERVE_INPUT; }
     // --tcp-listen
     if (size==12 && a==45045116 && b==99112045 && c==108105115 && triple(start+9,end)==116101110) { return LISTEN_INPUT; }
     // --udp-peer
@@ -1624,7 +1627,7 @@ bool peerPin(i32 start,i32 end) {
 }
 
 // Explicit endpoint grants are run-only and distinct from async input.
-bool endpointGrant(i32 key) { return key==PEER_INPUT || key==LISTEN_INPUT || key==DNS_INPUT || key==UDP_INPUT; }
+bool endpointGrant(i32 key) { return key==PEER_INPUT || key==LISTEN_INPUT || key==DNS_INPUT || key==UDP_INPUT || key==SERVE_INPUT; }
 
 bool validNetworkInput(i32 command,i32 input,bool local) {
     if (endpointGrant(input)) { return local && command==RUN; }
@@ -3753,6 +3756,27 @@ i32 dnsEnd(i32 end) {
     return end;
 }
 
+// Multi-word endpoint grants have one position in the launch plan.
+i32 inputEnd(i32 key,i32 start,i32 end) {
+    if (!inputArgument(key,start,end)) { return -1; }
+    if (key==DNS_INPUT) { return dnsEnd(end); }
+    if (key==SERVE_INPUT) {
+        i32 first=end+1;
+        i32 stop=limit(first);
+        if (stop<0) { return -1; }
+        i32 peers=natural(first,stop);
+        if (peers<1 || peers>64) { return -1; }
+        return stop;
+    }
+    return end;
+}
+
+i32 inputExtra(i32 key) {
+    if (key==DNS_INPUT) { return 2; }
+    if (key==SERVE_INPUT) { return 1; }
+    return 0;
+}
+
 // A TLS endpoint takes a CA and host or chain and key, then a numeric pin.
 // Keep only positions in the plan and never treat a flag as a credential.
 i32 tlsEnd(i32 end,i32 endpoint) {
@@ -4108,13 +4132,10 @@ i32 projectPlan(i32 command,i32 start) {
             continue;
         }
         if (key==HEX || key==FILE_INPUT || key==TCP_INPUT || endpointGrant(key)) {
-            if (!inputArgument(key,start,end)) { return 2; }
+            end=inputEnd(key,start,end);
+            if (end<0) { return 2; }
             dataArg=index;
-            if (key==DNS_INPUT) {
-                end=dnsEnd(end);
-                if (end<0) { return 2; }
-                index=index+2;
-            }
+            index=index+inputExtra(key);
             continue;
         }
         if (key==NATIVE_FLAG && (command==LIVE || command==SERVE) && backend==0) {
@@ -8233,13 +8254,10 @@ i32 filePlan(i32 command, i32 end) {
             continue;
         }
         if (key == HEX || key == FILE_INPUT || key == TCP_INPUT || endpointGrant(key)) {
-            if (!inputArgument(key,start,end)) { return 2; }
+            end=inputEnd(key,start,end);
+            if (end<0) { return 2; }
             argument = index;
-            if (key==DNS_INPUT) {
-                end=dnsEnd(end);
-                if (end<0) { return 2; }
-                index=index+2;
-            }
+            index=index+inputExtra(key);
             continue;
         }
         if (key == ROOT && root == 0) {
