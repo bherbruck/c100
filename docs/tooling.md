@@ -77,9 +77,9 @@ static module literals with each possible dependency from the same
 Python test file. Some combinations are intentionally invalid or
 incomplete. Each graph runs in a fresh directory. The test compares
 acceptance, revision and the first error's code, file and byte range.
-For accepted graphs with an `i32 main()` entry the second command also
-compares emission, verifies the standalone module with LLVM and compares
-both interpreters and the O2 executable. It checks exact outputs, statuses,
+The second command compares LLVM emission for every accepted graph.
+It verifies the standalone module with LLVM. For an `i32 main()` entry
+it also compares both interpreters and the O2 executable. It checks exact outputs, statuses,
 trap codes and byte ranges. Foreign programs must reject a missing
 adapter. Only run these options on trusted sources. Omit the three
 execution and verification flags for check-only operation. The
@@ -120,15 +120,16 @@ The LLVM check reads the independent compiler's checked root API and
 selects synchronous `main` functions without parameters returning `i32`.
 It resolves local and imported result aliases with the symbol index.
 The same rule applies to imported graphs. A comment cannot supply an
-entry point. For each, CI requests LLVM from both backends
-without a foreign adapter and runs the LLVM verifier on each standalone
-program. Cases requiring an explicit C adapter count separately. The
+entry point. CI requests LLVM from both backends for every accepted
+input, including libraries, without a foreign adapter. It verifies the
+standalone IR and checks for the process entry in executables and its
+absence in libraries. The reports count library cases in `libraryLLVM` and
+synchronous programs in `llvm`. Cases requiring an explicit C adapter count separately. The
 bootstrap driver reports E0600 and the raw emitter reports E0700 for those
 cases. Neither may publish partial output. CI enforces the recorded minimum
 number of verified programs and fails on any new emission refusal outside
-that adapter boundary. This sample excludes parameterized functions, generic
-instantiations and other result types. Async entries have a separate
-comparison below.
+that adapter boundary. Emission checks do not execute library functions.
+Async entries have a separate execution comparison below.
 
 With `--compare-vm`, the job runs each verified main in the direct
 interpreter. It compares the full signed decimal result or the trap

@@ -160,6 +160,7 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     groups = {name: Counter() for name in ("std", "example", "literal")}
     outcomes = {"reference": Counter(), "standalone": Counter()}
     changed_revisions = 0
+    libraries = Counter()
     gaps = []
     seen = set()
     corpus = hashlib.sha256()
@@ -201,6 +202,9 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
                         assert main, origin
                 else:
                     main = False
+                if opt and expected is None and got is None and not main:
+                    emitted = verify_emission(zero, None, opt, source, data, origin, flags, cli, library=True)
+                    libraries[emitted] += 1
                 if main:
                     emitted = verify_emission(zero, None, opt, source, data, origin, flags, cli)
                     emission[emitted] += 1
@@ -240,7 +244,10 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
                 inputs=len(seen), counts=counts, groups=groups, outcomes=outcomes,
                 revisionMismatches=changed_revisions, gaps=gaps)
     if opt:
+        assert sum(emission.values()) + sum(libraries.values()) == counts["accepted"]
         report["llvm"] = emission
+        report["libraryLLVM"] = libraries
+        print("Library LLVM emission", json.dumps(libraries, sort_keys=True))
     if vm:
         assert sum(execution.values()) == emission["verified"]
         report["vm"] = execution
@@ -300,7 +307,7 @@ def check(argv, data=None, *, files=None, specializations=None):
     return m[1].decode(), int(m[2]), int(m[3])
 
 
-def verify_emission(zero, stream, opt, source, data, origin, flags=(), cli=None):
+def verify_emission(zero, stream, opt, source, data, origin, flags=(), cli=None, library=False):
     """A checker match can still hide a refusal or invalid direct LLVM IR."""
     def invoke(argv, stdin=b""):
         return subprocess.run(argv, input=stdin, capture_output=True, timeout=20,
@@ -308,9 +315,10 @@ def verify_emission(zero, stream, opt, source, data, origin, flags=(), cli=None)
 
     ref = invoke([zero, "llvm", source, *flags])
     if flags:
-        direct = invoke([cli, "emit-llvm", source, *flags, "--print-result"])
+        display = [] if library else ["--print-result"]
+        direct = invoke([cli, "emit-llvm", source, *flags, *display])
     else:
-        direct = invoke([stream, "--print-result"], data)
+        direct = invoke([stream, "--emit-llvm" if library else "--print-result"], data)
     if ref.returncode:
         # Foreign calls require an explicit adapter in both engines. The
         # driver's policy diagnostic differs from the raw emitter's refusal.
@@ -323,7 +331,8 @@ def verify_emission(zero, stream, opt, source, data, origin, flags=(), cli=None)
     assert ref.stdout and not ref.stderr, (origin, ref.stderr[:160])
     assert direct.returncode == 0 and direct.stdout and not direct.stderr, (
         origin, direct.returncode, direct.stderr[:160])
-    assert b"define " in direct.stdout and b"@c100_start(" in direct.stdout, origin
+    assert b"define " in direct.stdout and (b"@c100_start(" in direct.stdout) != library, origin
+    assert (b".globl _start" in direct.stdout) != library, origin
     verified = invoke([opt, "-passes=verify", "-disable-output", "-"], direct.stdout)
     assert verified.returncode == 0 and not verified.stderr, (origin, verified.stderr[:300])
     return "verified"
@@ -567,6 +576,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     execution = Counter()
     emission = Counter()
     counts = Counter()
+    libraries = Counter()
     gaps = []
     corpus = hashlib.sha256()
     for origin, data in sources():
@@ -591,6 +601,8 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
             main, names = entry_points(bindings)
             if data == ENTRY_ALIASES:
                 assert main and names == ["run"], origin
+        if opt and expected is None and got is None and not main:
+            libraries[verify_emission(zero, stream, opt, source, data, origin, library=True)] += 1
         if opt and main:
             kind = verify_emission(zero, stream, opt, source, data, origin)
             emission[kind] += 1
@@ -624,7 +636,10 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
         report["bindings"] = index
     if opt:
         print("LLVM emission for checked i32 main() declarations", json.dumps(emission, sort_keys=True))
+        assert sum(emission.values()) + sum(libraries.values()) == counts["accepted"]
         report["llvm"] = emission
+        report["libraryLLVM"] = libraries
+        print("Library LLVM emission", json.dumps(libraries, sort_keys=True))
     if vm:
         assert sum(execution.values()) == emission["verified"]
         report["vm"] = execution
@@ -664,6 +679,7 @@ def enforce_baseline(previous, report):
         if report["revisionMismatches"] > previous["revisionMismatches"]:
             raise SystemExit("More import revision mismatches")
     metrics = {
+        "libraryLLVM": ("verified", "explicitAdapter"),
         "bindings": previous.get("bindings", {}).keys(),
         "llvm": ("verified", "explicitAdapter") if imported else ("verified",),
         "vm": ("matchedResult", "matchedTrap", "infiniteLoopDirectOnly",
@@ -694,7 +710,7 @@ if __name__ == "__main__":
     parser.add_argument("--imports", action="store_true", help="stage standard, example and literal graphs with imports")
     parser.add_argument("--cli", type=Path, help="compare installed check --json and index --bindings")
     parser.add_argument("--verify-llvm", type=Path, metavar="OPT",
-                        help="also compare i32 main() emission and verify direct IR with LLVM opt")
+                        help="compare LLVM emission for all accepted modules and verify direct IR with LLVM opt")
     parser.add_argument("--report", type=Path, help="write the current corpus and all differences")
     parser.add_argument("--baseline", type=Path, help="fail on new or changed differences")
     parser.add_argument("--require-parity", action="store_true", help="fail on any difference")
