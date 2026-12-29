@@ -57,3 +57,29 @@ for home in "$release" cached; do
         --samples 11 --warmup 2 --call digit 48
 done
 ```
+
+## Copying unchanged instruction ranges
+
+A [second paired experiment](live-columns.json) held token reuse
+constant and varied the transfer of previously checked bodies. The
+compiler can copy the three token columns together when token and
+byte positions match. It can copy the three instruction columns when
+the token numbers and instruction positions match. It still revisits
+each operand, remaps callees, rebuilds reverse edges and restores
+type references. A later function can move even when its caller stays
+at exactly the same offset. Changed layouts retain per-cell relocation.
+
+| Compiler | Median ms | P95 ms | Cold ms | Rejection ms | Peak process KiB |
+|---|---:|---:|---:|---:|---:|
+| de5bd7f | 979.35 | 1,494.49 | 3,107.59 | 1,386.91 | 58,788 |
+| 0508109 | 914.51 | 1,198.87 | 3,147.41 | 1,538.76 | 58,828 |
+
+The range copies won 22 of 31 pairs, reducing the median by 6.6% and
+P95 by 19.8%. The single cold and rejected edits took longer. In the
+separate [before](live-columns-before.json) and [after](live-columns-after.json)
+phase runs, relocation averaged 205.34 and 120.35 ms per edit.
+Load differed between experiments, so compare each change only with
+its paired baseline. To repeat, keep the same input and build the
+cached engine above twice in separate directories, first from de5bd7f
+and then from 0508109. Supply those engines to the same benchmark in
+that order.

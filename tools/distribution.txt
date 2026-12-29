@@ -90,6 +90,9 @@
 - bench/kernels.c100
 - bench/kernels.py
 - bench/live-0.92.json
+- bench/live-columns-after.json
+- bench/live-columns-before.json
+- bench/live-columns.json
 - bench/live-compiler-0.124.json
 - bench/live-compiler.json
 - bench/live-compiler.md
