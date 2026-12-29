@@ -129,8 +129,8 @@ def resources(cli, zero):
             arrays_ok(f"struct Pair{{u8 a;u8 b;}}; void f(Pair[{count}] a){{}}")
         for count in (1025, 1536):
             arrays_refused(f"struct Pair{{u8 a;u8 b;}}; void f(Pair[{count}] a){{}}", b"Pair", count*2)
-        # Parameters require no temporary. Standalone synchronous byte arrays
-        # pack eight elements per slot. Other arrays retain logical charges.
+        # Parameters require no temporary. Synchronous byte arrays
+        # pack eight elements per slot, including a final partial group.
         arrays_ok("u8 f(u8[1024] a){return a[1023];}")
         arrays_ok("type Row=u8[512];type Grid=Row[2];void f(Option<Grid> a){}")
         values = ",".join(["42"] * 1023)
@@ -150,6 +150,20 @@ def resources(cli, zero):
         arrays_ok(copies.replace("1017", "1016"))
         capacity(check(copies), slots, 1024, 1028)
         capacity(check("struct R{u8[1024] x;};async void f(R x){auto a=x;}"))
+        # The same partial rows need independent padding as standalone
+        # arrays and through each enclosing dimension.
+        copies = copies.replace("struct R{Row[2] x;};", "type R=Row[2];")
+        arrays_ok(copies.replace("1017", "1016"))
+        capacity(check(copies), slots, 1024, 1028)
+        cube = copies.replace("1017", "505").replace("type R=Row[2];", "type Grid=Row[2];type R=Grid[2];")
+        arrays_ok(cube.replace("505", "504"))
+        capacity(check(cube), slots, 1024, 1028)
+        capacity(check("type Row=u8[1];void f(Row[1024] x){auto y=x;}"))
+        capacity(check("type Row=u16[512];void f(Row[2] x){auto y=x;}"))
+        grid = "type Row=u8[512];type Grid=Row[2];"
+        arrays_ok(grid + "void f(Grid x){auto y=x;}")
+        capacity(check(grid + "async void f(Grid x){auto y=x;}"))
+        capacity(check(grid + "void f(Option<Grid> x){auto y=x;}"), slots, 1024, 1026)
         assert check(f"void f(u8[{2**60}] a){{}}")["code"] == "E0400"
         capacity(check("void f(" + ",".join(f"u8 v{i}" for i in range(65)) + "){}"),
                  "parameters-per-function", 64, 65)

@@ -54,8 +54,9 @@ alternative, including the discriminant, without allocating LLVM storage
 for the layout. Arrays of records still have the stored array limit.
 Each byte counts as one logical cell. Against the function's 1,024
 temporary slots the checker charges an identifier and one slot per
-copied cell. Synchronous records and one-dimensional `u8` temporaries
-use their packed width, rounding up each byte field and row independently.
+copied cell. Synchronous record and array temporaries use their packed
+width, rounding up each byte field and row independently. The same rule
+applies to arrays of records.
 A 2,048-byte array copy takes 257 temporary slots, even as a record's
 sole field. A record containing 1,024 `u64` elements exceeds the word
 limit. Async spills and VM frames retain the full logical width.
@@ -65,7 +66,9 @@ Captured values retain their full logical cost against the closure's
 In the private direct layout, `u8` arrays store consecutive bytes.
 A nine-byte array takes two 64-bit words. The last word has zeroed
 padding for whole-value copies. Each nested byte row starts a new word,
-so `type Row=u8[3]; type Pair=Row[2];` takes two words.
+so `type Row=u8[3]; type Pair=Row[2];` takes two words. A grid of
+three 681-byte rows takes 258 words and 259 temporary slots for a
+synchronous copy. Its VM width is 2,043 cells.
 Each record field begins on a word
 boundary. Views and element loans into byte arrays may start at any
 byte. A standalone scalar `u8` field still occupies one word. Tags

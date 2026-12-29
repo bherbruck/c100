@@ -358,8 +358,11 @@ can be indexed directly. A synchronous `u8[2048]` temporary takes
 record copies also use their word count. Each byte field or row inside
 a record rounds up independently. For example, a record containing
 `u8[2047]` and a trailing `u64` uses 2,048 logical cells, 257 words
-and 258 temporary slots. Tags reserve their full logical payload, and
-standalone nested and non-byte arrays retain their logical charges.
+and 258 temporary slots. Synchronous arrays of records and nested arrays
+use the same rule. Three rows of `u8[681]` each need 86 words, so a
+copy costs 259 slots including its identifier. A row of `u8[1]` still
+uses a full word. Tags reserve their full logical payload, and non-byte
+scalar arrays retain their logical charges.
 An array of 1,023 `u16` literals uses all 1,024 temporary slots.
 A `u16[1024]` literal
 requires at least 1,025 and fails with `temporary-slots-per-function`.
@@ -1148,9 +1151,9 @@ may use at most 4,095 bytes including the `.c100` extension. The
 compiler limits unresolved alias chains to 128, combined block and
 expression recursion to 128 and parameters to 64. The 1,024 temporary
 slots per function charge one slot per expression temporary plus one for
-each scalar cell in a copied record or array. Synchronous record copies
-and one-dimensional `u8` arrays charge each byte row in groups of eight,
-including a final partial group. A slice temporary costs two
+each scalar cell in a copied record or array. Synchronous copies of arrays
+and records charge each `u8` row in groups of eight, including a final
+partial group. A slice temporary costs two
 slots. A direct synchronous call to a named function with integer
 or Boolean parameters and result can retire the argument slots once the
 call finishes. All arguments must be nonnegative integer literals,
