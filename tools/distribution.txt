@@ -152,9 +152,12 @@
 - bench/llvm_edits.py
 - bench/map-scaling.json
 - bench/map-scaling.md
+- bench/map-serial.json
+- bench/map-serial.md
 - bench/map_scaling.c
 - bench/map_scaling.py
 - bench/map_scaling.rs
+- bench/map_serial.py
 - bench/mesh-edit.json
 - bench/mesh-results.json
 - bench/mesh-views.json

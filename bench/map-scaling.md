@@ -7,6 +7,10 @@ and Rust thread controls. All workers and their owner shared a single
 logical CPU in this run. The comparison measures overhead. Multicore
 scaling needs a separate run with more CPUs.
 
+A [follow-up experiment](map-serial.md) isolates clock overhead and
+measures the change to private serial counters. The timings here
+predate that change.
+
 ## Reproduce
 
 Use Linux x86-64, Python 3.10+, GNU ld and matching LLVM llc and opt.
