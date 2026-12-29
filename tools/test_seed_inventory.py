@@ -3353,7 +3353,8 @@ def library_inventory(folder, cli, zero):
         assert proc.returncode==0,(compiler,proc.stderr[:200],proc.stdout[:300])
         d=json.loads(proc.stdout)
         assert d["ok"] and d["strict"] and not d["timeout"]
-        assert d["proved"]==len(d["obligations"])==1977
+        assert d["proved"]==len(d["obligations"])==1978
+        assert sum(o["module"]=="std.dns" for o in d["obligations"])==229
         assert sum(o["module"]=="std.workers" for o in d["obligations"])==57
         for helper, count in (("continuation", 2), ("ascii_end", 10), ("punctuation", 1)):
             assert sum(o["function"]==helper for o in d["obligations"])==count
