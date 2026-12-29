@@ -2227,7 +2227,13 @@ void rejectConversion(i32 t,i32 want,i32 ty) {
 void conversion(i32 t, i32 want) {
     i32 ty = valueType(t);
     if (pointer(ty) && samePointer(ty,want)) { return; }
-    if (closure(ty) || closure(want) || callbackRef(ty) != callbackRef(want)) { reject(400, t); }
+    // Representation and calling convention are already fixed. Reject
+    // an invalid initializer before a later use obscures its source span.
+    if (closure(ty) || closure(want) || callbackRef(ty)!=callbackRef(want) ||
+        (ty<0 && want<0 && asyncDecl(-ty)!=asyncDecl(-want))) {
+        if (ty<0 && want<0) { typeReason(NEED_COMPATIBLE_FN); }
+        reject(400,t);
+    }
     if (tagged(want) && tagged(ty)) {
         if (!tagSlotShape(successType(ty), successType(want)) ||
             !tagSlotShape(errorType(ty), errorType(want))) { reject(400, t); }
@@ -32917,6 +32923,11 @@ void recordName() {
 }
 
 void recordLayout() {
+    // The MODULE keyword has no visibility flag. Its PUBLIC cell holds
+    // the tail of this module's deferred field signatures. A negative
+    // encoding enables collection only while reading field types.
+    i32 owner = reg(MODULE_ID);
+    set(PUBLIC,owner,-1-io_get(PUBLIC,owner));
     i32 first = at();
     expect(STRUCT);
     i32 s = at();
@@ -32926,8 +32937,11 @@ void recordLayout() {
     i32 count = 0;
     while (peek() != 125) {
         i32 begin = at();
-        if (peek() == UNSUPPORTED || peek() == 38 || peek() == FN) { reject(200, begin); }
-        i32 ty = resolveTypeIn(begin,reg(SCOPE),0,true);
+        if (peek() == UNSUPPORTED || peek() == 38) { reject(200, begin); }
+        // Use the same synthetic signature as inline tagged payloads.
+        // Its dependencies are resolved by defineField with the enclosing
+        // record on the layout stack, including through forward references.
+        i32 ty = resolveTagSlot(begin,reg(SCOPE),0);
         save(CURSOR,typeEnd(begin)+1);
         if (peek() == 91 || peek() == 42 || peek() == 38) { reject(200, begin); }
         i32 name = at();
@@ -32958,6 +32972,7 @@ void recordLayout() {
     }
     expect(125);
     expect(59);
+    set(PUBLIC,owner,-1-io_get(PUBLIC,owner));
 }
 
 // Emit each named function-pointer typedef only after all parameter
@@ -34510,11 +34525,91 @@ void inlineSignature(bool define) {
     callbackSignature(s, false);
     set(END, s, finish(at() - 1));
     if (define) { i32 ignored = defineCallback(s, 0); }
-    save(CURSOR, t);
-    callbackSignature(s, true);
+    i32 owner = reg(MODULE_ID);
+    i32 pending = io_get(PUBLIC,owner);
+    if (pending<0) {
+        // Layout needs the complete prototype now. Bind labels and
+        // contracts after declarations and constants, as for aliases.
+        // Use only the synthetic signature's reserved third token.
+        // The circular list preserves discovery order, children first.
+        i32 tail = -1-pending;
+        set(TYPE_BINDING,s+2,reg(DEPTH));
+        if (tail==0) { set(OPERAND,s+2,s); }
+        else {
+            set(OPERAND,s+2,io_get(OPERAND,tail+2));
+            set(OPERAND,tail+2,s);
+        }
+        set(PUBLIC,owner,-1-s);
+    } else {
+        save(CURSOR,t);
+        callbackSignature(s,true);
+    }
     set(KIND, t, INLINE_REF);
     set(TYPE_BINDING, t, -s);
     set(OPERAND, t, at() - 1);
+}
+
+// Re-enter the declaring module, including its source offsets. Restoring
+// the syntactic depth prevents a nested signature gaining parser budget
+// when its predicates are checked outside the enclosing record.
+void fieldSignatures() {
+    i32 moduleID=reg(MODULE_ID);
+    i32 base=reg(SOURCE_BASE);
+    i32 scope=reg(SCOPE);
+    i32 cursor=at();
+    i32 current=reg(CURRENT);
+    i32 depth=reg(DEPTH);
+    i32 tempCount=reg(TEMP);
+    i32 flags=reg(FLAGS);
+    i32 bound=reg(BOUND);
+    i32 total=reg(TERMINATING);
+    i32 m=reg(MODULE_HEAD);
+    while (m!=0) {
+        i32 tail=io_get(PUBLIC,m);
+        if (tail!=0) {
+            set(PUBLIC,m,0);
+            i32 owner=m;
+            i32 s=io_get(OPERAND,tail+2);
+            set(OPERAND,tail+2,0);
+            while (s!=0) {
+                i32 first=io_get(ARITY,s+1);
+                // A field can force a tagged alias from another module.
+                // The queue belongs to the requester, while the actual
+                // spelling determines which private constants are visible.
+                if (first<owner || first>=io_get(OPERAND,owner)) {
+                    owner=1;
+                    while (first>=io_get(OPERAND,owner)) {
+                        i32 after=io_get(OPERAND,owner);
+                        if (after<=owner || kind(after)!=MODULE) { reject(700,first); }
+                        owner=after;
+                    }
+                }
+                save(MODULE_ID,owner);
+                save(SOURCE_BASE,io_get(VALUE,owner));
+                save(SCOPE,io_get(SYMBOL,owner));
+                save(DEPTH,io_get(TYPE_BINDING,s+2));
+                set(TYPE_BINDING,s+2,0);
+                save(CURSOR,first);
+                set(KIND,first,kind(s));
+                callbackSignature(s,true);
+                set(KIND,first,INLINE_REF);
+                i32 next=io_get(OPERAND,s+2);
+                set(OPERAND,s+2,0);
+                s=next;
+            }
+        }
+        m=io_get(LINK,m);
+    }
+    save(MODULE_ID,moduleID);
+    save(SOURCE_BASE,base);
+    save(SCOPE,scope);
+    save(CURSOR,cursor);
+    save(CURRENT,current);
+    save(DEPTH,depth);
+    save(TEMP,tempCount);
+    save(FLAGS,flags);
+    save(BOUND,bound);
+    save(TERMINATING,total);
 }
 
 // Discover signature and alias sequence types before any C function
@@ -74264,6 +74359,7 @@ void compile(i32 profileFirst,i32 profileStop) {
         irPrelude();
     }
     constants();
+    fieldSignatures();
     benchStamp(802);
     if (liveMode() && (!liveProject() || io_get(VM_FRAME,LIVE_MIXED)!=0 ||
         io_get(VM_FRAME,LIVE_SIMPLE)!=0)) { livePlan(); }

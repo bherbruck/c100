@@ -1081,6 +1081,8 @@ def qualified_reports(launch, folder):
 def dependency_details(launch, folder, reference=False):
     """Compare transitive push and pull reports with a fixed root buffer."""
     cases = [
+        ("struct R{fn(i32 n)->i32 #requires(n>missing) run;};pub i32 get(){return 1;}",
+         "E0301", "missing", "Unknown name 'missing'"),
         ("type F=fn(i32 free,u32 /* λ */ free)->i32;pub i32 get(){return 1;}",
          "E0302", "u32 /* λ */ free", "Duplicate name 'free'"),
         ("pub i32 get() #ensures(result[bad]>0){return 1;}", "E0400", "result[bad]",

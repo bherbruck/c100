@@ -1997,9 +1997,11 @@ i32 inc(i32 a) #requires(a>0) #ensures(result==a+1){return a+1;}
 Box make(){return Box{step:inc};}
 i32 main(){Box[1] items=[make()];return items[0].step(41);}
 """
-    compare(checked)
-    compare(checked.replace("step(41)", "step(0)"), ("T0004", "#requires(a>0)"))
-    compare(checked.replace("return a+1", "return a+2"), ("T0005", "#ensures(result==a+1)"))
+    from test_seed_record_native import INLINE_GUARDS
+    for guarded in (checked, INLINE_GUARDS):
+        compare(guarded)
+        compare(guarded.replace("step(41)", "step(0)"), ("T0004", "#requires(a>0)"))
+        compare(guarded.replace("return a+1", "return a+2"), ("T0005", "#ensures(result==a+1)"))
 
     source.write_text("""module limits;
 i32 down(i32 n){if(n==0){return 42;}auto f=down;return f(n-1);}
@@ -2148,7 +2150,40 @@ i32 main(){return pick(true)(40);}
             assert row["trap"] == "T0002" and trapping[row["start"]:row["end"]] == "n/0", row
 
 
+def inline_field_reload(exe, source, tools):
+    from test_seed_native import ZERO
+
+    original = """module router;
+struct Box {fn(i32 n)->i32 #pure #requires(n>=0) run;};
+#pure i32 inc(i32 a) #requires(a>=0){return a+1;}
+#pure i32 other(i32 a) #requires(a>=0){return a+2;}
+i32 noisy(i32 a) #requires(a>=0){auto p=alloc(a);free(p);return a;}
+#pure i32 odd(i32 a) #requires(a>1){return a+2;}
+i32 tick(i32 a){Box b=Box{run:inc};return b.run(a);}
+i32 main(){return tick(41);}
+"""
+    compiled = native(exe, source, tools)
+    for args in ([ZERO, "live", source], [exe, "--live", source], compiled):
+        source.write_text(original)
+        with loan_session(args) as ask:
+            assert ask("call main")["value"] == 42
+            for target, code in (("odd", "E0400"), ("noisy", "E0600"),
+                                 ("fn[a](i32 n)->i32{return a+n;}", "E0400")):
+                source.write_text(original.replace("run:inc", "run:" + target))
+                denied = ask("reload 1")
+                assert not denied["ok"] and denied["revision"] == 1, denied
+                assert denied["diagnostics"][0]["code"] == code, denied
+                assert ask("call main")["value"] == 42
+            source.write_text(original.replace("run:inc", "run:other"))
+            changed = ask("reload 1")
+            assert changed["ok"] and changed["revision"] == 2, changed
+            if args == compiled:
+                assert changed["native_emitted"] == 1 and changed["native_reused"] == 5, changed
+            assert ask("call main")["value"] == 43
+
+
 def thin_reload(exe, source, tools):
+    inline_field_reload(exe, source, tools)
     original = """module hot;
 type Op=fn(i32)->i32 #pure;
 #pure i32 inc(i32 n){return n+1;}

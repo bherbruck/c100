@@ -2190,7 +2190,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed",
                                             "nested", "parray", "dispatch", "grid", "capture", "borrow",
                                             "shift", "fill", "local", "places", "records", "sequences",
-                                            "slot_dispatch", "tag_loans", "rows", "tag_slots",
+                                            "slot_dispatch", "inline_dispatch", "tag_loans", "rows", "tag_slots",
                                             "matrix_alias", "inactive"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
@@ -2734,6 +2734,10 @@ def main():
         probe(tmp, args, "grid", GRID, grid_budget)
         probe(tmp, args, "dispatch", DISPATCH, dispatch_budget)
         probe(tmp, args, "slot_dispatch", SLOT_DISPATCH, lambda f: dispatch_budget(f, guarded=True))
+        # A pointer into an inline field must use the same logical slot,
+        # recursive scratch budget, alias and trap rules as a named alias.
+        inline = SLOT_DISPATCH.replace("Op call;", "fn(slice_mut<u8> out, i32 n) -> i32 #requires(n >= 0) call;")
+        probe(tmp, args, "inline_dispatch", inline, lambda f: dispatch_budget(f, guarded=True))
         probe(tmp, args, "slots", THIN_SLOTS, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         for name in ("seed_dispatch", "seed_lambdas", "callables"):
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),

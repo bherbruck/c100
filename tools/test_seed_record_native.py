@@ -677,6 +677,47 @@ def deep(n):
     return f"module deep;{decl}i32 main(){{auto value={init};return {field};}}"
 
 
+INLINE_FIELDS = """module dispatch;
+struct Route {
+    u8 marker;
+    fn(Packet p,usize i)->Packet #pure #requires(i<2) select;
+    fn(i32)->i32 step;
+    fn(mut i32*)->void write;
+    u64 tail;
+};
+struct Packet { u8[2] data; };
+type Step=fn(i32)->i32;
+#pure Packet pick(Packet value,usize index) #requires(index<2){
+    value.data[0]=value.data[index];
+    return value;
+}
+void bump(mut i32* value){*value=*value+1;}
+i32 inc(i32 x){return x+1;}
+i32 main(){
+    Route r=Route{marker:255,select:pick,step:inc,write:bump,tail:18446744073709551615};
+    Route[2] routes=[r,r];
+    auto slots=view_mut(routes,0,2);
+    slots[0].step=fn(i32 n)->i32{return n+2;};
+    Step copy=slots[0].step;
+    i32 v=39;
+    slots[1].write(&mut v);
+    #check(v==40 && copy(v)==42 && r.step(v)==41);
+    #check(routes[1].marker==255 && routes[0].tail==18446744073709551615);
+    Packet pair=Packet{data:[9,41]};
+    auto chosen=routes[1].select(pair,1);
+    #check(pair.data[0]==9);
+    return routes[1].step(cast<i32>(chosen.data[0]));
+}
+"""
+
+INLINE_GUARDS = """module guarded;
+struct Box{ fn(i32 n)->i32 #requires(n>0) #ensures(result==n+1) step; };
+i32 inc(i32 a) #requires(a>0) #ensures(result==a+1){return a+1;}
+Box make(){return Box{step:inc};}
+i32 main(){Box[1] items=[make()];return items[0].step(41);}
+"""
+
+
 DISPATCH = """module dispatch;
 type Op=fn(i32)->i32;
 type T=Option<Result<i32,Op[2]>>;
@@ -737,6 +778,9 @@ i32 main(){
 def record_fixtures():
     from test_semantic_cache import TAGGED
 
+    yield "inline_fields", INLINE_FIELDS, 42
+    yield "inline_pre", INLINE_FIELDS.replace("select(pair,1)", "select(pair,2)"), ("T0004", "#requires(index<2)")
+    yield "inline_post", INLINE_GUARDS.replace("return a+1", "return a+2"), ("T0005", "#ensures(result==a+1)")
     yield "grouped_tags", GROUPED_TAGS, 42
     yield "grouped_trap", GROUPED_TAGS.replace("(Some)(1)", "(Some)(1/0)"), ("T0002", "1/0")
 
@@ -897,6 +941,9 @@ def reject(folder, env):
         ("E0400", FIELDS.replace("x:[20,40,41]", "x:[20,40]")),
         ("E0400", FIELDS.replace("Sheet a=make(r)", "const Sheet a=make(r)")),
         ("E0500", FIELDS.replace("v[1]=v[0]+1;", "a.tail=0;v[1]=v[0]+1;")),
+        ("E0400", INLINE_GUARDS.replace("a>0", "a>=0")),
+        ("E0500", INLINE_FIELDS.replace("slots[1].write(&mut v);",
+                                      "auto p=&v;slots[1].write(&mut v);#check(*p==39);")),
         ("E0400", DISPATCH.replace("x:inc,ops:", "x:true,ops:")),
         ("E0200", wide("auto another=block;")),
         ("E0400", wide().replace("Row d;", "Row d;bool tail;")),
