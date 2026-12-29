@@ -1852,6 +1852,17 @@ i64 baseError(i64 x){return 12*x-9;}
 i64 maxFactor(i64 x){return x*4294967295+2147483647;}
 i64 tooMuch(i64 x){return x*4294967295+2147483648;}
 i64 tooLow(i64 x){return x*4294967295-2147483649;}
+i32 offset(i32 x){return x+3;}
+i32 inside(i32 x){i32 cap=7+x;return offset(x);}
+i32 belowZero(i32 x){i32 cap=x-19;return -3+x;}
+i32 exhausted(i32 x){i32 cap=x+2;return offset(x);}
+i32 tooFar(i32 x){i32 cap=x-4;return x-5;}
+i32 contrary(i32 x){i32 cap=x+7;return x-1;}
+i32 skipped(i32 x,bool run){if(run){i32 cap=x+7;}return offset(x);}
+i32 mismatched(i32 x){i64 cap=cast<i64>(x)+7;return offset(x);}
+i32 disjoint(i32 x,i32 y){i32 cap=x+7;return offset(y);}
+i32 stale(i32 x){i32 cap=x+7;x=2147483647;return offset(x);}
+i32 switched(i32 x){i32 cap=10-x;return x-12;}
 """
     path.write_text(source)
 
@@ -1861,12 +1872,14 @@ i64 tooLow(i64 x){return x*4294967295-2147483649;}
     for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
         results = compare(path, *flags, status=int(bool(flags)))
         for data in results:
-            for fn in ("before", "after", "sibling", "forward", "below", "adjust", "flipped", "high", "low"):
+            for fn in ("before", "after", "sibling", "forward", "below", "adjust", "flipped",
+                       "high", "low", "inside", "belowZero"):
                 first, last = rows(data, fn)
                 assert (first["enforcement"], last["status"]) == (mode, "proved"), fn
             assert [g["status"] for g in rows(data, "slots")] == ["unknown", "unknown", "proved"]
             for fn in ("other", "branch", "rewrite", "borrow", "mixed", "beyond", "under", "danger",
-                       "outside", "large", "narrowed", "topError", "baseError", "tooMuch", "tooLow"):
+                       "outside", "large", "narrowed", "topError", "baseError", "tooMuch", "tooLow",
+                       "exhausted", "tooFar", "contrary", "skipped", "mismatched", "disjoint", "stale", "switched"):
                 assert rows(data, fn)[-1]["enforcement"] == mode, fn
         # UINT32_MAX is the largest multiplier accepted by the direct
         # residue rule. The bootstrap linearizer has a lower limit.
@@ -1880,7 +1893,10 @@ i64 tooLow(i64 x){return x*4294967295-2147483649;}
                  "forward 178956971", "beyond 178956970", "under -178956970", "danger 536870735",
                  "outside -2147483648", "large 2147483647", "narrowed 2147483647",
                  "topError 768614336404564650", "baseError -768614336404564650",
-                 "tooMuch 2147483648", "tooLow -2147483648"):
+                 "tooMuch 2147483648", "tooLow -2147483648",
+                 "inside 2147483641", "exhausted 2147483645", "tooFar -2147483644", "contrary -2147483648",
+                 "skipped 2147483647 false", "mismatched 2147483647", "disjoint 1 2147483647", "stale 0",
+                 "switched -2147483637"):
         fn = call.split()[0]
         runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True,
                                timeout=15) for cc in (cli, zero)]
@@ -1893,7 +1909,7 @@ i64 tooLow(i64 x){return x*4294967295-2147483649;}
                        for g in rows(data, fn)), call
 
     for expr, site in (("forward(178956971)", "12*x"), ("danger(536870735)", "704+4*x+4"),
-                       ("cast<i32>(mixed(182))", "x*x")):
+                       ("cast<i32>(mixed(182))", "x*x"), ("inside(2147483641)", "7+x")):
         start = source.index(site)
         result = traps(source + "i32 main(){return " + expr + ";}", b"T0001")
         assert result.strip() == f"T0001 at [{start},{start+len(site)})".encode()
@@ -1927,6 +1943,19 @@ i64 tooLow(i64 x){return x*4294967295-2147483649;}
             if d and goals[-1]["status"] == "proved":
                 proved += 1
         assert proved >= 100, proved
+
+    # A successful x+a permits x+b for exactly those b between zero
+    # and a. Enumerate all i8 inputs to check both directions.
+    steps = (-128, -127, -7, -1, 1, 5, 7, 127)
+    pairs = list(itertools.product(steps, repeat=2))
+    path.write_text("module reuse;\n" + "".join(
+        f"i8 f{i}(i8 x){{i8 prior=x+ {a};return x+ {b};}}\n" for i, (a, b) in enumerate(pairs)))
+    for data in compare(path):
+        for i, (a, b) in enumerate(pairs):
+            first, last = rows(data, f"f{i}")
+            bad = [x for x in range(-128, 128) if -128 <= x+a <= 127 and not -128 <= x+b <= 127]
+            assert first["enforcement"] == "guarded"
+            assert (last["status"] == "proved") == (not bad), (a, b, bad[:1], last)
 
 
 def reachable_arms(path, compare, cli, zero):
