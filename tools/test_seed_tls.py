@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 from test_seed_platform import project
-from test_seed_stream import ROOT, command, tool_env
+from test_seed_stream import ROOT, command, compile_module, tool_env
 
 MODE = "--linux-loopback-tls"
 NETWORK = ROOT / "examples/network"
@@ -102,6 +102,92 @@ TRUNCATED = b"""
 """
 
 
+# Real decrypted data can already be available when the timer expires.
+# A cancelled transfer must leave the caller's slice and provider state
+# alone. A fresh budget can consume the entire queued record.
+CANCELLED = b"""
+    auto budget=net.deadline_with(linux_clock,2000,0);
+    #check(both(linux_handshake,client,server,budget));
+    u8[2] data=[71,72];
+    u8[2] reply=[41,42];
+    i64 timer=linux_timer(5);
+    #check(timer>0 && linux_wait(server,timer,0,2000)==-125);
+    auto stop=net.deadline_with(linux_clock,2000,timer);
+    auto writer=net.tls_write_all(transport(),client,view(reply,0,2),1,stop);
+    #check(writer.error==-125 && writer.count==0 && !writer.eof);
+    #check(send(client,view(reply,0,2),budget));
+    auto first=net.tls_read_exact(transport(),server,view_mut(data,0,1),budget);
+    #check(first.error==0 && !first.eof && first.count==1 && data[0]==41);
+    auto blocked=net.tls_read_exact(transport(),server,view_mut(data,1,2),stop);
+    #check(blocked.error==-125 && blocked.count==0 && !blocked.eof && data[1]==72);
+    #check(linux_close(timer)==0);
+    #check(receive(server,view_mut(data,1,2),budget) && data[1]==42);
+    return both(linux_finish,client,server,budget);
+"""
+
+# No sockets or provider. Return opposite readiness requirements after
+# a valid prefix. A poll for the wrong direction fails the assertion.
+TRANSFER_SCRIPT = b"""module script;
+import std.net;
+i64 now(){ return 7; }
+i64 wait_for(i64 key,i64 timer,i32 direction,i32 ms){
+    if (ms==0) {
+        if (timer==1) { return -125; }
+        return -11;
+    }
+    #check(ms==10);
+    if (key==1) { #check(direction==1); return -110; }
+    #check(key==2 && direction==0);
+    return -125;
+}
+i64 pull(i64 key,slice_mut<u8> bytes){
+    #check(bytes.len>0 && key!=7);
+    if (key==3) { return 0; }
+    if (key==4) { return -71; }
+    if (key==5) { return 100; }
+    if (key==1 && bytes.len==1) { return -115; }
+    bytes[0]=42;
+    return 1;
+}
+i64 push(i64 key,slice<u8> bytes){
+    #check(bytes.len>0 && key!=7);
+    if (key==3) { return 0; }
+    if (key==4) { return -71; }
+    if (key==5) { return 100; }
+    if (key==2 && bytes[0]==72) { return -11; }
+    return 1;
+}
+i32 main(){
+    auto io=net.Tls{clock:now,wait:wait_for,pull:pull,push:push};
+    auto budget=net.Budget{until:17,timer:2};
+    u8[2] data=[71,72];
+    auto partial=net.tls_read_exact(io,1,view_mut(data,0,2),budget);
+    #check(partial.count==1 && partial.error==-110 && !partial.eof && data[0]==42 && data[1]==72);
+    auto sent=net.tls_write_all(io,2,view(data,0,2),2,budget);
+    #check(sent.count==1 && sent.error==-125 && !sent.eof);
+    auto eof=net.tls_read_exact(io,3,view_mut(data,0,2),budget);
+    #check(eof.count==0 && eof.error==0 && eof.eof);
+    auto truncated=net.tls_read_exact(io,4,view_mut(data,0,2),budget);
+    #check(truncated.count==0 && truncated.error==-71 && !truncated.eof);
+    #check(net.tls_write_all(io,3,view(data,0,2),1,budget).error==-5);
+    #check(net.tls_write_all(io,4,view(data,0,2),1,budget).error==-71);
+    #check(net.tls_write_all(io,5,view(data,0,2),1,budget).error==-5);
+    #check(net.tls_read_exact(io,5,view_mut(data,0,2),budget).error==-5);
+    #check(net.tls_write_all(io,6,view(data,0,2),16384,budget).count==2);
+    #check(net.tls_read_exact(io,6,view_mut(data,0,2),budget).count==2);
+    #check(data[0]==42 && data[1]==42);
+    #check(net.tls_write_all(io,7,view(data,0,2),0,budget).error==-22);
+    #check(net.tls_write_all(io,7,view(data,0,2),16385,budget).error==-22);
+    #check(net.tls_read_exact(io,7,view_mut(data,0,0),budget).count==0);
+    auto expired=net.Budget{until:7,timer:0};
+    auto stop=net.Budget{until:17,timer:1};
+    #check(net.tls_read_exact(io,7,view_mut(data,0,2),expired).error==-110);
+    #check(net.tls_write_all(io,7,view(data,0,2),1,stop).error==-125);
+    return 0;
+}
+"""
+
+
 def variant(body):
     start = APP.index(b"{", APP.index(b"bool exchange(")) + 1
     end = APP.index(b"\n}", start)
@@ -135,6 +221,9 @@ def credentials(folder):
 
 
 def rejection(stream):
+    plain_driver = TRANSFER_SCRIPT.replace(b"net.Tls", b"net.Driver").replace(
+        b"pull:pull,push:push", b"read:pull,write:push")
+    assert project(stream, "--project", plain_driver, status=1).startswith(b"E0400")
     for sig in ("linux_paired(i64 stream)", "linux_paired(i64 client,u64 peer)",
                 "linux_file()", "linux_datagram()", "linux_datagram6()", "linux_read(i64 key,slice_mut<u8> data)",
                 "linux_write(i64 key,slice<u8> data)", "linux_shutdown(i64 key)",
@@ -413,10 +502,17 @@ def main():
     args = parser.parse_args()
     if args.zero:
         command([args.zero, "check", NETWORK / "secure.c100", "--json"])
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
+            src = Path(directory) / "script.c100"
+            src.write_bytes(TRANSFER_SCRIPT)
+            assert command([args.zero, "run", src, "--print-result"]) == b"0\n"
     rejection(args.stream)
     tools = tool_env()
     cases = {"secure": APP, "stalled": variant(STALLED), "pending": variant(PENDING),
              "prefix": variant(PREFIX), "truncated": variant(TRUNCATED), "trap": variant(b" #check(false); return false;")}
+    cases["cancelled"] = variant(CANCELLED)
+    assert project(args.stream, "--interpret-project", TRANSFER_SCRIPT) == b"0\n"
+    scripted = project(args.stream, "--project", TRANSFER_SCRIPT)
     cases["secure6"] = APP.replace(b"linux_listen(", b"linux_listen6(")
     setup = APP.replace(b"if (client<0) { #check(linux_close(listener)==0); return 1; }",
                         b"#check(client==-71); #check(linux_close(listener)==0); return 0;")
@@ -429,6 +525,7 @@ def main():
         if args.cli:
             cli_cases(args.cli.resolve(), folder, tools, args.trace)
         for level in (0, 2):
+            command([compile_module(folder, "scripted", scripted, level, tools)[1]])
             startup_failures(folder, modules["secure"], level, tools, args.trace)
             setup_failures(folder, setup_module, level, tools, args.trace)
             apps = {name: build(folder, name, ir, level, tools) for name, ir in modules.items()}
@@ -438,7 +535,7 @@ def main():
             run(apps["secure6"], trace=args.trace)
             run(apps["secure6"], ("--tls", "other.pem", "local.pem", "leaf.key"), 1, trace=args.trace)
             run(apps["secure6"], ("--tls", "root.pem", "wrong.pem", "leaf.key"), 1)
-            for other in ("stalled", "pending", "truncated"):
+            for other in ("stalled", "pending", "truncated", "cancelled"):
                 run(apps[other])
             run(apps["trap"], status=101, trace=args.trace)
             run(app, ("--tls", "other.pem", "local.pem", "leaf.key"), 1, trace=args.trace)
