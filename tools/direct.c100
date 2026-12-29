@@ -80,6 +80,7 @@ const i32 TLS_PEER = 313;
 const i32 TLS_LISTEN = 317;
 const i32 TLS_SERVE = 319;
 const i32 TLS_MUTUAL = 320;
+const i32 TLS_CLIENT = 321;
 const i32 REQUIRE_CERT = 33;
 
 const i32 FROM_FLAG = 146;
@@ -223,25 +224,8 @@ i32 keyword(i32 start, i32 end) {
     // self-rebuild
     if (size == 12 && a == 115101108 && b == 102045114 && c == 101098117 &&
         triple(start+9,end) == 105108100) { return SELF_REBUILD; }
-    // --linux-loopback
-    if (size == 16 && a == 45045108 && b == 105110117 && c == 120045108 &&
-        triple(start+9,end) == 111111112 && triple(start+12,end) == 98097099 &&
-        triple(start+15,end) == 107000000) { return LOOPBACK; }
-    // --linux-loopback-tls
-    if (size == 20 && a == 45045108 && b == 105110117 && c == 120045108 &&
-        triple(start+9,end) == 111111112 && triple(start+12,end) == 98097099 &&
-        triple(start+15,end) == 107045116 && triple(start+18,end) == 108115000) { return LOOPBACK_TLS; }
-    // --mtls-listen
-    if (size==13 && a==45045109 && b==116108115 && c==45108105 &&
-        triple(start+9,end)==115116101 && io_read(start+12)==110) { return TLS_MUTUAL; }
-    // --tls-serve
-    if (size==11 && a==45045116 && b==108115045 && c==115101114 && triple(start+9,end)==118101000) { return TLS_SERVE; }
-    // --tls-listen
-    if (size==12 && a==45045116 && b==108115045 && c==108105115 && triple(start+9,end)==116101110) { return TLS_LISTEN; }
-    // --tls-peer
-    if (size==10 && a==45045116 && b==108115045 && c==112101101 && io_read(start+9)==114) { return TLS_PEER; }
-    // --tls
-    if (size == 5 && a == 45045116 && b == 108115000) { return TLS_FILES; }
+    i32 transport=tlsKeyword(start,end,a,b,c,size);
+    if (transport!=0) { return transport; }
     // prove
     if (size == 5 && a == 112114111 && b == 118101000) { return PROVE; }
     // replay-proof
@@ -276,6 +260,32 @@ i32 keyword(i32 start, i32 end) {
     // interpret
     if (size == 9 && a == 105110116 && b == 101114112 && c == 114101116) { return INTERPRET; }
     return actionKeyword(start,end,a,b,c,size);
+}
+
+i32 tlsKeyword(i32 start,i32 end,i32 a,i32 b,i32 c,i32 size) {
+    // --linux-loopback
+    if (size == 16 && a == 45045108 && b == 105110117 && c == 120045108 &&
+        triple(start+9,end) == 111111112 && triple(start+12,end) == 98097099 &&
+        triple(start+15,end) == 107000000) { return LOOPBACK; }
+    // --linux-loopback-tls
+    if (size == 20 && a == 45045108 && b == 105110117 && c == 120045108 &&
+        triple(start+9,end) == 111111112 && triple(start+12,end) == 98097099 &&
+        triple(start+15,end) == 107045116 && triple(start+18,end) == 108115000) { return LOOPBACK_TLS; }
+    // --mtls-listen
+    if (size==13 && a==45045109 && b==116108115 && c==45108105 &&
+        triple(start+9,end)==115116101 && io_read(start+12)==110) { return TLS_MUTUAL; }
+    // --tls-serve
+    if (size==11 && a==45045116 && b==108115045 && c==115101114 && triple(start+9,end)==118101000) { return TLS_SERVE; }
+    // --tls-listen
+    if (size==12 && a==45045116 && b==108115045 && c==108105115 && triple(start+9,end)==116101110) { return TLS_LISTEN; }
+    // --mtls-peer
+    if (size==11 && a==45045109 && b==116108115 && c==45112101 &&
+        triple(start+9,end)==101114000) { return TLS_CLIENT; }
+    // --tls-peer
+    if (size==10 && a==45045116 && b==108115045 && c==112101101 && io_read(start+9)==114) { return TLS_PEER; }
+    // --tls
+    if (size == 5 && a == 45045116 && b == 108115000) { return TLS_FILES; }
+    return 0;
 }
 
 i32 actionKeyword(i32 start,i32 end,i32 a,i32 b,i32 c,i32 size) {
@@ -3880,9 +3890,20 @@ i32 tlsEnd(i32 end,i32 endpoint) {
         if (endpoint==TLS_MUTUAL && (end==start || io_read(start)==45)) { return -1; }
         if ((endpoint==TLS_LISTEN || endpoint==TLS_SERVE) && ((i<2 && io_read(start)==45) ||
                                      (i==2 && !peerPin(start,end)))) { return -1; }
-        if (endpoint==TLS_PEER && ((i==0 && io_read(start)==45) || (i==1 && !tlsHost(start,end)) ||
+        if ((endpoint==TLS_PEER || endpoint==TLS_CLIENT) && ((i==0 && io_read(start)==45) || (i==1 && !tlsHost(start,end)) ||
                        (i==2 && !peerPin(start,end)))) { return -1; }
         i=i+1;
+    }
+    if (endpoint==TLS_CLIENT) {
+        // After CA HOST PIN require both explicit credential paths.
+        i=0;
+        while (i<2) {
+            i32 first=end+1;
+            end=limit(first);
+            if (end<0 || io_read(first)==45) { return -1; }
+            i=i+1;
+        }
+        return end;
     }
     if (endpoint==TLS_MUTUAL) {
         i32 first=end+1;
@@ -3895,10 +3916,11 @@ i32 tlsEnd(i32 end,i32 endpoint) {
 }
 
 bool tlsGrant(i32 key) {
-    return key==TLS_FILES || key==TLS_PEER || key==TLS_LISTEN || key==TLS_SERVE || key==TLS_MUTUAL;
+    return key==TLS_FILES || key==TLS_PEER || key==TLS_LISTEN || key==TLS_SERVE || key==TLS_MUTUAL || key==TLS_CLIENT;
 }
 
 i32 tlsFields(i32 key) {
+    if (key==TLS_CLIENT) { return 5; }
     if (key==TLS_SERVE || key==TLS_MUTUAL) { return 4; }
     return 3;
 }

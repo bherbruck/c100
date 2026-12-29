@@ -2,7 +2,8 @@
 
 The Linux x86-64 stream compiler accepts `--linux-loopback-tls` as a
 separate explicit provider grant. Choose a loopback pair, an
-[outbound client](#outbound-tls-client), a [single listener](#inbound-tls-listener),
+[outbound client](#outbound-tls-client), a [mutual TLS client](#mutual-tls-client),
+a [single listener](#inbound-tls-listener),
 a [mutual TLS listener](#mutual-tls-listener) or a [bounded listener](#bounded-tls-listener). The [loopback example](../examples/network/secure.c100)
 schedules both endpoints in C100 on one thread. It authenticates the
 server, sends a framed request in three writes, receives the response
@@ -228,6 +229,45 @@ cp build/client.c100 build/client-project/main.c100
 bin/c100 run --project build/client-project --linux-loopback-tls --tls-peer "$CA" other.test "$peer"
 ```
 
+## Mutual TLS client
+
+To dial with a client identity, replace both occurrences of `linux_dial`
+in the [client example](#outbound-tls-client) with `linux_mtls_dial`.
+Use the declaration `#extern_c i64 linux_mtls_dial(i64 until,i64 timer);`.
+Keep the same `net.with_peer` ownership, budget and handshake callbacks.
+A fresh grant authorizes one attempt to the pinned address and port.
+
+For example, run the [mutual TLS listener](#mutual-tls-listener) on
+`127.0.0.2:9000` in one terminal. Use a server certificate with a DNS SAN
+of `localhost`. Set `SERVER_CA` to its issuing trust file. Set
+`CLIENT_CHAIN` to the client's PEM chain, leaf first, and `CLIENT_KEY` to
+the matching unencrypted PEM private key. The listener must trust the
+client issuer. Save the modified client in a separate directory as
+`client/main.c100`. In another terminal run one of these commands per
+fresh listener.
+
+```sh
+bin/c100 run client/main.c100 --linux-loopback-tls --mtls-peer "$SERVER_CA" localhost 4:7f000002:9000 "$CLIENT_CHAIN" "$CLIENT_KEY"
+bin/c100 run --project client --linux-loopback-tls --mtls-peer "$SERVER_CA" localhost 4:7f000002:9000 "$CLIENT_CHAIN" "$CLIENT_KEY"
+```
+
+A built executable takes `--mtls-peer CA HOST PIN CHAIN KEY`. Keep all
+three files private as appropriate and stable through startup. Their
+contents are outside source locks. The planner validates the fields and
+keeps the argument position. The launcher checks readable regular files
+and passes the paths to the product after reviewing the source graph.
+Anyone able to inspect process arguments can see these paths. Neither
+`--tls-peer` nor the listener grants can activate this binding.
+
+The server must pass the same TLS 1.3 trust, SNI and DNS SAN checks as
+for `--tls-peer`. The DNS name never selects the network endpoint.
+C100 also requires the provider to report a local handshake signature.
+If the server omits its client certificate request, the session fails
+with `-71` before application data can be sent. There is no retry without
+credentials. A local signature does not prove that the server accepted
+the client chain. TLS 1.3 can deliver a rejection alert on the next I/O.
+Check application replies and complete shutdown before reporting success.
+
 ## Inbound TLS listener
 
 A server imports `linux_admit(i64 until,i64 timer)` in
@@ -344,8 +384,7 @@ OpenSSL checks the client chain, validity and TLS client purpose against
 only the supplied trust file. Every client passing those checks can use
 the service. Choose roots accordingly. The application receives no
 client name, SAN, fingerprint or principal. Per-client authorization,
-revocation services, outbound client credentials and repeated mutual
-TLS accepts remain unsupported.
+revocation services and repeated mutual TLS accepts remain unsupported.
 
 Before binding, C100 requires the provider to load the CA file and
 report both `SSL_VERIFY_PEER` and `SSL_VERIFY_FAIL_IF_NO_PEER_CERT`.
@@ -431,7 +470,7 @@ disabled. Only `linux_mtls` requires a client certificate. This profile
 does not offer application-selected hosts, certificate
 revocation services, ALPN, session tickets or earlier protocol versions.
 
-After `linux_dial`, `linux_admit`, `linux_mtls` or `linux_tls_next`, or after loopback write readiness and `linux_connected`,
+After `linux_dial`, `linux_mtls_dial`, `linux_admit`, `linux_mtls` or `linux_tls_next`, or after loopback write readiness and `linux_connected`,
 drive the following operations on each stream. Try buffered operations before waiting on a socket.
 
 | Operation | Completion |
@@ -554,6 +593,7 @@ programs omit them.
 | `configureTls` | `@grant73` | Require TLS 1.3 for both roles, peer verification for the client, a matching PEM identity for the server and disabled session tickets. |
 | `tlsPeerName` | `@clien183` | Check the numeric grant result, DNS identity and explicit CA argument. |
 | `tlsPeerTrust` | `@clien184` | Require a single client context with TLS 1.3 and explicit trust. |
+| `tlsDialCredentials` | `@creds202` | Require explicit paths, a verifying client context and a matching client chain and key. |
 | `tlsListenerGrant` | `@servr195` | Require the numeric listener grant and two explicit credential paths. |
 | `tlsListenerContext` | `@servr196` | Require one TLS 1.3 server context with matching chain and private key. Disable tickets and caching. |
 | `tlsClientAuth` | `@authz201` | Validate the explicit client trust file argument and require loading that file and enforcing mandatory client verification before bind. |
@@ -566,7 +606,11 @@ programs omit them.
 | `retireProvider` | `@purge149` | Disarm the provider, drain keys, release contexts and finish cleanup once. |
 
 The startup policy checks the argument count before the adapter reads
-the flag. For `--mtls-listen` the adapter projects away one extra CA
+the flag. For `--mtls-peer` the adapter accounts for two additional
+credential paths. The policy requires `SSL_VERIFY_PEER` on the initialized
+client context before installing a chain and private key. After handshake,
+`SSL_get_signature_type_nid` must succeed with a positive local signature
+identifier. For `--mtls-listen` the adapter projects away one extra CA
 argument for the arity check. The grant callback checks that argument
 and the pin separately. `SSL_CTX_get_verify_mode` reports the configured
 mode. A null borrowed pointer from `SSL_get0_peer_certificate` overrides
@@ -655,6 +699,11 @@ The suite compiles the outbound example above and connects only to
 controlled listeners on 127.0.0.2 and ::1. It checks SNI, authentication,
 shutdown, cancellation and timeout. It rejects a wildcard SAN, TLS 1.2,
 invalid grants and attempts to exchange bytes before verification.
+Independent C100 clients and listeners exchange data over both loopback
+families with separate trust roots. Negative cases change the trusted
+issuer, server name and client certificate purpose. A controlled server
+checks the exact client leaf and a separate case omits its certificate
+request to test downgrade refusal.
 Instrumentation checks the order of session, context and provider
 release on both success and failure.
 
