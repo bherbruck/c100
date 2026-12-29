@@ -3190,6 +3190,8 @@ def manifest_commands(folder):
     for flags in [(), ('--opt', '0'), ('--opt', '2')]:
         assert run(0, *flags).stdout == b'1 cases, 0 failures\n'
         assert run(0, *flags, path=BUILD.parent/'tests/manifest.json').stdout == b'26 cases, 0 failures\n'
+    # Automatic sibling discovery must leave the current fixture name intact.
+    assert run(0, "--opt", "2", C100_OPT="").stdout == b"1 cases, 0 failures\n"
     run(2, '--opt', '1')
     run(2, '--opt', '0', C100_LLC='/missing-llc')
     for wrong in ['102', '"T0001"', '"E1000"']:
