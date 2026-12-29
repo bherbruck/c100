@@ -624,6 +624,60 @@ def async_contexts(cli, zero):
         compare("i32 await(i32 x){return x;}i32 cancelled(){return 42;}i32 f(){return await(cancelled());}")
 
 
+def numeric_contexts(cli, zero):
+    """A destination refines a rejection without changing the checked program."""
+    with tempfile.TemporaryDirectory() as directory:
+        src = Path(directory) / "main.c100"
+        task = "async i32 work(){return 7;}"
+
+        def compare(body, site=None, code="E0400", free=False):
+            src.write_text("module demo; /* λ */\r\n" + body)
+            args = ("check", src, "--json") + (("--freestanding",) if free else ())
+            a, b = (json.loads(run(tool, *args, status=int(bool(site)))) for tool in (zero, cli))
+            assert a == b, (body, a, b)
+            if site:
+                d, = b["diagnostics"]
+                assert d["code"] == code and src.read_bytes()[d["start"]:d["end"]] == site.encode(), d
+
+        for ty in ("i32", "u64", "f32"):
+            sig = f"{ty} take({ty} x){{return x;}}"
+            run_body = task + sig + "async " + ty + " run(){"
+            compare(run_body + "return take(((work()+1)));}", "work()")
+            compare(run_body + "return take(1+(work()*2));}", "work()")
+            compare(run_body + "return take(work()+1)==2;}", "work()")
+            compare(run_body + "return take((work()+1)==2);}", "1")
+            compare(run_body + ty + " x=-(work()+1);return x;}", "work()")
+            compare(run_body + ty + " x=1;x=work()+1;return x;}", "work()")
+            compare(run_body + "return take(false+(work()+1));}", "false")
+        for body in (
+                "u64 g(i32 n,u64 x){return x;}async u64 run(){return g(1,work()+1);}",
+                "async u64 g(u64 x){return x;}async u64 run(){return await g(work()+1);}",
+                "T id<T>(T x){return x;}async u64 run(){return id::<u64>(id::<i32>(work()+1));}",
+                "type F=fn(u64)->u64;async u64 run(F f){return f(work()+1);}",
+                "struct R{u64 n;};async u64 run(){R r=R{n:work()+1};return r.n;}",
+                "async u64 run(){u64[2] x=[1,work()+1];return x[1];}",
+                "async u64 run(){u64[2] x=[1,2];x[0]=work()+1;return x[0];}",
+                "async Option<u64> run(){return ((Some))(work()+1);}",
+                "async Result<i32,u64> run(){return Err(work()+1);}",
+                "async Result<i32,Option<u64>> run(){return Err(Some(work()+1));}",
+                "async Result<u64,i32> run(){return Ok((Ok(work()+1))?);}",
+                "async Result<i32,u64> run(){return Ok(Err(work()+1)?);}",
+                "u64 g(Result<i32,u64> x){return 1;}async u64 run(){return g(Err(work()+1));}"):
+            compare(task + body, "work()")
+        compare(task + "async u64 run(){scope{auto h=spawn work();u64 x=h+1;return x;}}", "h")
+        compare(task + "async i32 run(){auto x=work()+1;return 0;}", "1")
+        compare(task + "async u64 run(){return cast<u64>(work()+1);}", "1")
+        compare(task + "async Result<i32,u64> run(){return Some(work()+1);}", "Some")
+        compare(task + "async Option<u64> run(){return Some(work()+1,2);}", "Some(work()+1,2)")
+        compare(task + "async Option<u64> run(){return Some(work()+);}", ")", "E0100")
+        compare(task + "async Result<i32,u64> run(){return Ok((await work())+1);}")
+        compare(task + "async i32 run(){scope{auto h=spawn work();i32 x=(await h)+1;return x;}}")
+        for free in (False, True):
+            compare("i32 main(){u64 x=1+true;return 0;}", "true", free=free)
+            compare("Result<u64,i32> f(){return Err(1+true);}i32 main(){return 0;}", "true", free=free)
+            compare("u64 f(u64 x){return x;}i32 main(){auto y=f((1+2));return 0;}", free=free)
+
+
 def async_templates(cli, zero):
     """Parse unused async bodies without enabling tasks or certifying them."""
     from test_seed_generics import UNUSED_ASYNC
@@ -3489,6 +3543,7 @@ if __name__ == "__main__":
     pointer_aliases(args.cli.resolve(), args.zero.resolve())
     generic_contexts(args.cli.resolve(), args.zero.resolve())
     async_contexts(args.cli.resolve(), args.zero.resolve())
+    numeric_contexts(args.cli.resolve(), args.zero.resolve())
     async_templates(args.cli.resolve(), args.zero.resolve())
     inline_results(args.cli.resolve(), args.zero.resolve())
     inline_fields(args.cli.resolve(), args.zero.resolve())

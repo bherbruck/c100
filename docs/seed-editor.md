@@ -307,9 +307,24 @@ uses the result type and highlights `work()`. In `work()==1` and
 `1==work()`, the task sets the expected type and the diagnostic
 highlights `1`. Two calls to the same function produce distinct tasks.
 Comparing a single handle with itself instead reports an incompatible
-operator over the full comparison. Numeric hints in this diagnostic
-are limited to simple direct returns. A nested argument or initializer
-can still yield a different first mismatch.
+operator over the full comparison.
+
+For an invalid arithmetic operation, the checker uses the numeric type
+expected by a return, parameter, local declaration, assignment, record
+field or explicitly typed array element. Parentheses preserve this
+context. A nested call supplies its own parameter types. In
+`take((work()+1)==2)` the comparison stops the argument type from
+constraining the sum. In `take(work()+1)==2` the sum is the argument,
+so the parameter type applies.
+
+A constructor uses its expected payload type. In a function returning
+`Result<i32,u64>`, `return Ok(Err(work()+1)?);` highlights the task and
+reports `Expected u64, got cold task`. The propagated error type comes
+from the function's result. These hints affect diagnostics only. They
+do not change the type inferred by `auto`, provide an implicit conversion
+or bypass a task ownership check. Programs with multiple independent
+errors can still differ in diagnostic order, including
+[unsupported freestanding operations](freestanding.md).
 
 Explicit type arguments on `alloc`, `free`, `view` or `view_mut` bypass
 the contextual builtin. In ordinary code, `alloc::<i32>(42)` reports an

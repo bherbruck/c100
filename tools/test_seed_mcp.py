@@ -511,6 +511,8 @@ def installed_diagnostics(driver, project):
             "async bool f(){scope{auto h=spawn f();return h==false;}}i32 main(){return 0;}",
             "struct Item{i32 x;};async Item f(){return f();}i32 main(){return 0;}",
             "struct Item{i32 x;};async bool f(Item x){return f(x)==x;}i32 main(){return 0;}",
+            "async Result<i32,u64> f(){return Err(f()+1);}i32 main(){return 0;}",
+            "i32 main(){u64 x=1+true;return 0;}",
             "async i32 f(){return await read_byte()?;}i32 main(){return 0;}",
             "async i32 f(){return await 42;}i32 main(){return 0;}",
             "i32 main(){(free)();return 0;}",
