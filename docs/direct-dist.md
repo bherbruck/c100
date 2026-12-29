@@ -49,6 +49,12 @@ entries can use `--locked PINS`. Both accept
 [`--require-cert NAME[@RULE] CERT`](#require-evidence-before-using-a-program)
 with `--json`.
 
+A named local declaration requires a complete prefix such as `Count x =`,
+`Count* p =` or `Count[2] a =`. In `Count x;` the syntax error is at
+`x`. The parser reads `Count * p;` as multiplication, which cannot stand
+alone as a statement. The same rule applies inside a concrete generic
+function or a lambda. Syntax errors have no specialization frames.
+
 After rejecting a plain JSON check during declaration processing,
 the checker can also report syntax failures in other declarations
 of the same file. It reads the original tokens, synchronizes at a

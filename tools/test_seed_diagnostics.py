@@ -188,6 +188,79 @@ def resources(cli, zero):
     print("Verified E0200 capacities, spans, output suppression and live rollback")
 
 
+def local_declarations(cli, zero):
+    """A named declaration needs the complete prefix, including '='."""
+    stream = cli.with_name("c100-ir")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        source = root / "main.c100"
+        (root / "types.c100").write_text("module types;pub type Count=i32;")
+
+        def compare(body, code=None, spelling=None):
+            header = "module app; // λ\r\n"
+            imported = "types." in body
+            if imported:
+                header += "import types;"
+            header += "type Count=i32;"
+            decl = "T f<T>(T x)" if generic else "i32 f(i32 x)"
+            call = "f::<i32>(42)" if generic else "f(42)"
+            text = (header + decl + "{" + body + "return x;}i32 main(){return " + call + ";}").encode()
+            source.write_bytes(text)
+            reports = []
+            expected = b""
+            status = int(code is not None)
+            for tool in (zero, cli):
+                result = json.loads(run(tool, "check", source, "--json", status=status))
+                assert result["ok"] == (not code), (tool, body, result)
+                errors = result["diagnostics"]
+                if code:
+                    bad = errors[0]
+                    assert bad["code"] == code and bad.pop("message"), (tool, body, result)
+                    lo, hi = bad["start"], bad["end"]
+                    assert text[lo:hi] == spelling.encode(), (tool, body, bad)
+                    expected = f"{code} at [{lo},{hi})\n".encode()
+                    if code == "E0100":
+                        assert len(errors) == 1, errors
+                reports.append(result)
+            assert reports[0] == reports[1], (body, reports)
+            if imported:
+                return
+            # Cold emission, checking and interpretation agree on the
+            # cause. Rejected inputs must publish no partial LLVM output.
+            for args in ((), ("--check",), ("--interpret",)):
+                p = subprocess.run([stream, *args], input=text, capture_output=True,
+                                   env={"PATH": ""}, timeout=10)
+                assert (p.returncode, p.stderr) == (status, expected), (body, p)
+                if not args and not code:
+                    assert b"target triple" in p.stdout
+                else:
+                    assert p.stdout == (b"42\n" if not code and args == ("--interpret",) else b"")
+
+        for generic in (False, True):
+            for ty in ["Count", "types.Count"] + (["T"] if generic else []):
+                compare(f"{ty} a=x;{ty}* p=&a;{ty}[2] b=[*p,a];x=b[0];")
+                compare(f"{ty} y;", "E0100", "y")
+                compare(f"{ty}[2] y;", "E0100", "y")
+                compare(f"{ty}* y;", "E0400", f"{ty}* y;")
+                compare(f"{ty} x=x;", "E0302", f"{ty} x=x;")
+            compare("x y;", "E0100", "y")
+            compare("unknown y;", "E0100", "y")
+            compare("auto a=[1];a[0] y;", "E0100", "y")
+            compare("auto a=fn()->i32{Count y;return 0;};", "E0100", "y")
+            compare("auto f=fn(i32 n)->i32{n y;return n;};", "E0100", "y")
+            compare("x*y;", "E0400", "x*y;")
+            compare("x*y();", "E0400", "x*y();")
+            compare("auto y=2;x*y+1;", "E0400", "x*y+1;")
+            compare("x*y=z;", "E0400", "x")
+            compare("x y=1;", "E0400", "x")
+            compare("const Count y;", "E0100", ";")
+            compare("Count y=x;Count y=x;", "E0302", "Count y=x;")
+            compare("Count y=x;auto a=[y];a[0]=x;x=a[0]*1;")
+            compare("i32 Option=x;#check(Option<43);Option=x;")
+            compare("Option<i32> y=Some(x);match(y){Some(n)=>{x=n;}None=>{x=0;}}")
+    print("Named local declarations matched ordinary, generic and lifted body parsing")
+
+
 def generic_contexts(cli, zero):
     """Compare all caller frames, including order around the underlying error."""
     with tempfile.TemporaryDirectory(prefix='generic "λ" ') as directory:
@@ -1344,6 +1417,7 @@ if __name__ == "__main__":
     parser.add_argument("--zero", type=Path, required=True)
     args = parser.parse_args()
     resources(args.cli.resolve(), args.zero.resolve())
+    local_declarations(args.cli.resolve(), args.zero.resolve())
     generic_contexts(args.cli.resolve(), args.zero.resolve())
     tag_theorems(args.cli.resolve(), args.zero.resolve())
     loop_ownership(args.cli.resolve(), args.zero.resolve())

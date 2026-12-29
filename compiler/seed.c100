@@ -219,8 +219,7 @@ void diagnose(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
 void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
     // Give syntax errors priority over secondary name and type failures.
     // Only the failure path parses twice. Disable retry before entering it.
-    if ((code==301 || code==400 || id==CAP_POSTFIX_DEPTH ||
-        (code==302 && io_mode()==CHECK_JSON)) && reg(RETRY_SYNTAX)==1) {
+    if ((code==301 || code==302 || code==400 || id==CAP_POSTFIX_DEPTH) && reg(RETRY_SYNTAX)==1) {
         // A syntax retry resets DEPTH. Keep room for a recovery walk
         // only when the original checker is near the top of its stack.
         if (reg(DEPTH)<=8) { save(RETRY_SYNTAX,2); } else { save(RETRY_SYNTAX,0); }
@@ -9206,11 +9205,34 @@ i32 loopStatement(i32 t) {
     return 0;
 }
 
-// An alias can itself be called await or spawn. Only a complete
-// "type name =" prefix takes precedence over a task expression.
+// An identifier can name a type or a value. Recognize a named local
+// only after a complete type, binding name and '='. This same lexical
+// decision applies to declarations with a qualified name and to the
+// syntax replay, before either path tries to resolve an alias.
 bool localName(i32 t) {
-    i32 name = typeEnd(t) + 1;
-    return kind(name) == ID && (!taskPrefix(t) || kind(name + 1) == 61);
+    t=t+1;
+    if (kind(t)==46 && syntaxName(kind(t+1))) { t=t+2; }
+    if (kind(t)==60) {
+        i32 nested=1;
+        i32 groups=0;
+        t=t+1;
+        while (nested>0) {
+            i32 token=kind(t);
+            if (token==0 || (groups==0 && (token==59 || token==123 || token==125 || token==61))) {
+                return false;
+            }
+            // A parenthesized callback predicate may contain comparisons
+            // or record literals. Neither terminates the enclosing type.
+            if (token==40) { groups=groups+1; }
+            if (token==41) { groups=groups-1; if (groups<0) { return false; } }
+            if (groups==0 && token==60) { nested=nested+1; }
+            if (groups==0 && token==62) { nested=nested-1; }
+            t=t+1;
+        }
+    }
+    if (kind(t)==42) { t=t+1; }
+    else { if (kind(t)==91 && kind(t+1)==INT && kind(t+2)==93) { t=t+3; } }
+    return syntaxName(kind(t)) && kind(t+1)==61;
 }
 
 bool scopeHead(i32 t) {
@@ -9522,6 +9544,16 @@ i32 valueStatement(i32 t, i32 k) {
         if (fixed && objectPointer(k)) { /* const  */ chars(99111110); chars(115116032); }
         variable(s); put(61); temp(v);
     } else {
+        // After ruling out a declaration, a name followed by an infix
+        // operator (including '*') cannot be a stand-alone call. Check
+        // the expression grammar before resolving operands, as with an
+        // unreachable statement. Preserve ordinary assignment diagnostics.
+        if (k==ID && precedence(kind(baseEnd(t)+1))>0 && !taskPrefix(t)) {
+            syntaxExpr();
+            if (peek()==59) { fail(400,start(t),finish(at())); }
+            if (peek()!=61) { expect(59); }
+            save(CURSOR,t);
+        }
         i32 target = tree(1);
         if (peek() == 61) {
             if (inventoryMode()) {
@@ -9664,7 +9696,8 @@ i32 valueStatement(i32 t, i32 k) {
             emitPlace(base, place, access, target);
             put(61); temp(v);
         } else {
-            if (peek() == 59 && valueType(target) != VOID &&
+            if (peek()!=59) { expect(59); }
+            if (valueType(target) != VOID &&
                 (kind(target) == WAIT || kind(target) == READ_BYTE ||
                  kind(target) == BATCH || handle(valueType(target)) ||
                  valueType(target)==INT || floatHint(valueType(target)) || scalar(valueType(target)))) {
@@ -30098,9 +30131,11 @@ void lambdaBodies() {
         save(SOURCE_BASE, io_get(VALUE, m));
         save(SCOPE, io_get(TYPE_BINDING, s));
         if (jsonDiscovery()) { set(VM_FRAME,JSON_INSTANCE,io_get(VM_LOW,s)); }
+        save(RETRY_SYNTAX,1);
         lambdaHeader(s, 1);
         i32 visible = reg(TYPE_COUNT);
         functionBody(s, io_get(SYMBOL, s), io_get(ARITY, s));
+        save(RETRY_SYNTAX,0);
         if (jsonDiscovery()) { set(VM_FRAME,JSON_INSTANCE,0); }
         save(TYPE_COUNT, visible);
         s = io_get(LINK, s);
@@ -30517,27 +30552,7 @@ bool syntaxLocal() {
         } else { if (inlineLocal()) { return true; } }
     }
     if (!syntaxName(k)) { return false; }
-    i32 t=at()+1;
-    if (kind(t)==46 && syntaxName(kind(t+1))) { t=t+2; }
-    if (kind(t)==60) {
-        i32 nested=1;
-        i32 groups=0;
-        t=t+1;
-        while (nested>0) {
-            i32 token=kind(t);
-            if (token==0 || token==59 || token==123 || token==125 || token==61) { return false; }
-            // Comparisons inside callback predicates do not delimit a
-            // tag. Keep syntax retry from masking the actual type error.
-            if (token==40) { groups=groups+1; }
-            if (token==41) { groups=groups-1; if (groups<0) { return false; } }
-            if (groups==0 && token==60) { nested=nested+1; }
-            if (groups==0 && token==62) { nested=nested-1; }
-            t=t+1;
-        }
-    }
-    if (kind(t)==42) { t=t+1; }
-    else { if (kind(t)==91 && kind(t+1)==INT && kind(t+2)==93) { t=t+3; } }
-    return syntaxName(kind(t)) && kind(t+1)==61;
+    return localName(at());
 }
 
 void syntaxArm() {
@@ -30804,7 +30819,11 @@ void instanceBodies() {
         selectInstance(item);
         if (bindingIndex()) { set(VM_OP,io_get(VALUE,item),-item); }
         if (jsonDiscovery()) { set(VM_FRAME,JSON_INSTANCE,item); }
+        // Retry against the defining module's original tokens, just as
+        // for ordinary bodies. A syntax error predates specialization.
+        save(RETRY_SYNTAX,1);
         function(1);
+        save(RETRY_SYNTAX,0);
         if (jsonDiscovery()) { set(VM_FRAME,JSON_INSTANCE,0); }
         item = io_get(OPERAND, item);
     }
