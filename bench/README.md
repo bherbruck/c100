@@ -16,6 +16,10 @@ in three layouts. With llc alone the original sieve improved from
 [admission experiment](tiny-admission.md) saved about one nanosecond
 per tiny call but slowed two byte sums, so the compiler stayed unchanged.
 
+The [0.156 and 0.164 comparison](pipeline-0.164.md) repeats the six
+workloads and measures execution, compile time and code size around
+the 1,024-slot threshold. It includes separate CPU and elapsed timings.
+
 The [0.124 measurements](pipeline-0.124.md) cover issues #3 and #4,
 including per-workload combined/split ratios, object size and build cost.
 

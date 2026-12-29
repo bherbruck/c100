@@ -101,6 +101,8 @@
 - bench/frame.md
 - bench/frame_cost.py
 - bench/frame_driver.c
+- bench/frames-fast-0.164.json
+- bench/frames-full-0.164.json
 - bench/fuzz-results.json
 - bench/fuzz.md
 - bench/fuzz.py
@@ -216,6 +218,9 @@
 - bench/phases-0.152.json
 - bench/pipeline-0.124.json
 - bench/pipeline-0.124.md
+- bench/pipeline-0.156.json
+- bench/pipeline-0.164.json
+- bench/pipeline-0.164.md
 - bench/pipeline-0.94.json
 - bench/pipeline-0.96.json
 - bench/pipeline-inline.json

@@ -236,7 +236,9 @@ both optimization settings. Keep timing separate from CI correctness.
   brought all six large kernels in each layout within twice C by median
   CPU time on the measured machine for both LLVM pipelines. These runs
   exclude tiny matrices. Their costs and tail latencies remain separate
-  from the six-kernel result.
+  from the six-kernel result. The [0.164 rerun](../bench/pipeline-0.164.md)
+  includes the 1,024-slot sweep and both remaining elapsed-time misses
+  on Fibonacci with llc alone.
 - [ ] For each supported target, publish reproducible build instructions,
   negative and differential results, sanitizer coverage, extracted-package
   tests and limitations. Resolve outstanding production blockers and
