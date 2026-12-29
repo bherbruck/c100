@@ -744,6 +744,88 @@ int test_runner(void) {
         "LEAF", str(frames["set_byte"])).replace("RECURSE", str(frames["descend"]))
 
 
+LOCAL_LOANS = """module local;
+i32 plus(i32* x) { return *x + 1; }
+void advance(mut i32* ptr, i32 step) { *ptr = *ptr + step; }
+i32 descend(mut i32* remaining) {
+    if (*remaining == 0) { return 42; }
+    *remaining = *remaining - 1;
+    return descend(remaining);
+}
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    dst[0] = 7;
+    if (src[0] >= 3) {
+        i32 count = 507 + cast<i32>(src[0]);
+        return descend(&mut count);
+    }
+    i32 value = 40;
+    if (src[0] == 1) { value = 2147483647; }
+    auto shared = &value;
+    auto alias = shared;
+    i32 added = plus(alias);
+    auto exclusive = &mut value;
+    *exclusive = added;
+    advance(exclusive, 1);
+    auto final = &value;
+    auto read = fn[final]() -> i32 { return *final; };
+    #check(src[0] != 2);
+    dst[0] = cast<u8>(read());
+    return value;
+}
+"""
+
+
+def local_budget(frames):
+    # Overflow happens in plus, before advance. The recursive path
+    # forwards the same exclusive loan through 511 checked activations.
+    return """
+int test_runner(void) {
+    const uint8_t tags[] = {0,1,2,3,4,0};
+    const int traps[] = {0,1,3,0,11,0};
+    for (unsigned i = 0; i < 6; ++i) {
+        size_t needed = ROOT + (tags[i] >= 3 ? RECURSE : tags[i] == 1 ? PLUS : ADVANCE);
+        for (size_t n = needed - 1; n <= needed; ++n) {
+            int32_t result = -5;
+            uint8_t dst = 17;
+            scratch[n] = 123456;
+            int trap = checked_run(scratch,n,tags+i,1,&dst,1,&result);
+            CHECK(trap == (n < needed ? 7 : traps[i]));
+            CHECK(dst == (trap ? 17 : tags[i] == 3 ? 7 : 42));
+            CHECK(result == (trap ? -5 : 42));
+            CHECK(scratch[n] == 123456);
+        }
+    }
+    uint8_t byte = 0;
+    int32_t result = -5;
+    CHECK(checked_run(scratch,CELLS,&byte,1,&byte,1,&result) == 7);
+    CHECK(byte == 0 && result == -5);
+    return 0;
+}
+""".replace("ROOT", str(2+frames["transform_main"])).replace(
+        "RECURSE", str(511*frames["descend"])).replace("PLUS", str(frames["plus"])).replace(
+        "ADVANCE", str(frames["advance"]))
+
+
+SCALAR_LOANS = """module mixed;
+enum State { Idle, Ready };
+void publish(mut bool* flag, mut State* state) {
+    *flag = true;
+    *state = State.Ready;
+}
+i32 main() {
+    bool ok = false;
+    State status = State.Idle;
+    publish(&mut ok, &mut status);
+    auto valid = &ok;
+    auto ready = &status;
+    #check(*valid && *ready == State.Ready);
+    i32 value = 41;
+    auto p = &value;
+    return *p + 1;
+}
+"""
+
+
 TAGGED_ARRAYS = """module parray;
 struct Head { i32 count; };
 struct Row { Head head; u8[3] bytes; };
@@ -1541,7 +1623,8 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
     for arm in (False, True):
         caller(tmp, tests, arm, symbol)
         if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed",
-                                            "nested", "parray", "dispatch", "grid", "capture", "borrow", "shift", "fill"):
+                                            "nested", "parray", "dispatch", "grid", "capture", "borrow",
+                                            "shift", "fill", "local"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -1683,6 +1766,8 @@ def reject(stream):
     reader = "i32 bytes_main(slice<u8> b){return 0;}"
     main = "i32 main(){return 0;}"
     for text in (reader+entry, reader+main, main+reader, main+entry,
+                 "i32 bytes_main(i32* a){return *a;}",
+                 "i32 transform_main(slice<u8> a, mut i32* b){return *b;}",
                  "async "+main, "i32 main(i32 x){return x;}", "u32 main(){return 0;}",
                  "i32 main<T>(){return 0;}", "i32 main(){auto p=alloc(1);free(p);return 0;}",
                  reader.replace("u8", "i8"), reader.replace("u8", "i32"),
@@ -1743,6 +1828,21 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
     # Unsupported representations, bad shapes and conflicting loans
     # must fail before either object stream can publish any LLVM text.
     for code, function in (
+        ("E0500", "i32 f(){i32 x=1;auto p=&x;x=9;return *p;}"),
+        ("E0500", "i32 f(){i32 x=1;auto p=&mut x;i32 n=x;*p=n;return n;}"),
+        ("E0500", "i32 f(){const i32 x=1;auto p=&mut x;return *p;}"),
+        ("E0500", "i32 f(){i32 x=1;auto p=&mut x;auto q=p;return *q;}"),
+        ("E0500", "i32 f(){i32 x=1;auto p=&x;auto g=fn[p]()->i32{return *p;};x=9;return g();}"),
+        ("E0500", "i32 f(){i32 x=1;auto p=&mut x;auto g=fn[p]()->i32{return *p;};return g();}"),
+        ("E0500", "i32* f(){i32 x=41;return &x;}"),
+        ("E0500", "void both(mut i32* a, mut i32* b){}i32 f(){i32 x=1;both(&mut x,&mut x);return x;}"),
+        ("E0500", "i32 get(i32* a, mut i32* b){return *a+*b;}i32 f(){i32 x=1;return get(&x,&mut x);}"),
+        ("E0400", "i32 f(){i32 x=1;auto p=&x;*p=9;return x;}"),
+        ("E0400", "i32 f(){i32 x=1;auto p=&x;return cast<i32>(p);}"),
+        ("E0700", "i32 f(){auto x=[1,2];auto p=&x[0];return *p;}"),
+        ("E0700", "struct S{ i32 v; };i32 f(){auto x=S{v:1};auto p=&x.v;return *p;}"),
+        ("E0700", "i32 f(){auto x=[1,2];auto p=&x;return (*p)[0];}"),
+        ("E0700", "i32 f(){i32 x=1;auto p=&x;auto q=&*p;return *q;}"),
         ("E0400", "i32 f(){return parallel_map(1);}"),
         ("E0301", "type F=f32;i32 f(){return missing;}"),
         ("E0500", "i32 f(){i32 n=4;auto op=fn[&n](i32 x)->i32{return x+n;};n=9;return op(2);}"),
@@ -1851,6 +1951,8 @@ def main():
         tmp = Path(folder)
         local_graph(tmp, args.stream)
         entry_helpers(tmp, args)
+        probe(tmp, args, "local", LOCAL_LOANS, local_budget)
+        probe(tmp, args, "mixed", SCALAR_LOANS, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "capture", CAPTURE, capture_budget)
         probe(tmp, args, "borrow", BORROW, borrow_budget)
         probe(tmp, args, "borrowed", (ROOT/"examples/borrowed.c100").read_text(),
