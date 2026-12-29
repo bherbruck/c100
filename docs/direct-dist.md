@@ -1876,9 +1876,9 @@ bound if the new graph still satisfies all callers and conversions.
 Without an explicit bound, the inferred effects must match exactly.
 A byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
 can reuse unchanged bodies when all signatures match. In a mixed module
-the file engines can reuse byte-identical bodies over integers,
-Booleans and flat records of those types. Eligible bodies have no
-contracts. Records must be nonempty and use one cell per declared
+the file engines can reuse byte-identical bodies over scalar integers,
+Booleans, `f32` and `f64`, and flat records of integers and Booleans.
+Eligible bodies have no contracts. Records must be nonempty and use one cell per declared
 field. Whole-value copies, direct calls, constructors and field reads
 are eligible. A field write, nested record, array or floating-point
 field requires a fresh check. Command arguments and results remain
@@ -3574,8 +3574,9 @@ the graph again and verifies the current lock. For a single module the
 checker indexes top-level names while reading declarations. It walks
 local bindings first and compares exact names on hash collisions.
 
-An interpreted watch of a single module can reuse unchanged integer and
-Boolean bodies from the last successful revision. In mixed modules,
+An interpreted watch of a single module can reuse unchanged scalar
+bodies from the last successful revision, including
+[checked floating-point literals](seed-live-native.md). In mixed modules,
 the compiler compares the tokens of each declaration prefix in order.
 If whitespace or comments change, the single-file path compares fresh
 lexical boundaries and spelling in both images. A cached body still

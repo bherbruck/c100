@@ -182,10 +182,79 @@ FloatOp select(f64 x){
     print("Exact f32/f64 live arguments, traps, patching and rollback passed")
 
 
+def floating_relocation(exe, source, tools):
+    """A moved decimal, signed zero or contextual integer keeps every limb."""
+    text = """module exact;
+i32 pad(){return 1;}
+f32 small(){return -0.0;}
+const f64 NEXT_UP=1.0000000000000002;
+f64 wide(){return NEXT_UP;}
+f64 integral(){return 42;}
+f32 tiny(){return 1.401298464324817e-45;}
+f64 scaled(f64 x){f64 a=x+2.0;return a*0.5;}
+i32 trap(){return cast<i32>(1e400);}
+i32 main(){return cast<i32>(integral());}
+"""
+    vm = [exe, "--live", source]
+    fast = native(exe, source, tools)
+    checks = [("small --bits", "80000000"), ("wide --bits", "3ff0000000000001"),
+              ("integral --bits", "4045000000000000"), ("tiny --bits", "00000001"),
+              ("scaled --bits 4000000000000000", "4000000000000000")]
+    for argv in (vm, fast):
+        source.write_text(text)
+        with loan_session(argv) as ask:
+            handle = ask("handle wide")["handle"]
+            # Keep or change token and instruction counts separately.
+            # A shift beyond 4095 also exercises the per-cell fallback.
+            for rev, expr in enumerate(("1+1", "(1)", " 1 ", "1+2+3", "1", "1", "1", "1", "1"), 1):
+                current = text.replace("return 1;", f"return {expr};")
+                if rev == 6:
+                    current = current.replace("return 1;", "{}"*2048 + "return 1;")
+                if rev == 8:
+                    current = current.replace("return 1;", "i32 n=0;" + "n=n+1;"*200 + "return n;")
+                source.write_text(current)
+                update = ask(f"reload {rev}")
+                assert update["ok"] and update["revision"] == rev+1, update
+                assert update["semantic_checked"] == 1 and update["semantic_reused"] == 7, update
+                if argv == fast:
+                    assert update["native_emitted"] == 1 and update["native_reused"] == 7, update
+                for call, bits in checks:
+                    answer = ask("call " + call)
+                    assert answer.get("result_bits") == bits, (rev, call, answer)
+                trap = ask("call trap")
+                assert trap["trap"] == "T0009" and current[trap["start"]:trap["end"]] == "cast<i32>(1e400)", trap
+                assert ask("call main")["value"] == 42
+                # Fail after other functions were reused. The handle and
+                # the old payload must still refer to the committed image.
+                source.write_text(current.replace("return NEXT_UP", "return missing"))
+                rejected = ask(f"reload {rev+1}")
+                assert not rejected["ok"] and rejected["revision"] == rev+1, rejected
+                assert ask(f"call {handle} --bits")["result_bits"] == "3ff0000000000001"
+            # A resource rejection cannot expose partially restored code.
+            oversized = text.replace("return 1;", "i32 n=0;" + "n=n+1;"*1024 + "return n;")
+            source.write_text(oversized)
+            refused = ask(f"reload {rev+1}")
+            assert not refused["ok"] and refused["revision"] == rev+1, refused
+            issue = refused["diagnostics"][0]
+            assert (issue["code"], issue["resource"], issue["limit"]) == (
+                "E0200", "temporary-slots-per-function", 1024), issue
+            assert ask("call small --bits")["result_bits"] == "80000000"
+
+        # Even an unused pointer parameter prevents a scalar cache hit.
+        pointer = text.replace("i32 pad()", "i32 pad(f32* p)")
+        source.write_text(pointer)
+        with loan_session(argv) as ask:
+            source.write_text(pointer.replace("return 1;", "return 2;"))
+            update = ask("reload 1")
+            assert update["ok"] and update["semantic_checked"] == 8, update
+            assert ask("call main")["value"] == 42
+
+
 def floating(exe, source, tools):
     """Cross-check rounded cells, ordinary traps and the scalar packet."""
     from test_seed_float_native import fixtures
     floating_calls(exe, source, tools)
+    floating_relocation(exe, source, tools)
 
     args = native(exe, source, tools)
     vm = [exe, "--live", source]
@@ -241,7 +310,8 @@ quit
             source.write_text(simple.replace("n+1", "n+2+4"))
             out, err = proc.communicate("reload 1\ncall read\nquit\n", timeout=15)
             edit, result = map(json.loads, out.splitlines())
-            assert not err and proc.returncode == 0 and edit["semantic_checked"] == 3
+            assert not err and proc.returncode == 0
+            assert edit["semantic_checked"] == 1 and edit["semantic_reused"] == 2, edit
             if command_line == args:
                 assert edit["native_reused"] == 2
             assert result["value"] == 42

@@ -11350,8 +11350,9 @@ i32 vmHere() { return io_get(VM_OP,0)+1; }
 void vmObserve(i32 op,i32 t) {
     // A local inferred with auto may hold a function even without a fn token.
     // Never reuse its body using the scalar relocation rules.
-    // A float can also be written with an integer literal. Its checked
-    // payload lives on three extra token banks outside liveReuse.
+    // A float can also be written with an integer literal. Keep it
+    // out of the simple graph path. Mixed bodies validate typed sites
+    // and restore all three payload limbs before publication.
     if (((op > VM_DONE && op < VM_GUARD) ||
          (op == VM_LITERAL && floatType(valueType(t)))) && liveMode()) {
         set(VM_FRAME,LIVE_SIMPLE,0);
@@ -12535,10 +12536,14 @@ const i32 LIVE_MIXED = 66996;
 // Reusing this index never substitutes for a fresh proof.
 const i32 LIVE_QUOTIENT = 66987;
 
+bool liveFloatName(i32 t) {
+    return kind(t)==ID && finish(t)-start(t)==3 && floatName(t)!=0;
+}
+
 // A scalar-looking function can still borrow a parameter, even when
 // its body never dereferences it. Distinguish this '*' from multiply.
 bool livePointerStar(i32 t) {
-    return t>1 && (integerWidth(kind(t-1))!=0 || kind(t-1)==BOOL);
+    return t>1 && (integerWidth(kind(t-1))!=0 || kind(t-1)==BOOL || liveFloatName(t-1));
 }
 
 bool liveScalarToken(i32 t) {
@@ -12573,11 +12578,15 @@ bool liveMixed(i32 t,i32 stop) {
 
 bool liveInteger(i32 k) { return k==BOOL || integerWidth(k)!=0; }
 
+bool liveNumeric(i32 ty,bool extended) {
+    return liveInteger(ty) || (extended && floatType(ty));
+}
+
 // The mixed cache can retain whole-value copies of nonempty records
 // with integer or Boolean fields. Their declarations are rechecked and
 // mapped by declaration identity. Never classify them by cell count.
 bool liveCellType(i32 ty,bool records) {
-    if (liveInteger(ty)) { return true; }
+    if (liveNumeric(ty,records)) { return true; }
     if (!records || !recordType(ty) || declarationOnly(ty)) { return false; }
     i32 field=io_get(ARITY,ty-STRUCT_BASE);
     if (field==0) { return false; }
@@ -12632,7 +12641,7 @@ bool liveValueBody(i32 s,bool records) {
         if (records && k==RECORD) {
             if (!liveCellType(valueType(t),true)) { return false; }
         } else {
-            if (!(records && (k==46 || k==58)) && !liveScalarToken(t)) { return false; }
+            if (!(records && (k==46 || k==58 || k==DECIMAL)) && !liveScalarToken(t)) { return false; }
         }
         t=t+1;
     }
@@ -12649,7 +12658,7 @@ bool liveValueBody(i32 s,bool records) {
         if (op==VM_LOAD || op==VM_STORE) {
             if (!liveCellType(valueType(site),records)) { return false; }
         } else {
-            if (op>=VM_LITERAL && op<=VM_BINARY && !liveInteger(valueType(site))) { return false; }
+            if (op>=VM_LITERAL && op<=VM_BINARY && !liveNumeric(valueType(site),records)) { return false; }
         }
         if (op==VM_CALL) {
             if (valueType(site)!=VOID && !liveCellType(valueType(site),records)) { return false; }
@@ -12669,8 +12678,10 @@ bool liveValueBody(i32 s,bool records) {
                 if (arg!=0) { return false; }
             }
         }
-        if (op==VM_BINARY && !liveInteger(valueType(io_get(LEFT,site)))) { return false; }
-        if (op==VM_UNARY && kind(site)==CAST && !liveInteger(valueType(io_get(RIGHT,site)))) { return false; }
+        if (op==VM_LITERAL && floatType(valueType(site)) &&
+            kind(site)!=ID && !floatLeaf(site)) { return false; }
+        if (op==VM_BINARY && !liveNumeric(valueType(io_get(LEFT,site)),records)) { return false; }
+        if (op==VM_UNARY && kind(site)==CAST && !liveNumeric(valueType(io_get(RIGHT,site)),records)) { return false; }
         pc=pc+1;
     }
     return true;
@@ -12698,6 +12709,9 @@ bool liveScalarGraph() {
 bool liveSimple(i32 t,i32 stop) {
     while (t<stop && kind(t) != 0) {
         if (!liveScalarToken(t)) { return false; }
+        // Contextual float names, even without a decimal token, use
+        // the typed mixed classifier. This does not change binding.
+        if (liveFloatName(t)) { return false; }
         t = t+1;
     }
     return true;
@@ -13040,6 +13054,17 @@ void liveBodyTokens(i32 open,i32 last,i32 tokens,i32 bytes) {
     }
 }
 
+// Only a checked numeric leaf owns these three limbs. In particular,
+// do not copy VM_ADDR at a load site or at an ID naming a constant.
+// A negative literal uses the minus token, distinguished from a unary
+// operation by its two empty child slots. Preserve even negative zero.
+void liveLiteralBits(i32 site,i32 t) {
+    set(VM_ADDR,t,liveOld(VM_ADDR,site));
+    set(VM_END,t,liveOld(VM_END,site));
+    set(VM_SIZE,t,liveOld(VM_SIZE,site));
+    if (kind(t)==45) { set(LEFT,t,0); set(RIGHT,t,0); }
+}
+
 // A reused body has the same tokens but may start at a different byte,
 // token or instruction. Copy only the metadata the VM consumes.
 // Branches are instruction-relative here, while calls name declarations.
@@ -13084,7 +13109,10 @@ bool liveReuse(i32 s) {
                 i32 targetSite=site+tokens;
                 i32 targetType=liveOld(VALUE,site);
                 set(VALUE,targetSite,targetType);
-                if (op==VM_LITERAL && floatType(targetType)) { vmObserve(op,targetSite); }
+                if (op==VM_LITERAL && floatType(targetType)) {
+                    liveLiteralBits(site,targetSite);
+                    vmObserve(op,targetSite);
+                }
                 if (tokens!=0) { set(VM_SITE,dst,targetSite); }
                 pc=pc+1;
                 continue;
@@ -13116,6 +13144,7 @@ bool liveReuse(i32 s) {
             i32 ty=liveOld(VALUE,site);
             if (moveRecords) { ty=liveMovedType(ty,t); }
             set(VALUE,t,ty);
+            if (op==VM_LITERAL && floatType(ty) && kind(t)!=ID) { liveLiteralBits(site,t); }
         }
         if (op==VM_EXTRACT) {
             // A literal root has no instruction of its own. Its syntax
@@ -13134,7 +13163,7 @@ bool liveReuse(i32 s) {
             set(RIGHT,t,field);
             if (arg!=vmField(t)) { reject(700,s); }
         }
-        // Preserve integer operand type lookups
+        // Preserve numeric operand type lookups
         // for binary operations and casts. Literal minus has no children.
         if (op==VM_BINARY) { set(LEFT,t,liveOld(LEFT,site)+tokens); }
         if (op==VM_LITERAL && kind(t)==ID) {
@@ -29981,7 +30010,7 @@ void functionBody(i32 s, i32 k, i32 count) {
     if (irMode()) { irEnd(k); }
     if (interpreting()) { vmEmit(VM_RETURN,s,s); }
     if (liveMode() && io_get(VM_FRAME,LIVE_MIXED)!=0 && kind(s)==ID && !liveValueBody(s,false)) {
-        // Use a negative marker for record copies and projections.
+        // Use a negative marker for record copies, projections and IEEE cells.
         // nativePlan permits only positive scalar markers to preserve
         // the dispatch group across an edit to the marked body.
         i32 marker=0;
