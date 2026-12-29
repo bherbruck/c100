@@ -448,7 +448,7 @@ def specialized_types(exe, stream, folder, level, tools):
         header + issue + b"T%0 join handle!\n",
         header + issue + b"Ti32 %0\n",
         header + issue + b"Tvoid void\n", header + issue + b"Tvoidx bool\n",
-        header + issue + b"Ti32 void!\n", header + issue + b"R73\n", header + issue + b"R034\n",
+        header + issue + b"Ti32 void!\n", header + issue + b"R77\n", header + issue + b"R034\n",
         b"E0301 at [0,0)\nR1\n", b"E0301 at [0,1)\nR1\n",
         header + b"E0301 at [100,100)\nR1\n",
         header + b"E0100 at [120,124)\nR22\n", header + b"E0100 at [120,124)\nR01\n",
@@ -1208,6 +1208,13 @@ def diagnostic_details(launch, folder, reference=False):
         ("struct Row{i32 free;u8 free;};", "E0302", "u8 free;", "Duplicate name 'free'"),
         ("const i32 input=1; void f(i32 /* λ */ input){}", "E0302", "i32 /* λ */ input",
          "Name 'input' is reserved or already visible"),
+        ("type Empty=u8[0];", "E0400", "u8[0]", "Array length must be positive"),
+        ("type Big=u8[1152921504606846976];", "E0400", "u8[1152921504606846976]",
+         "Array size overflows target address space"),
+        ("pub struct Big{u8[1152921504606846975] a;u8 b;};", "E0400",
+         "pub struct Big{u8[1152921504606846975] a;u8 b;};", "Record size overflows target address space"),
+        ("type Big=Option<u8[1152921504606846975]>;", "E0400", "Option<u8[1152921504606846975]>",
+         "Tagged value overflows target address space"),
         ("type main=i32;", "E0400", "type main=i32;", "Expected i32 main() with no arguments"),
         ("i32 f(){return;}", "E0400", "return;", "Return value required"),
         ("void f(){return Some(missing);}", "E0400", "Some(missing)", "Expected an Option or Result type for 'Some'"),
@@ -1364,8 +1371,8 @@ def diagnostic_details(launch, folder, reference=False):
                 expected = f"{code} at [{start},{start+len(token.encode())})\n".encode()
                 raw = subprocess.run([launch[-1], "--check"], input=text.encode(), capture_output=True, timeout=10)
                 assert raw.returncode == 1 and not raw.stdout and raw.stderr == expected, raw
-            c.change(uri, 100, source + "i32 f(){return 1;}")
-            assert not c.diagnostics(uri, 100)
+            c.change(uri, version + 1, source + "i32 f(){return 1;}")
+            assert not c.diagnostics(uri, version + 1)
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -1528,6 +1535,8 @@ def qualified_reports(launch, folder):
 def dependency_details(launch, folder, reference=False):
     """Compare transitive push and pull reports with a fixed root buffer."""
     cases = [
+        ("type A=Result<T,u8[16385]>[2];struct T{u8[1152921504606846974] a;};pub i32 get(){return 1;}",
+         "E0400", "Result<T,u8[16385]>[2]", "Array size overflows target address space"),
         ("struct R{fn(i32 n)->i32 #requires(n>missing) run;};pub i32 get(){return 1;}",
          "E0301", "missing", "Unknown name 'missing'"),
         ("type F=fn(i32 free,u32 /* λ */ free)->i32;pub i32 get(){return 1;}",

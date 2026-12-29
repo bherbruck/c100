@@ -153,8 +153,10 @@ exercise records through 8,177 logical cells and 1,023 storage words.
 A record with `u64[584]` and `u8[3512]` fields reaches both limits.
 Replacing one byte with another `u64` keeps the logical size but
 requires 1,024 words. Its declaration compiles and a value fails with
-`E0200`. Record and tag layouts beyond the target address range fail
-with `E0400`.
+`E0200`. A zero length or an array, record or tagged value beyond the
+target address range fails with `E0400`. The JSON checker and editor
+identify which layout failed and report the complete offending type
+or record declaration, including a public record's `pub` modifier.
 
 ## Owned values and loans
 

@@ -641,7 +641,7 @@ i32 main(){
                               rule+b"R1", rule+b"R-1\n", rule+b"R1\"\n", header+b"R1\n",
                               wrong_type.split(b"\n")[0]+b"\nR27\n", b"1E0701 at [0,1)\nR5\n",
                               b"1E0400 at [0,1)\nR32\n", b"1E0400 at [0,1)\nTi32 bool\n",
-                              b"1E0400 at [0,1)\nR73\n", b"1E0400 at [0,1)\nR034\n",
+                              b"1E0400 at [0,1)\nR77\n", b"1E0400 at [0,1)\nR034\n",
                               b"1E0400 at [0,1)\nTi32 cold task!\n",
                               b"1E0400 at [0,1)\nTi32 join hand\n",
                               b"1E0400 at [0,1)\nTjoin handle i32\n",
