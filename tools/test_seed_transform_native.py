@@ -2185,11 +2185,17 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             ir = project_ir(args.stream, mode+"-project", src)
         else:
             ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
+        # Check the transfer latch separately. Its hint must never
+        # satisfy the assertion on checked application loops below.
+        latch = b"  br i1 %loop, label %blocks, label %tail"
+        suffix = b"" if arm else b", !llvm.loop !24"
+        assert ir.count(latch) == 1 and latch + suffix + b"\n" in ir
         if name in ("products", "kernels", "combined", "split"):
             assert ir.count(b"icmp ult i128") == 2
             # Alignment is only a target-specific hint. Keep the original
             # scalar checked path and its full i128 range proofs above.
-            assert (b", !llvm.loop !24" in ir) == (not arm)
+            application = ir.split(b"define internal void @stage(", 1)[0]
+            assert (b", !llvm.loop !24" in application) == (not arm)
             assert b'!25 = !{!"llvm.loop.align", i32 32}' in ir
         if name == "staging":
             assert ir.count(b"call i32 @llvm.vector.reduce.add.v16i32") == 1
