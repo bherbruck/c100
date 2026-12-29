@@ -225,6 +225,41 @@ def tamper():
         assert cert.read_bytes() == evidence
 
 
+def tie_domain():
+    """Optional count of two-tie candidates across all admitted boxes.
+
+    For given A,B, the product candidate is fixed. Partition C by
+    the first power of two in the last sum binade. Over such a group
+    a candidate passes the addend limit above one integer threshold.
+    The count concerns this construction, not tightness of other boxes.
+    """
+    for t, expected_count in ((24, 998889037), (53, 1000000000)):
+        count = 0
+        for a in range(1,1001):
+            left = t//2 + 1 - a.bit_length()
+            for b in range(1,1001):
+                product = a*b
+                p = t+1-(product-1).bit_length()
+                right = p-left
+                lower = ((a << left)-1)*((b << right)-1)-1
+                if lower < (1 << t):
+                    continue
+                first = 1
+                while first <= 1000:
+                    top = (product+first-1).bit_length()-1
+                    last = min(1000,(2 << top)-product)
+                    # In units of the product half-gap the lower word
+                    # must be even on both grids. For the second tie
+                    # we need C >= 2^top - lower/2^p + 2^(top-t).
+                    jump = 1 << (top+p-t)
+                    if lower % (4*jump) == 0:
+                        required = ((1 << (top+p))-lower+jump+(1 << p)-1) >> p
+                        count += max(0,last-max(first,required)+1)
+                    first = last+1
+        assert count == expected_count, (t,count)
+        print(f"precision {t}: {count} of 1000000000 boxes admit this two-tie construction")
+
+
 def failures():
     prior = b"protected"
     cert.write_bytes(prior)
@@ -257,12 +292,40 @@ def failures():
                 assert cert.read_bytes() == prior
                 timeout = request("prove", src, "--timeout", "0", status=1)
                 assert timeout["timeout"] and "witness" not in timeout
-            # A narrower interval may fail to prove a bound even when the
-            # fixed counterexample search finds no violation.
-            src.write_text(program(fmt, rounds, (1, 1, 2), (1, 1 << (fmt.f + 1))))
-            unknown = issue(status=1)
-            assert unknown["certificate"] == "unknown" and "witness" not in unknown
-            assert cert.read_bytes() == prior
+            # Exercise both sides of an exact join, the largest
+            # alignment and binary32 fallback cases. Replay both
+            # the strict violation and the same trace at equality.
+            for box in ((1, 1, 1), (1, 1, 1000), (8, 7, 7), (8, 7, 8),
+                        (8, 7, 9), (512, 512, 1), (765, 685, 263),
+                        (769, 768, 1), (3, 683, 1), (4, 775, 997)):
+                error, _ = expected(fmt, rounds, box)
+                fallback = rounds == 2 and fmt.width == 32 and box in (
+                    (512, 512, 1), (3, 683, 1), (4, 775, 997))
+                attained = expected(fmt, 1, box)[0] if fallback else error
+                n = (attained * MAX) // 1
+                src.write_text(program(fmt, rounds, box, (n, MAX)))
+                failure = issue(status=1)
+                assert failure["certificate"] == "refuted" and cert.read_bytes() == prior
+                args = list(map(int, failure["witness"]["args"]))
+                assert args[:7] == [fmt.width, rounds, *box, n, MAX]
+                x, y, z, mid, out = args[7:]
+                a, b, c = map(fmt.real, (x, y, z))
+                assert all(abs(v) <= cap for v, cap in zip((a, b, c), box))
+                assert (mid, out) == ((0, fmt.fma(x, y, z)) if rounds == 1 else
+                                      (fmt.mul(x, y), fmt.add(fmt.mul(x, y), z)))
+                assert abs(a*b+c-fmt.real(out)) == attained > Q(n, MAX)
+                assert evaluate("replay_multiply_add", *args) == 1
+                args[5:7] = [attained.numerator, attained.denominator]
+                assert evaluate("replay_multiply_add", *args) == 0
+                for field in (10, 11):
+                    forged = args[:]
+                    forged[field] ^= 1
+                    assert evaluate("replay_multiply_add", *forged) == -2
+                if fallback:
+                    src.write_text(program(fmt, rounds, box, tuple(args[5:7])))
+                    unknown = issue(status=1)
+                    assert unknown["certificate"] == "unknown" and "witness" not in unknown
+                    assert cert.read_bytes() == prior
 
     source = program(FORMATS[-1], 1)
     for old, new in [

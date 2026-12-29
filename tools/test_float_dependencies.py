@@ -232,7 +232,13 @@ def closed_box():
     # Expanding the sum domain by one crosses a spacing boundary.
     # The stale proof, warm cache and matching leaf must not help.
     src.write_text(narrow.replace("abs(z) <= 1.0", "abs(z) <= 2.0"))
-    assert issue(library=library, status=1)["certificate"] == "unknown"
+    failure = issue(library=library, status=1)
+    assert failure["certificate"] == "refuted" and failure["rule"] == RULE
+    witness = failure["witness"]
+    assert witness["function"] == "replay_multiply_add"
+    assert list(map(int, witness["args"][:7])) == [64, 2, 1, 1, 2, 3, cap]
+    assert run("eval", ROOT / witness["file"], witness["function"], "--root", ROOT,
+               *witness["args"]).stdout == "1\n"
     assert cert.read_bytes() == prior
     run("check", src, "--require-cert", pin, cert, status=1)
     # A checked certificate keeps the stricter runtime guards.

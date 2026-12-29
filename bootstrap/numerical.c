@@ -461,20 +461,79 @@ static bool refute(Context *c,Context *kernel,Node *fn,const ProductGoal *g,
     return true;
 }
 
-/* A failing enclosure alone proves nothing. For boxes containing 768
- * and its second successor, use a tie followed by another upward tie
- * (or zero addend for the fused operation). In smaller boxes try 1+2^-p. */
+/* Encode a positive coefficient times 2^-scale. Only bounded normal
+ * numbers occur here. Never discard a nonzero bit by conversion. */
+static uint64_t dyadic(unsigned precision,uint64_t coefficient,unsigned scale) {
+    uint64_t unit=UINT64_C(1)<<(precision-1);
+    unsigned field=(precision==53 ? 1023 : 127)+precision-1-scale;
+    if (!coefficient) return 0;
+    while (coefficient<unit) { coefficient*=2; --field; }
+    while (coefficient>=unit*2) {
+        if (coefficient%2) return 0;
+        coefficient/=2;
+        ++field;
+    }
+    return field*unit+(coefficient-unit);
+}
+
+/* Last interior binade of [0,radius] has half-gap 2^-scale. */
+static unsigned half_scale(unsigned precision,unsigned radius) {
+    return radius==1 ? precision+1 : precision-binade(radius-1);
+}
+
+/* Propose a lower-even tie at or above the first point of the largest
+ * sum binade. With two roundings, try to make the first error point
+ * the same way. If this cannot be done, the exact endpoint product
+ * still supplies a final tie. Every word and the strict violation are
+ * checked by the independent integer evaluator before publication. */
+static bool sum_tie(const ProductGoal *g,uint64_t *words) {
+    unsigned t=g->width==64 ? 53 : 24;
+    unsigned a=g->limit[0],b=g->limit[1],c=g->limit[2];
+    unsigned p=half_scale(t,a*b),s=half_scale(t,a*b+c);
+    uint64_t first=UINT64_C(1)<<t;
+    uint64_t x=a,y=b,product=(uint64_t)(a*b)<<s;
+    unsigned u=0,v=0;
+    if (g->operation!=NUM_FUSED) {
+        /* (A*2^u-1)(B*2^v-1) fits in 54 bits since u+v=p and
+         * A*B*2^p <= 2^(t+1). Each scale is in [2,28]. */
+        unsigned left=t/2-binade(a),right=p-left;
+        uint64_t l=((uint64_t)a<<left)-1,r=((uint64_t)b<<right)-1;
+        uint64_t lower=l*r-1,alignment=UINT64_C(1)<<(p-s);
+        if (lower>=first && lower%(4*alignment)==0 &&
+            lower/alignment+((uint64_t)c<<s)>first) {
+            x=l;
+            y=r;
+            u=left;
+            v=right;
+            product=lower/alignment;
+        }
+    }
+    uint64_t result=product>first ? product : first;
+    words[0]=dyadic(t,x,u);
+    words[1]=dyadic(t,y,v);
+    words[2]=dyadic(t,result-product+1,s);
+    words[3]=g->operation==NUM_FUSED ? 0 : dyadic(t,product,s);
+    words[4]=dyadic(t,result,s);
+    return words[0] && words[1] && words[2] && words[4] &&
+           (g->operation==NUM_FUSED || words[3]);
+}
+
 static int refute_sum(Context *c,Context *kernel,Node *fn,const ProductGoal *g,
                       clock_t start,long timeout) {
     bool wide=g->width==64, separate=g->operation!=NUM_FUSED;
-    bool large=g->limit[0]>=768 && g->limit[1]>=769;
-    uint64_t one=wide ? UINT64_C(0x3ff0000000000000) : 0x3f800000;
-    uint64_t x=large ? (wide ? UINT64_C(4649966615260037120) : 1145044992) : one;
-    uint64_t rounded=large ? (wide ? UINT64_C(4693313761673478146) : 1225785346) : one;
-    uint64_t z=wide ? UINT64_C(0x3ca0000000000000) : 0x33800000;
-    if (large) z=separate ? (wide ? UINT64_C(13677432068324196352) : 3170893824u) : 0;
     uint64_t args[]={g->width,separate?2:1,g->limit[0],g->limit[1],g->limit[2],
-                     g->numerator,g->denominator,x,large?x+2:x,z,separate?rounded:0,rounded};
+                     g->numerator,g->denominator,0,0,0,0,0};
+    if (g->limit[0]>=768 && g->limit[1]>=769) {
+        /* Preserve the original upward tie at 768 and its second
+         * successor, with a negative half-gap for a second rounding. */
+        args[7]=wide ? UINT64_C(4649966615260037120) : 1145044992;
+        args[8]=args[7]+2;
+        args[11]=wide ? UINT64_C(4693313761673478146) : 1225785346;
+        if (separate) {
+            args[9]=wide ? UINT64_C(13677432068324196352) : 3170893824u;
+            args[10]=args[11];
+        }
+    } else if (!sum_tie(g,args+7)) return 0;
     int rc=query(kernel,"replay_multiply_add",args,12);
     if (expired(start,timeout) || rc<0 || !current(kernel->modules)) return -1;
     if (rc==1) witness(c,fn,g->call ? "ieee-product-add-v1" :
