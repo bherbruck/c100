@@ -182,6 +182,35 @@ the workload generator. Without `--threads`, the original three-policy run
 keeps its explicit width-one serial source.
 
 The harness checks the same results for all four policies under fast and full
-O2. The first call and subsequent calls are timed separately. Threads start
-and join on every call, so subsequent samples still include thread creation
-and teardown. The tables above predate this mode.
+O2. The first call includes lazy startup. Later calls reuse threads
+and the bounded input and staging mapping. Every timed batch still
+includes dispatch, result ordering and the join of its jobs. Process
+elapsed time includes final teardown.
+
+Use `--thread-startup` to add a fifth policy, creating and joining new
+threads on every map. The same 30 executable variants run in shuffled
+order. The tables above predate the thread policies.
+
+```sh
+taskset -c 1 python3 bench/pool.py --stream build/c100-ir --threads --thread-startup \
+  --folder build/teams --output build/teams.json --trials 3
+```
+
+### Thread startup comparison
+
+These full O2 medians in microseconds use compiler `29eb8b92`, LLVM 19.1.7
+and GNU ld 2.44 on a shared Xeon Platinum 8573C host. All workers were
+pinned to CPU 1 to measure scheduling overhead. Each executable had
+one discarded invocation and three measured invocations, giving three
+first calls and 300 warm samples per workload (60 for geometry).
+
+| Workload | First, fresh | First, reused | Warm, fresh | Warm, reused | Warm, process pool | Warm, serial |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Tiny | 1438.80 | 4780.86 | 58.58 | 6.26 | 14.05 | 0.14 |
+| Copy | 170.83 | 97.54 | 60.46 | 10.32 | 17.45 | 0.30 |
+| Geometry | 3094.34 | 6524.34 | 411.32 | 331.66 | 370.23 | 326.83 |
+
+Reuse cut warm median time by 89% for tiny, 83% for copy and 19%
+for geometry. Serial won each single-CPU comparison. First calls varied
+widely and geometry's warm p95 increased from 4.85 to 6.18 ms. This
+run leaves multicore speedup and tail latency under load open.

@@ -126,11 +126,15 @@ def native_tools():
             "llc": os.getenv("C100_LLC") or "llc", "ld": os.getenv("C100_LD") or "ld"}
 
 
-def workloads(threads):
+def workloads(threads, fresh=False):
+    if fresh and not threads:
+        raise ValueError("fresh comparison requires the identical-source thread set")
     policies = dict(POLICIES)
     if threads:
         policies["serial"] = (1, "--serial-result")
         policies["threads"] = (3, "--threads-result")
+        if fresh:
+            policies["once"] = (3, "--threads-once-result")
     for case, (_, rounds) in CASES.items():
         calls = rounds + 1
         # Use a single byte string for every backend when comparing
@@ -144,7 +148,7 @@ def workloads(threads):
 
 
 def validate_workloads(info):
-    expected = {f"{case}-{pipeline}": spec for case, _, spec in workloads(info["threads"])
+    expected = {f"{case}-{pipeline}": spec for case, _, spec in workloads(info["threads"], info["fresh"])
                 for pipeline in ("fast", "full")}
     if expected.keys() != info["cases"].keys():
         raise ValueError("missing or unexpected benchmark executable")
@@ -153,17 +157,17 @@ def validate_workloads(info):
             raise ValueError(f"source or worker policy changed for {name}")
 
 
-def build(folder, stream, threads=False):
+def build(folder, stream, threads=False, fresh=False):
     folder.mkdir(exist_ok=True, parents=True)
     info = {"compiler_sha256": digest(stream.read_bytes()),
             "source_sha256": digest((ROOT / "compiler/seed.c100").read_bytes()),
             "runner_sha256": digest(Path(__file__).read_bytes()),
             "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-            "threads": threads, "tools": {}, "cases": {}}
+            "threads": threads, "fresh": fresh, "tools": {}, "cases": {}}
     tools = native_tools()
     for tool, executable in tools.items():
         info["tools"][tool] = subprocess.check_output([executable, "--version"], text=True).splitlines()[0]
-    for case, source, spec in workloads(threads):
+    for case, source, spec in workloads(threads, fresh):
         module = subprocess.check_output([stream, spec["option"]], input=source)
         timed = instrument(module, spec["calls"])
         for pipeline in ("fast", "full"):
@@ -232,13 +236,16 @@ def main():
     parser.add_argument("--output", type=Path, help="measure built programs, write JSON timings")
     parser.add_argument("--trials", type=int, default=9)
     parser.add_argument("--threads", action="store_true", help="compare four worker policies using identical source")
+    parser.add_argument("--thread-startup", action="store_true", help="also launch a fresh thread team per map")
     args = parser.parse_args()
     if not (args.stream or args.output) or args.trials < 1:
         parser.error("provide --stream or --output, and positive trials")
+    if args.thread_startup and not args.threads:
+        parser.error("--thread-startup requires --threads")
     if args.threads and not args.stream:
         parser.error("--threads requires --stream when building the program set")
     if args.stream:
-        build(args.folder, args.stream.resolve(), args.threads)
+        build(args.folder, args.stream.resolve(), args.threads, args.thread_startup)
     if args.output:
         measure(args.folder, args.output, args.trials)
 
