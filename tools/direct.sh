@@ -36,8 +36,8 @@ help_text() {
         'c100 self-rebuild --verify | -o NEW_DIR (insert --opt 2 before either option for full compiler optimization)' \
         'c100 lsp [ROOT] | lsp --project DIR [--locked PINS]' \
         'c100 test --examples' \
-        'c100 test [--lint | --opt 0|2]' \
-        'c100 test --manifest FILE [--lint | --opt 0|2]' \
+        'c100 test [--lint | --opt 0|2 | --all-backends]' \
+        'c100 test --manifest FILE [--lint | --opt 0|2 | --all-backends]' \
         'c100 test [--root DIR] [--opt 0|2] [--async NAME [--input-hex HEX]] [--] FILE ...' \
         'c100 fuzz --project DIR NAME [--runs N] [--seed N] [--fuel N] [--locked DIR]' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
@@ -527,11 +527,11 @@ EOF
         source=$base/main.c100
         if [ "$project" = 62 ]; then entries=project; fi ;;
 
-    132|133|134|238)
+    132|133|134|238|278)
         source=$bin/../tests/manifest.json
         resolve_source "$@" ;;
     234) actions=70; source=$3; resolve_source "$@" ;;
-    111|112|113|239) source=$3; resolve_source "$@" ;;
+    111|112|113|239|279) source=$3; resolve_source "$@" ;;
     210|'210 '*|135|136|137|'135 '*|'136 '*|'137 '*|119|120|121|'119 '*|'120 '*|'121 '*)
         read -r op options <<EOF
 $actions
@@ -1794,6 +1794,14 @@ case_result() {
     printf '\001' >> "$work/results"
     "$bin/c100-plan" --symbols < "$work/frame" || fail "tool failure testing $name"
 }
+case_native() {
+    lower "$1"
+    perform_link
+    status=0
+    "$work/product" < /dev/null > "$work/stdout" 2> "$work/stderr" || status=$?
+    case_result "$2" 0 >> "$work/results"
+    rm -f "$work/product" "$work/module.o"
+}
 # Retain the interpreter receipt separately so the planner can bind
 # the native decision to the same fixture before calling the backend.
 case_translation() {
@@ -1805,22 +1813,21 @@ case_translation() {
         "$want" "$bytes" "$name" > "$work/frame"
     cat "$work/observation" >> "$work/frame"
     "$bin/c100-plan" --symbols < "$work/frame" > "$work/dispatch" || fail "invalid translation for $name"
-    [ "$(wc -c < "$work/dispatch")" = 2 ] && IFS= read -r next < "$work/dispatch" ||
-        fail 'incomplete native test plan'
-    case $next in
-        C)
+    IFS= read -r next < "$work/dispatch" || fail 'incomplete native test plan'
+    # Accept only a complete plan matching the original suite action.
+    dispatch_bytes=$(wc -c < "$work/dispatch")
+    case $actions:$next:$dispatch_bytes in
+        *:C:2)
             extra=$(wc -c < "$work/module.ll")
             : > "$work/stdout"
-            case_result C "$extra" >> "$work/results"
-            return ;;
-        8) lower -O=0 ;;
-        9) lower -O=2 ;;
+            case_result C "$extra" >> "$work/results" ;;
+        112:8:2|133:8:2) case_native -O=0 N ;;
+        113:9:2|134:9:2) case_native -O=2 N ;;
+        278:89:3|279:89:3)
+            case_native -O=0 8
+            case_native -O=2 9 ;;
         *) fail 'invalid native test action' ;;
     esac
-    perform_link
-    status=0
-    "$work/product" < /dev/null > "$work/stdout" 2> "$work/stderr" || status=$?
-    case_result N 0 >> "$work/results"
 }
 manifest_suite() {
     scratch
@@ -1863,7 +1870,6 @@ manifest_suite() {
         status=0
         "$bin/c100-ir" --test-print-result < "$local_case" > "$work/module.ll" 2> "$work/stderr" || status=$?
         case_translation
-        rm -f "$work/product" "$work/module.o"
     done < "$work/list"
     manifest_current
     manifest_input Q > "$work/frame"
@@ -1886,7 +1892,7 @@ manifest_suite() {
     printf '%s\n' "$summary"
     exit "$status"
 }
-case $actions in 111|112|113|132|133|134|238|239) manifest_suite ;; esac
+case $actions in 111|112|113|132|133|134|238|239|278|279) manifest_suite ;; esac
 
 
 # The planner records argv positions, never shell words. Keep all

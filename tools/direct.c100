@@ -441,6 +441,8 @@ const i32 INSTALLED_DEBUG = 133;
 const i32 INSTALLED_OPT = 134;
 const i32 INSTALLED_LINT = 238;
 const i32 MANIFEST_LINT = 239;
+const i32 INSTALLED_MATRIX = 278;
+const i32 MANIFEST_MATRIX = 279;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -532,9 +534,11 @@ void scriptedTask(i32 task, i32 dataArg) {
 // before the zero separator for each selected entry.
 i32 testPlan(i32 end) {
     i32 flag=limit(end+1);
-    if (flag>0 && keyword(end+1,flag)==LINT) {
+    if (flag>0 && (keyword(end+1,flag)==LINT || keyword(end+1,flag)==ALL_BACKENDS)) {
         if (io_read(flag+1)!=0 || io_read(flag+2)!= -1) { return 2; }
-        send(2); send(0); send(0); send(0); send(INSTALLED_LINT);
+        send(2); send(0); send(0); send(0);
+        if (keyword(end+1,flag)==LINT) { send(INSTALLED_LINT); }
+        else { send(INSTALLED_MATRIX); }
         return io_finish();
     }
     i32 root = 0;
@@ -3321,8 +3325,12 @@ i32 manifestFiles(i32 p,i32 rows,bool installed) {
 }
 
 // One checked process observation. I is interpreter, N is native,
-// C is a translation with no executable run. An executable cannot
-// supply a compiler diagnostic, or vice versa.
+// 8 and 9 identify the two native runs of a matrix, C a translation
+// with no executable run. Executables cannot supply compiler diagnostics.
+bool caseExecutable(i32 kind) {
+    return kind==78 || kind==48+LOWER_DEBUG || kind==48+LOWER_OPT;
+}
+
 i32 caseObservation(i32 kind,i32 extra,i32 name,i32 stop) {
     i32 base=stop+2;
     i32 p=endDigits(base);
@@ -3344,7 +3352,7 @@ i32 caseObservation(i32 kind,i32 extra,i32 name,i32 stop) {
     if (io_read(end-1)!=0 || (end-p<3 && !(unexpected && end-p==2))) { return 2; }
     i32 verdict=caseVerdict(want,status,size,p,end);
     if (kind==0) { return verdict; }
-    if (extra!=0 || (kind==67 && status!=1) || (kind==78 && status==1)) { verdict=1; }
+    if (extra!=0 || (kind==67 && status!=1) || (caseExecutable(kind) && status==1)) { verdict=1; }
     put(kind); put(48+verdict);
     copyRange(name,stop+1);
     i32 written=io_number(want); put(32); written=io_number(size); put(0);
@@ -3357,7 +3365,7 @@ i32 caseObservation(i32 kind,i32 extra,i32 name,i32 stop) {
 // NUL stderr NUL. Extra counts unexpected compiler output bytes.
 i32 caseOutcome() {
     i32 kind=io_read(2);
-    if (kind!=73 && kind!=78 && kind!=67) { return 2; }
+    if (kind!=73 && !caseExecutable(kind) && kind!=67) { return 2; }
     i32 p=endDigits(3);
     i32 extra=natural(3,p);
     if (extra<0 || io_read(p)!=32) { return 2; }
@@ -3368,12 +3376,9 @@ i32 caseOutcome() {
 
 // Byte 1 marks every expected result before the worker runs. An
 // interrupted, missing, repeated, or reordered report fails closed.
-i32 caseRecord(i32 p,i32 row,bool native) {
-    if (io_read(p)!=1) { return -1; }
-    i32 kind=io_read(p+1);
-    if (native) {
-        if (kind!=67 && kind!=78) { return -1; }
-    } else { if (kind!=73) { return -1; } }
+i32 caseRecord(i32 p,i32 row,i32 kind) {
+    if (io_read(p)!=1 || io_read(p+1)!=kind) { return -1; }
+    bool native=kind!=73;
     i32 mark=io_read(p+2);
     i32 start=p+3;
     i32 end=limit(start);
@@ -3406,11 +3411,11 @@ i32 caseRecord(i32 p,i32 row,bool native) {
     return end+1;
 }
 
-// Authorize one native acceptance execution. The adapter reports the
+// Authorize one translation. The adapter reports its
 // translation status and whether IR and diagnostics are nonempty.
 // Recheck the complete interpreter receipt against the same fixture
 // before allowing code generation. The final comparison still covers
-// both observations, including a failed expectation in either lane.
+// all observations, including a failed expectation in any lane.
 //
 // NUL A action SPACE status SPACE irFlag diagnosticFlag SPACE
 // want SPACE bytes SPACE name NUL byte 1 interpreter receipt.
@@ -3418,7 +3423,8 @@ i32 caseTranslation() {
     i32 p=endDigits(2);
     i32 action=natural(2,p);
     bool debug=action==112 || action==INSTALLED_DEBUG;
-    if ((!debug && action!=113 && action!=INSTALLED_OPT) || io_read(p)!=32) { return 2; }
+    bool matrix=action==INSTALLED_MATRIX || action==MANIFEST_MATRIX;
+    if ((!matrix && !debug && action!=113 && action!=INSTALLED_OPT) || io_read(p)!=32) { return 2; }
     i32 status=io_read(p+1)-48;
     i32 ir=io_read(p+3)-48;
     i32 diagnostics=io_read(p+4)-48;
@@ -3439,33 +3445,43 @@ i32 caseTranslation() {
     remember(1,1,begin);
     remember(2,1,stop);
     remember(4,1,want);
-    p=caseRecord(stop+1,1,false);
+    p=caseRecord(stop+1,1,73);
     if (p<0 || io_read(p)!= -1 || io_get(6,1)!=bytes) { return 2; }
     // C retains the compiler result. In particular, successful
     // translation of a rejection fixture is itself a failed test.
     if (status==1 || diagnostics!=0 || want>=REJECT_CODE) { put(67); }
     else {
-        if (debug) { put(48+LOWER_DEBUG); }
-        else { put(48+LOWER_OPT); }
+        if (debug || matrix) { put(48+LOWER_DEBUG); }
+        if (!debug) { put(48+LOWER_OPT); }
     }
     put(10);
     return io_finish();
 }
 
-i32 caseSummary(i32 p,i32 rows,bool native) {
+i32 caseSummary(i32 p,i32 rows,bool native,bool matrix) {
     i32 failures=0;
     i32 row=1;
     while (row<=rows) {
         i32 begin=p;
-        p=caseRecord(p,row,false);
+        p=caseRecord(p,row,73);
         if (p<0) { return 2; }
         bool bad=io_read(begin+2)!=48;
         if (native) {
-            i32 second=p;
-            p=caseRecord(p,row,true);
-            if (p<0) { return 2; }
-            // Equal payloads also require exact diagnostic and trap spans.
-            if (p-second!=second-begin || !sameRange(begin+2,second,second+2)) { bad=true; }
+            // Rejections are compared once, at translation. Successful
+            // matrix translations require both tagged runs in plan order.
+            i32 kind=78;
+            if (matrix) { kind=48+LOWER_DEBUG; }
+            if (io_read(p+1)==67) { kind=67; }
+            i32 end=p;
+            while (true) {
+                i32 lane=p;
+                p=caseRecord(p,row,kind);
+                if (p<0) { return 2; }
+                // Equal payloads also require exact diagnostic and trap spans.
+                if (p-lane!=end-begin || !sameRange(begin+2,end,lane+2)) { bad=true; }
+                if (kind!=48+LOWER_DEBUG) { break; }
+                kind=48+LOWER_OPT;
+            }
         }
         if (bad) {
             failures=failures+1;
@@ -3521,8 +3537,9 @@ i32 manifestFrame(bool finish) {
     i32 p=endDigits(2);
     i32 action=natural(2,p);
     bool lint=action==INSTALLED_LINT || action==MANIFEST_LINT;
-    bool installed=(action>=132 && action<=134) || action==INSTALLED_LINT;
-    if ((!installed && !lint && (action<111 || action>113)) || io_read(p)!=32) { return 2; }
+    bool matrix=action==INSTALLED_MATRIX || action==MANIFEST_MATRIX;
+    bool installed=(action>=132 && action<=134) || action==INSTALLED_LINT || action==INSTALLED_MATRIX;
+    if ((!installed && !lint && !matrix && (action<111 || action>113)) || io_read(p)!=32) { return 2; }
     i32 begin=p+1;
     p=endDigits(begin);
     i32 size=natural(begin,p);
@@ -3533,7 +3550,7 @@ i32 manifestFrame(bool finish) {
     p=manifestFiles(p+size+1,rows,installed);
     if (p<0) { return 2; }
     if (finish && lint) { return lintSummary(p,rows); }
-    if (finish) { return caseSummary(p,rows,action!=111 && action!=132); }
+    if (finish) { return caseSummary(p,rows,action!=111 && action!=132,matrix); }
     if (io_read(p)!= -1) { return 2; }
     return caseList(rows);
 }
@@ -3547,9 +3564,10 @@ i32 manifestPlan(i32 start) {
         i32 flag=end+1;
         end=limit(flag);
         if (end<0) { return 2; }
-        if (keyword(flag,end)==LINT) {
+        if (keyword(flag,end)==LINT || keyword(flag,end)==ALL_BACKENDS) {
             count=4;
-            action=MANIFEST_LINT;
+            if (keyword(flag,end)==LINT) { action=MANIFEST_LINT; }
+            else { action=MANIFEST_MATRIX; }
         } else {
             if (keyword(flag,end)!=OPT || io_read(end+2)!=0) { return 2; }
             if (io_read(end+1)==48) { action=112; }
