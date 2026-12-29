@@ -137,8 +137,10 @@ below covers same-version rebuilds.
   provides 23 banks of 524,288 signed 32-bit cells. This includes the
   thirteen compiler banks in the [host ABI](ffi.md) and ten additional
   banks for the interpreter and other standalone services. Each live
-  image maps 51 MiB of virtual memory for a 4 KiB header, 46 MiB of
-  banks and the source snapshot, including a one-byte oversize probe.
+  image maps 57 MiB of virtual memory. The first 51 MiB hold a 4 KiB
+  header, 46 MiB of banks and the source snapshot, including a one-byte
+  oversize probe. The last 6 MiB hold the [original token columns](direct-dist.md#reusing-tokens-after-an-edit)
+  on eligible files. The cache never changes the token limit.
   Compiler input is limited to 4 MiB
   and translation output to 64 MiB. There is no dynamic loader,
   startup object, bundled backend, stage-zero library or implicit import.

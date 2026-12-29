@@ -110,6 +110,7 @@ i32 main(){return read();}
     live_generics(folder)
     live_generic_trivia(folder)
     live_source_words(folder)
+    live_token_edits(folder)
 
 
 CAPTURE_ROWS = """module rows;
@@ -222,6 +223,78 @@ def live_session(cli, *args):
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+def live_token_edits(folder):
+    """The prior check rewrites spans. A reload must still match a fresh scan."""
+    from test_seed_native import tool_env
+    cli = folder / "bin/c100"
+    tools = tool_env()
+    native = ["--native", tools["C100_LLC"], tools["C100_LD"]]
+    head = (b"module tokens;\n" + b"// kept prefix\n"*580 +
+            b"i32 earlier(i32 n){return (n+2)*3;}\n")
+    middle = b"i32 target(){/* short */ return 20+22;}\n"
+    tail = (b"i32 caller(){return earlier(target());}\n" +
+            b"/* kept suffix */\n"*530 + b"i32 main(){return target();}\n")
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        src = Path(tmp)/"tokens.c100"
+
+        def cold(data):
+            src.write_bytes(data)
+            run = subprocess.run([cli, "live", src], input=b"call main\nquit\n",
+                                 env={"PATH": ""}, capture_output=True, timeout=15)
+            rows = list(map(json.loads,run.stdout.splitlines()))
+            if rows[0]["ok"]:
+                return rows[1]["value"]
+            return rows[0]["diagnostics"][0]
+
+        for backend in ([], native):
+            for lane in range(8 if not backend else 1):
+                original = head + b" "*lane + middle + tail
+                src.write_bytes(original)
+                with live_session(cli, src, *backend) as ask:
+                    rev = 1
+                    value = 42
+                    for old, new in [
+                            (b"20+22", b"30-23"),
+                            (b"20+22", b"1+2+3"),
+                            (b"20+22", b"  9  "),
+                            (b"20+22", b"15/**"),
+                            (b"20+22", b"1.0e+"),
+                            (b"20+22", b"2e-12"),
+                            (b"20+22", b"true "),
+                            (b"20+22", b"20 22"),
+                            (b"20+22", b"2x+22"),
+                            (b"short", b"s\xffort"),
+                            (b"short", b"s\rort"),
+                            (b"/* short */", b"// short */"),
+                            (b"/* short */", b"/*s*/ /*s*/"),
+                            (b"return 20", b"return+20"),
+                            (b"return 20", b"return20 "),
+                            (b"20+22", b" 1+ 1"),
+                            (b"20+22", b"35+12"),
+                            (b"20+22", b"12"),
+                            (b"20+22", b"20+22")]:
+                        data = original.replace(old,new,1)
+                        expected = cold(data)
+                        result = ask(f"reload {rev}", isinstance(expected, int))
+                        if isinstance(expected, int):
+                            rev += 1
+                            value = expected
+                        else:
+                            diag = result["diagnostics"][0]
+                            for key in ("code", "start", "end"):
+                                assert diag[key] == expected[key], (old,new,result,expected)
+                        assert result["revision"] == rev
+                        assert ask("call main")["value"] == value
+                        assert ask("call caller")["value"] == (value+2)*3
+                    # Two distant edits prevent early convergence.
+                    data = original.replace(b"20+22", b"10+22").replace(b"return target();", b"return 17      ;")
+                    assert cold(data) == 17
+                    assert ask(f"reload {rev}")["revision"] == rev+1
+                    assert ask("call main")["value"] == 17
+                    assert ask("call target")["value"] == 32
+    print("Lexical reuse matched fresh scans, boundaries, spans and failed reloads")
 
 
 def live_source_words(folder):
