@@ -657,6 +657,10 @@ def mapping_faults(folder, env):
             (["mmap:1:zero", "munmap:1"], root, "MR"),
             (["mmap:2:zero", "munmap:1:zero"], child, "MPMR"),
             (["mmap:2:zero", "munmap:1"], child, "MPMR"),
+            # Successful protection of a misaligned handle must not publish a
+            # frame. Simulate every operation on the synthetic mapping.
+            (["mmap:1:odd", "mprotect:1:zero", "munmap:1:zero"], root, "MPR"),
+            (["mmap:2:odd", "mprotect:2:zero", "munmap:1"], child, "MPMPR"),
             (["mprotect:1"], root, "MPR"),
             (["mprotect:1", "munmap:1"], root, "MPR"),
             (["mmap:2"], child, "MPM"),
@@ -666,9 +670,10 @@ def mapping_faults(folder, env):
             (["munmap:2"], release, "MPMPRR"),
         ):
             args = [observer, "-qq", "-o", log, "-e", "trace=mmap,mprotect,munmap"]
+            actions = {"": "error=ENOMEM", "zero": "retval=0", "odd": "retval=8193"}
             for fault in faults:
-                call, when, *zero = fault.split(":")
-                action = "retval=0" if zero else "error=ENOMEM"
+                call, when, *value = fault.split(":")
+                action = actions[value[0] if value else ""]
                 args.extend(["-e", f"inject={call}:{action}:when={when}"])
             result = run(*args, exe, status=101 if faults else 0, env=env)
             assert result == (b"" if faults else b"42\n", trap), (faults, result)
@@ -686,10 +691,27 @@ def mapping_faults(folder, env):
                         mappings.append(addr)
                     elif re.search(r"= (?:NULL|0) \(INJECTED\)", line):
                         mappings.append("NULL")
+                    elif "= 0x2001 (INJECTED)" in line:
+                        mappings.append("0x2001")
                 elif op == "P":
                     assert line.startswith(f"mprotect({mappings[-1]}, 4096, PROT_NONE)"), line
                 else:
                     assert line.startswith(f"munmap({mappings.pop()}, 8527872)"), line
+
+    # Corrupt only the retiring child handle. Reject it before computing a
+    # release address. Simulate any unexpected munmap so a regression cannot
+    # unmap process memory during this check.
+    unit, _ = run(SEEDS[-1], "emit-llvm", src, "--async", "answer", "--print-result", env=env)
+    call = b"@fiber174(i32 0, i64 %item,"
+    assert unit.count(call) == 1
+    for level in (0, 2):
+        broken = unit.replace(call, b"@fiber174(i32 0, i64 8392704,")
+        if level and env.get("C100_OPT"):
+            broken = command([env["C100_OPT"], "-passes=default<O2>", "-S", "-"], broken)
+        _, exe = compile_module(folder, "bad-retire", broken, level, env)
+        result = run(observer, "-qq", "-o", log, "-e", "trace=munmap",
+                     "-e", "inject=munmap:error=ENOMEM", exe, status=101, env=env)
+        assert result == (b"", release) and not log.read_bytes(), (level, result, log.read_text())
 
 
 def rejection(folder, env):

@@ -156,17 +156,33 @@ only once the low guard page is inaccessible. On protection failure
 it tries to unmap that reservation exactly once. Even if cleanup fails,
 the constructor traps at its original declaration span without publishing
 a handle.
-A normal join releases the mapping once, with release failures reported
-at the runtime span `[0,0)`. A fatal trap still exits the process. Linux
-then reclaims any remaining mappings, including suspended ancestors.
 
-The assembly context switch, stack addresses and task header remain
-platform-specific templates. Follow the
+On Linux x86-64, `createFrame` and `retireFrame` in `//+fibr` own the frame
+layout and handle checks. Creation requires a nonzero entry and a
+protected, page-aligned mapping whose end fits a positive `isize`. It
+attempts one release on a malformed positive reservation and reports
+`T0007` at the declaration span without writing any frame words.
+The task header follows a 4 KiB guard page and an 8 MiB downward stack.
+C100 sets the initial stack pointer to 64 bytes below the header and
+places the return target 16 bytes below it. A private adapter stores
+the pointer in header word zero, the target at its computed location
+and the entry address in header word six. The assembly switch restores
+six registers and returns into the task trampoline.
+
+A normal join validates the header alignment and address range, then
+recovers and releases the mapping once. A malformed header or failed
+release traps at the runtime span `[0,0)` with `T0007`. These checks
+assume handles from the private task allocator. Linux reclaims any
+remaining mappings when a fatal trap exits the process.
+
+Follow the
 [regeneration procedure](seed-parallel-map.md#regenerate-the-checked-functions)
 after editing the checked functions. The native tests inject reservation,
 protection and release failures with `strace`, including nested tasks
-and failed rollback. They check call order, mapping addresses, lengths,
-trap spans and unpublished results at both optimization levels.
+and failed rollback. Synthetic misaligned mappings and a corrupt retiring
+handle test rejection before publication and before release. The tests
+check call order, mapping addresses, lengths, trap spans and unpublished
+results at both optimization levels.
 
 Run `python3 tools/test_seed_task_native.py` for differential examples,
 callbacks, nested awaits, depth boundaries, cancellation, trap spans,
