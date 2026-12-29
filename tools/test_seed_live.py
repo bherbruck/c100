@@ -111,6 +111,7 @@ i32 main(){return read();}
     live_generic_trivia(folder)
     live_source_words(folder)
     live_token_edits(folder)
+    column_relocation(folder)
 
 
 CAPTURE_ROWS = """module rows;
@@ -223,6 +224,40 @@ def live_session(cli, *args):
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+def column_relocation(folder):
+    """A caller's PC and token range can stay fixed while its target moves."""
+    from test_seed_native import tool_env
+    tools = tool_env()
+    native = ["--native", tools["C100_LLC"], tools["C100_LD"]]
+    base = """module columns;
+i32 first(i32 n){return last(n)+2;}
+i32 pad(i32 x){return x+1;}
+i32 last(i32 n){return n+1;}
+i32 main(){return first(39);}
+"""
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        src = Path(tmp)/"main.c100"
+        for backend in ([], native):
+            src.write_text(base)
+            with live_session(folder/"bin/c100", src, *backend) as ask:
+                target = ask("handle last")["handle"]
+                for rev, expr in enumerate(("x+2+3", "x", "x+9", "x +  9"), 1):
+                    src.write_text(base.replace("x+1",expr))
+                    edit = ask(f"reload {rev}")
+                    assert edit["semantic_reused"] >= 3, edit
+                    assert ask("call main")["value"] == 42
+                    assert ask("call "+target+" 41")["value"] == 42
+                src.write_text(base.replace("n+1", "n+missing"))
+                assert ask("reload 5", False)["revision"] == 5
+                assert ask("call main")["value"] == 42
+                bad = base.replace("n+1", "1/(n-39)")
+                src.write_text(bad)
+                assert ask("reload 5")["semantic_reused"] >= 2
+                row = ask("call main",False)
+                assert row["trap"] == "T0002" and row["start"] == bad.index("1/("), row
+    print("Stationary callers remapped moved targets, traps and handles")
 
 
 def live_token_edits(folder):
