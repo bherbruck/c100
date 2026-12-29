@@ -72,6 +72,9 @@ help_text() {
         'c100 ir --project DIR [--locked PINS]' \
         'c100 ir FILE [--root DIR] [--locked PIN]' \
         'c100 tokens FILE [--root DIR]' \
+        'c100 c-header --project DIR [--locked DIR]' \
+        'c100 lock --project DIR --entry --c-imports (-o NEWDIR | --verify DIR)' \
+        'c100 build|run --project DIR (--c-imports ADAPTER.c [--c-object EXTRA.o] | --c-object ADAPTER.o) [--c-declarations HEADER] [--locked DIR] [--opt 0|2] (build requires -o FILE)' \
         'c100 c-header FILE [--root DIR] [--locked PIN]' \
         'c100 lock FILE --c-imports [--root DIR] -o PIN' \
         'c100 build|run FILE --c-imports ADAPTER.c [--c-object EXTRA.o] [--c-declarations HEADER] [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
@@ -437,16 +440,20 @@ lock_task=
 # An explicit project profile selects the lock writer and lowering pass.
 # The receipt and inventory checks are shared with ordinary applications.
 lock_writer=--lock-project
-project_loopback=
+project_lowering=
 case $actions in
+    '130 66 68 237'|'130 68 237'|'130 61 '*)
+        actions=${actions#130 }
+        lock_writer=--c-imports-lock
+        project_lowering=--c-imports-project-locked ;;
     '36 66 68 237'|'36 68 237'|'36 61 '*)
         actions=${actions#36 }
         lock_writer=--linux-loopback-lock
-        project_loopback=--linux-loopback-project-locked ;;
+        project_lowering=--linux-loopback-project-locked ;;
     '44 66 68 237'|'44 68 237'|'44 61 '*)
         actions=${actions#44 }
         lock_writer=--linux-loopback-tls-lock
-        project_loopback=--linux-loopback-tls-project-locked ;;
+        project_lowering=--linux-loopback-tls-project-locked ;;
 esac
 case $actions in
     '66 68 237 '*|'68 237 '*)
@@ -1589,8 +1596,8 @@ EOF
             lock_inputs
             case $actions in
                 68)
-                    if [ -n "$project_loopback" ]; then
-                        compile "$project_loopback" > /dev/null
+                    if [ -n "$project_lowering" ]; then
+                        compile "$project_lowering" > /dev/null
                     elif [ -n "$lock_task" ]; then
                         compile --project-locked --async "$lock_task" > /dev/null
                     else
@@ -2066,7 +2073,7 @@ perform() {
                 fi
                 if [ -n "$native_cache" ]; then build_save; fi ;;
             12)
-                if [ -n "$project_loopback" ]; then project_current; fi
+                if [ -n "$project_lowering" ]; then project_current; fi
                 validate_guards "$@"
                 if [ -n "$tls_ca" ]; then "$work/product" --tls "$tls_ca" "$tls_chain" "$tls_key"
                 elif [ -n "$grant" ]; then "$work/product" --input-file "$grant"
@@ -2139,7 +2146,15 @@ perform() {
             25) "$bin/c100-ir" --tokens < "$source" ;;
             26) "$bin/c100-ir" --c-header < "$source" ;;
             131)
-                if [ -n "$pin" ]; then compile --c-header-project-locked
+                if [ "$project" = 61 ]; then
+                    # A file header can describe a library. A project
+                    # header must also correspond to a runnable entry.
+                    compile "$project_lowering" > /dev/null
+                    compile --c-header-project-locked > "$work/imports.h"
+                    [ -s "$work/imports.h" ] || fail 'missing C declarations'
+                    project_current
+                    cat -- "$work/imports.h"
+                elif [ -n "$pin" ]; then compile --c-header-project-locked
                 else compile --c-header-project; fi ;;
             130) scratch; compile --c-imports-lock > "$work/product" ;;
             128)
@@ -2153,17 +2168,12 @@ perform() {
                 fi
                 snapshot_declarations
                 if [ -n "$foreign_source" ] || [ -n "$declarations" ]; then
-                    # Bind the two passes to one root and identical dependencies.
-                    cp -P -- "$source" "$work/root" || fail 'cannot snapshot root'
-                    source=$work/root
-                    [ -f "$source" ] && [ ! -L "$source" ] || fail 'invalid root snapshot'
-                    if [ -n "$pin" ]; then
-                        cp -P -- "$pin" "$work/pin" || fail 'cannot snapshot dependency lock'
-                        [ -f "$work/pin" ] && [ ! -L "$work/pin" ] || fail 'invalid lock snapshot'
-                    else
-                        compile --c-imports-lock > "$work/pin"
+                    # Projects already hold one private root and lock.
+                    # File adapters need the same pair for the two passes.
+                    if [ "$project" != 61 ]; then
+                        lock_writer=--c-imports-lock
+                        proof_snapshot
                     fi
-                    pin=$work/pin
                     compile --c-header-project-locked > "$work/imports.h"
                     check_declarations "$work/imports.h"
                 fi
@@ -2572,7 +2582,7 @@ EOF
     '49 '*|'2 49 '*|'64 50 '*)
         if [ "$project" = 61 ] || [ -n "$out" ] || [ "${actions##* }" != 0 ]; then proof_snapshot; fi ;;
     '15 '*|'39 '*) : ;;
-    '35 '*|'43 '*) if [ -n "$project_loopback" ]; then proof_snapshot; fi ;;
+    '35 '*|'43 '*|'128 '*|131) if [ -n "$project_lowering" ]; then proof_snapshot; fi ;;
     *) if [ -n "$native_cache" ] || { [ "$project" = 61 ] && [ -n "$out" ]; }; then proof_snapshot; fi ;;
 esac
 guard_actions=$actions

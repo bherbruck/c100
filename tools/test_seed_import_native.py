@@ -996,6 +996,122 @@ def installed_adapter_symbols(work, cli, locked, obj, app):
     assert app.read_bytes() == previous
 
 
+def project_imports(work, cli, zero):
+    """Match file and project C imports without weakening publication checks."""
+    work.mkdir()
+    planner = cli.with_name("c100-plan")
+    for command, plan in (
+            ("c-header --project root --locked pins", [5,3,5,0,130,61,131]),
+            ("lock --project root --entry --c-imports -o pins", [7,3,0,7,130,66,68,237]),
+            ("lock --project root --c-imports --entry --verify pins", [7,3,7,0,130,68,237]),
+            ("run --project root --c-declarations header --locked pins --c-object obj",
+             [9,3,7,0,268,5,130,61,127,9,0,128,8,129,12]),
+            ("build --project root --c-imports source --c-object obj --opt 2 -o exec",
+             [11,3,0,11,130,61,127,7,5,128,9,129,11])):
+        raw = ("\0".join(command.split())+"\0\0").encode()
+        assert list(map(int, clean(planner, data=raw, isolated=True).split())) == plan
+
+    root, pins = work/"$app #1", work/"pins #1"
+    root.mkdir()
+    entry, lib, lock = root/"main.c100", root/"helper.c100", pins/"main.c100.lock"
+    entry.write_text("module app; import helper; #extern_c i32 start(i32 n);"
+                     "i32 main(){return start(helper.value());}")
+    lib.write_text("module helper; pub i32 value(){return 40;}")
+    adapter, header, obj = work/"@adapter $x.c", work/"@approved.h", work/"@object $x.o"
+    adapter.write_text('#include <stdio.h>\nint32_t c100_import_start(int32_t n){puts("called");return n+2;}\n')
+    graph = ["--project", root]
+    pin = ["lock", *graph, "--entry", "--c-imports"]
+    clean(cli, *pin, "-o", pins)
+    clean(cli, *pin, "--verify", pins)
+    clean(cli, "lock", entry, "--c-imports", "-o", work/"file.pin")
+    assert lock.read_bytes() == (work/"file.pin").read_bytes()
+    locked = [*graph, "--locked", pins]
+    declaration = clean(zero, "c-header", entry, "--root", root)
+    assert declaration == clean(cli, "c-header", *graph) == clean(cli, "c-header", *locked)
+    header.write_bytes(declaration)
+    clean(CC, *WARNINGS, "-include", header, "-c", adapter, "-o", obj)
+    reference, product = work/"reference", work/"app"
+    clean(zero, "build", entry, "--root", root, "--c-imports", adapter, "--opt", "0", "-o", reference)
+    output = clean(reference, status=42)
+    assert output == b"called\n"
+    approved = ["--c-declarations", header]
+    source, prebuilt = ["--c-imports", adapter], ["--c-object", obj]
+    for level, flags in [("0", source), ("2", prebuilt)]:
+        with patch.dict(os.environ, **({"C100_CC": "/missing/cc"} if flags == prebuilt else {})):
+            assert clean(cli, "run", *locked, *approved, *flags, "--opt", level, status=42) == output
+            clean(cli, "build", *graph, *flags, "-o", product, "--opt", level, *approved)
+            assert clean(product, status=42) == output
+    original = product.read_bytes()
+    build = ["build", *locked, *prebuilt, *approved, "-o", product]
+    for invalid in (["--root", root], ["--c-api"], ["--linux-loopback"], ["--async", "main"],
+                    ["--print-result"], ["--cache", root], ["--require-cert", "main", header],
+                    ["--export", "start"], approved, prebuilt):
+        run(cli, *build, *invalid, status=2)
+    for invalid in (["lock", *graph, "--c-imports", "-o", work/"denied"],
+                    [*pin, "--c-imports", "--verify", pins], [*pin, "--c-api", "--verify", pins],
+                    ["c-header", *graph, "--locked", lock], ["c-header", *locked, *source],
+                    ["run", *graph, *approved], ["run", *graph, *source, *source],
+                    ["build", *locked, *prebuilt, "-o", pins/"product"],
+                    ["build", *locked, *source, "-o", adapter]):
+        run(cli, *invalid, status=2)
+    assert not (work/"denied").exists() and not (pins/"product").exists()
+    header.write_bytes(declaration+b"/* stale */")
+    assert b"C declarations" in run(cli, *build, status=2)[1]
+    header.write_bytes(declaration)
+    for target in (entry, lock, obj):
+        moved = target.with_suffix(".saved")
+        target.rename(moved)
+        target.symlink_to(moved)
+        run(cli, *build, status=2)
+        target.unlink()
+        moved.rename(target)
+    saved = lib.read_bytes()
+    lib.write_bytes(saved.replace(b"40", b"41"))
+    for args in ([*pin, "--verify", pins], ["c-header", *locked], build, ["run", *locked, *source]):
+        out, err = run(cli, *args, status=1)
+        assert not out and b"E0304" in err, (args, out, err)
+    lib.write_bytes(saved)
+    # A late linker-side edit must prevent both execution and publication.
+    wrapper = work/"edit after link"
+    wrapper.write_text('#!/bin/sh\n"$REAL_LD" "$@" || exit 1\nprintf " " >> "$EDIT"\n')
+    wrapper.chmod(0o700)
+    for target in (entry, lock, lib):
+        saved = target.read_bytes()
+        with patch.dict(os.environ, REAL_LD=os.environ.get("C100_LD") or "ld",
+                        EDIT=str(target), C100_LD=str(wrapper)):
+            for args in (build, ["run", *locked, *prebuilt]):
+                out, err = run(cli, *args, status=1 if target == lib else 2)
+                assert not out and err and product.read_bytes() == original
+                target.write_bytes(saved)
+    # Successful but missing worker output must not pass as a header.
+    # A real header stays private if the entry changes during generation.
+    proxy = work/"bin"
+    proxy.mkdir()
+    for tool in (cli, planner):
+        (proxy/tool.name).write_bytes(tool.read_bytes())
+        (proxy/tool.name).chmod(0o700)
+    driver = proxy/"c100-ir"
+    driver.write_text('#!/bin/sh\nif [ "$1" = --c-header-project-locked ]; then\n'
+                      '  [ -n "$EDIT" ] || exit 0\n'
+                      '  "$REAL" "$@" || exit 1\n  printf " " >> "$EDIT"\n  exit 0\nfi\n'
+                      'exec "$REAL" "$@"\n')
+    driver.chmod(0o700)
+    saved = entry.read_bytes()
+    for edit in ("", str(entry)):
+        with patch.dict(os.environ, REAL=str(cli.with_name("c100-ir")), EDIT=edit):
+            out, err = run(proxy/"c100", "c-header", *locked, status=2)
+            assert not out and (b"entry changed" if edit else b"missing C declarations") in err
+        entry.write_bytes(saved)
+    # A header-only file can omit main. A project must have a valid entry.
+    entry.write_text("module app; #extern_c i32 start(i32 n);")
+    assert clean(cli, "c-header", entry)
+    assert not run(cli, "c-header", *graph, status=1)[0]
+    rejected = work/"no-entry"
+    run(cli, *pin, "-o", rejected, status=1)
+    assert not rejected.exists() and product.read_bytes() == original
+    print("Project C imports passed differential header, execution, lock and publication checks")
+
+
 def installed(work, cli, zero):
     work.mkdir()
     src, dep, pin = work/"app.c100", work/"lib dir", work/"deps.lock"
@@ -1132,6 +1248,7 @@ def main():
         work = Path(folder)
         if args.cli:
             installed(work/"cli", args.cli.resolve(strict=True), zero)
+            project_imports(work/"project", args.cli.resolve(strict=True), zero)
             installed_exports(work/"exports", args.cli.resolve(strict=True), stream, zero)
             installed_views(work/"views", args.cli.resolve(strict=True), stream, zero)
         negatives(work, stream, zero)
