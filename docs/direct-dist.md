@@ -2486,7 +2486,12 @@ bin/c100 self-rebuild -o ../c100-next
 The C100 command planner requests three compiler generations from the
 shipped `compiler/seed.c100`. Stage 1 may differ after an emitter change.
 The LLVM IR, object files and static executables from stages 2 and 3
-must match. Both compilers independently build every packaged
+must match. Both stages also interpret and translate the same 26
+acceptance cases. The adapter compares exit status, standard output
+and standard error byte for byte, including LLVM text, rejection
+diagnostics and trap locations. The installed test planner checks
+the interpreter observations against the manifest separately.
+Both compilers independently build every packaged
 C100 tool, including the archive writer. The adapter compares those
 artifacts byte for byte, runs both writers on the same manifest, checks
 the command planner and standard library, and runs the examples with
