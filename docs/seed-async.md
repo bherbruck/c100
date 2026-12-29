@@ -84,6 +84,18 @@ an optional `--print-result` last. Use a single module or prefix
 `--async` with `--modules`, `--locked`, `--project` or `--project-locked`.
 The last two modes require the usual directory descriptors.
 
+The compiler checks these arguments in two C100 functions from
+[`tools/pack-ir.c100`](../tools/pack-ir.c100). `taskOptions` checks
+the argument count and flag order, selects the source graph, and
+reserves directory access for an explicit project prefix. A descriptor
+input mode takes no path or descriptor during compilation and excludes
+`--print-result`. `decodeTaskBytes` accepts upper and lowercase hex and
+stages up to 32,768 bytes. It stops at the first NUL and rejects an odd
+digit count, an invalid digit or excess input. The compiler publishes
+the task name, graph mode, input and print flag together only after
+validation. A malformed option list returns status 2 without emitting
+a module.
+
 ```sh
 bin/c100-ir --async race --input-hex 2a --print-result < examples/cancel.c100 > build/race.ll
 llc -filetype=obj -O=2 -o build/race.o build/race.ll
