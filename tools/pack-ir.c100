@@ -1081,6 +1081,52 @@ isize streamTransfer(usize writing,usize key,usize bytes,usize count,
     return resultCount;
 }
 
+// Only a valid one-byte completion can publish the staged byte.
+// Cancellation and EOF publish a canonical None. A lost notification
+// is a scheduler fault, distinct from a failed input operation.
+isize publishInput(isize count,usize destination,usize byte,ScriptResult deliver) {
+    if (count==-2 || destination==0) { return 12; }
+    if (count==0) {
+        deliver(destination,0,0);
+        return 0;
+    }
+    if (count!=1 || byte>255) { return 13; }
+    deliver(destination,1,byte);
+    return 0;
+}
+
+// Read only argv[1] and only with exactly one argument. A canonical
+// descriptor is 1..10 decimal digits followed by NUL. No duplication
+// until the entire number is valid, including the reserved fd check.
+type ArgumentByte = fn(usize stack,usize index)->usize;
+isize socketInput(usize count,usize stack,ArgumentByte fetch,AcquireInput acquire) {
+    if (count!=2 || stack==0) { return -1; }
+    usize index=0;
+    usize value=0;
+    while (index<=10) {
+        usize byte=fetch(stack,index);
+        if (byte==0) {
+            if (value<3) { return -1; }
+            return acquire(value);
+        }
+        if (byte<48 || byte>57 || (index==0 && byte==48)) { return -1; }
+        value=value*10+(byte-48);
+        if (value>2147483647) { return -1; }
+        index=index+1;
+    }
+    return -1;
+}
+
+// Invoked only by the owning file and TCP task entry points. Retire
+// ownership before close, even if the descriptor is zero. Linux close
+// consumes it even on EINTR. Never retry or change the program status.
+bool retireInput(isize fd,NotifyInput clear,InspectInput release) {
+    if (fd<0) { return false; }
+    clear();
+    isize ignored=release(fd);
+    return true;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -1192,7 +1238,7 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the fifty-two leading policy functions
+// checked --compiler output. Only the fifty-five leading policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
@@ -1202,8 +1248,9 @@ void emit(i32 size) {
 // @parks42, @ports43, @admit44 for freestanding entry validation,
 // @teams45 for isolated runs, @apply46 for result publication,
 // @plain47 for diagnostics, @times48 for cancellation timers,
-// @dgram49 for loopback UDP transfers, @peers50 for TCP acceptance
-// and @flows51 for plaintext transfers.
+// @dgram49 for loopback UDP transfers, @peers50 for TCP acceptance,
+// @flows51 for plaintext transfers, @input52 for read publication,
+// @tcpin53 for TCP task launch and @drops54 for input retirement.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -1278,6 +1325,9 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+pack\n */ 750803033032175407)) { return 34; }
     if (bytesAt(p+4,/* //+peer\n */ 752775574072274735)) { return 35; }
     if (bytesAt(p+4,/* //+data\n */ 748006974761414447)) { return 36; }
+    if (bytesAt(p+4,/* //+emit\n */ 753342956247396143)) { return 37; }
+    if (bytesAt(p+4,/* //+name\n */ 749125178254634799)) { return 38; }
+    if (bytesAt(p+4,/* //+drop\n */ 752223674868379439)) { return 39; }
     return 0;
 }
 
@@ -1347,6 +1397,9 @@ i32 policySignature(i32 name,i32 index) {
     if (index==49) { ints=7; limit=12; }
     if (index==50) { ints=2; limit=7; }
     if (index==51) { ints=4; limit=7; }
+    if (index==52) { ints=3; limit=4; }
+    if (index==53) { ints=2; limit=4; }
+    if (index==54) { ints=1; limit=3; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -1494,6 +1547,9 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==34) { first=49; limit=50; prefix=469786322788; }
     if (policy==35) { first=50; limit=51; prefix=495840486768; }
     if (policy==36) { first=51; limit=52; prefix=495925029990; }
+    if (policy==37) { first=52; limit=53; prefix=500186508905; }
+    if (policy==38) { first=53; limit=54; prefix=474215375732; }
+    if (policy==39) { first=54; limit=55; prefix=495807591012; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -1517,14 +1573,14 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=51))) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53))) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool library=index==36 || index==37 || index==44 || index==47;
         i32 calls=0;
-        if (index>=36 && index<=51) {
+        if (index>=36 && index<=54) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (library) { extension=position; }
@@ -1647,7 +1703,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[36] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[39] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -1714,7 +1770,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=36)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=39)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

@@ -335,6 +335,9 @@ The two-input mode requires exactly one marker per runtime component. It replace
 and `//+fifo` with four [task scheduler functions](seed-async.md#checked-fifo-scheduler).
 The `//+read`, `//+file` and `//+sock` blocks contain the two reader
 functions and one acquisition function per [input type](seed-async.md#checked-descriptor-input).
+Descriptor tasks also include `//+emit` for checked result publication.
+The `//+name` block validates the TCP descriptor argument. File and TCP
+tasks use `//+drop` to retire their owned descriptor once.
 The `//+heap` block contains [`mapCells`](seed-native.md#owned-values-and-loans)
 for owner and imported-view mappings. Arena-only programs do not need it.
 The `//+reap`, `//+gate` and `//+stop` blocks provide the shared wait
@@ -393,7 +396,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all fifty-two runtime
+The two-input verification additionally checks all fifty-five runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run

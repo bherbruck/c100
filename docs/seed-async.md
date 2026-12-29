@@ -337,15 +337,19 @@ with host load. These samples do not isolate the cause of that difference.
 
 ### Checked descriptor input
 
-The direct executor uses four more functions from
+The direct executor selects from seven functions in
 [tools/pack-ir.c100](../tools/pack-ir.c100) for Linux descriptor input.
-Only the selected acquisition path is emitted. Native adapters parse
-launch arguments, issue individual system calls, access task fields
-and switch stacks.
+Only the selected acquisition path is emitted. Native adapters read
+argument bytes, decode Linux structures, issue individual system calls,
+access task and result fields and switch stacks.
 
 * `acquireFile` retries interrupted opens and accepts only a regular
   file. It also validates the optional file grant in a loopback program.
   The open flags still prohibit writes and final symlink traversal.
+* `socketInput` accepts exactly one TCP descriptor argument. It checks
+  the decimal bytes through the NUL before requesting a duplicate.
+  Signs, leading zeros, trailing bytes and out-of-range numbers fail
+  before any descriptor operation.
 * `acquireSocket` accepts a descriptor number from 3 through 2147483647.
   It requires a private close-on-exec duplicate, stream type, TCP protocol,
   a receive low-water mark of one and a connected IPv4 or IPv6 peer.
@@ -358,9 +362,15 @@ and switch stacks.
   task again after suspension. Cancellation consumes no byte, including
   cancellation between notification and dispatch. An interrupted
   receive retries immediately. Stale readiness returns the same reader
-  to the front. EOF is remembered. Only a one-byte result publishes
-  `Some`. A missing notification on a noncancelled task is a scheduler
-  failure (`T0012`). Input errors report `T0013` at the original await.
+  to the front. EOF is remembered.
+* `publishInput` publishes `Some` only for one byte in the range 0–255.
+  Cancellation and EOF publish `None` with a zero payload. A missing
+  notification on a noncancelled task is a scheduler failure (`T0012`).
+  An input error or malformed transfer reports `T0013` at the original
+  await. Neither failure writes the result.
+* `retireInput` clears ownership before closing the accepted descriptor
+  so repeated cleanup observes an empty slot. Only file and TCP task
+  executables include this function.
 
 An owned descriptor is published only after validation. Rejection
 closes it once and preserves launch status 2. A task executable drops
