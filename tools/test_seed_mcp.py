@@ -94,6 +94,10 @@ def parity(args, direct):
         assert proved["certificate"] == "checked" and proved["function"] == "midpoint"
         assert proved["rule"] == "ordered-quotient-v1" and not proved["whole_program"]
         assert not proved["native_code"] and proved["scope"] == "typed-ast"
+    # Both the installed and hosted MCP must accept the 257-cell
+    # regression, including when the source has no main function.
+    ok = report(query(args, [call("check", "array", file="array.c100")])[0])
+    assert ok["ok"] and not ok["diagnostics"]
     issue, = invalid["diagnostics"]
     assert issue["file"] == ("bad.c100" if direct else str(args[2] / "bad.c100"))
     return declarations, goals, {**issue, "file": "bad.c100"}
@@ -480,8 +484,10 @@ def installed_diagnostics(driver, project):
     """Every analysis uses the same root rejection as check --json."""
     requests = []
     expected = []
+    counts = (2**60-1, 513, 768, 1024)
+    arrays = [f"void huge(u8[{count}] a){{}} i32 main(){{return 0;}}" for count in counts]
     for i, source in enumerate((
-            "void huge(u8[1152921504606846975] a){} i32 main(){return 0;}",
+            *arrays,
             "i32 main(){return missing;}",
             "i32 main(){return "+"n"*4096+";}",
             "i32 main(){return "+"n"*4097+";}",
@@ -493,8 +499,11 @@ def installed_diagnostics(driver, project):
         assert result.returncode == 1, result
         issue, = json.loads(result.stdout)["diagnostics"]
         assert issue["file"] == src.name and issue["severity"] == "error"
-        if not i:
-            assert issue["resource"] == "cells-per-array" and issue["requested"] == 2**60-1
+        if i < len(counts):
+            assert issue["code"] == "E0200" and issue["resource"] == "cells-per-array"
+            assert issue["limit"] == 512 and issue["requested"] == counts[i]
+            assert issue["message"] == f"Exceeded cells per array (limit 512, requested {counts[i]})"
+            assert src.read_bytes()[issue["start"]:issue["end"]] == b"u8"
         for tool, kwargs in (("check", {}), ("index", {}), ("prove", {}),
                              ("index", {"scope": "bindings"}), ("certificate_coverage", {}),
                              ("prove", {"function": "main"})):
@@ -522,6 +531,8 @@ i32 main(){
 """
     _, fake = compile_module(folder, "diagnostics", command([stream, "--compiler"], stub), level, tools)
     header = b"1E0200 at [0,1)\n"
+    # A simulated older worker exercises the wire grammar independently
+    # of the current 512-cell limit. Keep its original valid/invalid bytes.
     note = b"Exceeded cells per array (limit 256, requested 257)\n"
     valid = header+note
     requests = []
@@ -777,13 +788,24 @@ def entries(exe, stream, folder, level, tools, trace):
             if proc.poll() is None:
                 proc.kill()
     assert src.read_text() == body and pin.read_bytes() == expected and dep.read_text() == local
-    # A pinned entry can change its own source. Every worker must
-    # retain the reason for a capacity failure at the root.
-    src.write_text(body+"\nvoid huge(u8[257] a){}")
-    for reply in query(locked, calls):
-        issue, = report(reply)["diagnostics"]
-        assert issue["code"] == "E0200" and issue["resource"] == "cells-per-array"
-        assert issue["limit"] == 256 and issue["requested"] == 257
+    # A pinned entry can change its own source. Retain the successful
+    # 257-cell edit, reject oversized updates and recover without repinning.
+    regression = body+"\nvoid huge(u8[257] a){}"
+    for count in (257, 512, 513, 768, 1024, 257):
+        src.write_text(regression.replace("u8[257]", f"u8[{count}]"))
+        start = src.read_bytes().rindex(b"u8")
+        replies = query(locked, calls)
+        assert len(replies) == len(calls)
+        for reply in replies:
+            data = report(reply)
+            if count <= 512:
+                assert data["ok"], reply
+            else:
+                issue = dict(code="E0200", severity="error", file=src.name, start=start, end=start+2,
+                             resource="cells-per-array", limit=512, requested=count,
+                             message=f"Exceeded cells per array (limit 512, requested {count})")
+                assert not data["ok"] and data["diagnostics"] == [issue], reply
+        assert pin.read_bytes() == expected and dep.read_text() == local
     src.write_text("module demo; i32 main(){return missing;}")
     for reply in query(base, calls):
         issue, = report(reply)["diagnostics"]
@@ -821,6 +843,7 @@ def main():
         shutil.copyfile(MIDPOINT, root / FILE)
         shutil.copyfile(ROOT / "compiler/seed.c100", root / "compiler.c100")
         (root / "bad.c100").write_text("module bad; i32 main(){return missing;}")
+        (root / "array.c100").write_text("module demo; void f(u8[257] a){}")
         (root / "empty.c100").write_text("module empty;")
         (root / "imports.c100").write_text("module app; import empty; i32 main(){return 0;}")
         (root / "nul.c100").write_bytes(MIDPOINT.read_bytes() + b"\0bad")

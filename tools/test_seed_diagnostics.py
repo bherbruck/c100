@@ -18,7 +18,7 @@ def run(*argv, status=0):
     return p.stdout
 
 
-def resources(cli):
+def resources(cli, zero):
     """Keep the original span and refusal while identifying exhausted storage."""
     stream = cli.with_name("c100-ir")
     module = "module fixture; "
@@ -89,9 +89,44 @@ def resources(cli):
         async_limit = "async void f(){" + "#check(true);" * 1024
         check(async_limit + "}", status=0)
         capacity(check(async_limit + "#check(true);}"))
-        capacity(check("void f(u8[257] a){}"), "cells-per-array", 256, 257)
-        capacity(check("struct Pair{u8 a;u8 b;}; void f(Pair[129] a){}"), "cells-per-array", 256, 258)
-        capacity(check(f"void f(u8[{2**60 - 1}] a){{}}"), "cells-per-array", 256, 2**60 - 1)
+
+        def arrays_ok(body):
+            src.write_text(module + body)
+            reference = json.loads(run(zero, "check", src, "--json"))
+            assert reference["ok"] and not reference["diagnostics"]
+            assert json.loads(run(cli, "check", src, "--json")) == reference
+
+        def arrays_refused(body, token, cells):
+            d = check(body)
+            capacity(d, "cells-per-array", 512, cells)
+            raw = src.read_bytes()
+            lo = raw.rindex(token)
+            hi = lo+len(token)
+            assert d == dict(code="E0200", severity="error", file=str(src), start=lo, end=hi,
+                             resource="cells-per-array", limit=512, requested=cells,
+                             message=f"Exceeded cells per array (limit 512, requested {cells})")
+            proof = json.loads(run(cli, "prove", src, "--json", status=1))
+            assert proof["diagnostics"] == [d] and "inventory" not in proof
+            graph = json.loads(run(cli, "check", entry, "--root", src.parent, "--json", status=1))
+            assert graph["diagnostics"] == [d]
+            expected = f'E0200 at [{lo},{hi})\n{d["message"]}\n'.encode()
+            for mode in ("--check", "--print-result", "--interpret"):
+                p = subprocess.run([stream, mode], input=raw, capture_output=True, timeout=10)
+                assert (p.returncode, p.stdout, p.stderr) == (1, b"", expected), (mode, p)
+            # Known capacity gap beyond 512 cells. Keep the independent
+            # C99 acceptance visible even when the standalone limit fires.
+            if cells <= 1024:
+                assert json.loads(run(zero, "check", src, "--json"))["ok"]
+
+        arrays_ok("void f(u8[257] a){}")
+        arrays_ok("struct Pair{u8 a;u8 b;}; void f(Pair[129] a){}")
+        for count in (256, 511, 512):
+            arrays_ok(f"void f(u8[{count}] a){{}}")
+        arrays_ok("struct Pair{u8 a;u8 b;}; void f(Pair[256] a){}")
+        for count in (513, 768, 1024, 2**60 - 1):
+            arrays_refused(f"void f(u8[{count}] a){{}}", b"u8", count)
+        for count in (257, 512):
+            arrays_refused(f"struct Pair{{u8 a;u8 b;}}; void f(Pair[{count}] a){{}}", b"Pair", count*2)
         assert check(f"void f(u8[{2**60}] a){{}}")["code"] == "E0400"
         capacity(check("void f(" + ",".join(f"u8 v{i}" for i in range(65)) + "){}"),
                  "parameters-per-function", 64, 65)
@@ -109,14 +144,19 @@ def resources(cli):
         assert d["code"] == "E0400" and src.read_bytes()[d["start"]:d["end"]] == b"A256[1]"
         rows = "type Row=u8[129];type Grid=Row[2];"
         check(rows, status=0)
-        capacity(check(rows + "void use(Grid x){}"), "cells-per-array", 256, 258)
+        arrays_ok(rows + "void use(Grid x){}")
+        arrays_ok(rows.replace("129", "256") + "void use(Grid x){}")
+        for count in (257, 512):
+            wider = rows.replace("129", str(count))
+            check(wider, status=0)  # Declaring an alias does not materialize it.
+            arrays_refused(wider + "void use(Grid x){}", b"Grid", count*2)
         aliases = "type Op=fn(i32)->i32;type Big=Op[1152921504606846975];type Alias=Big;"
         check(aliases, status=0)
         symbols = json.loads(run(cli, "index", src, "--bindings"))["symbols"]
         assert any(item["name"] == "Alias" and item["type"] == "fn(i32)->i32[1152921504606846975]"
                    for item in symbols)
         for use in ("void take(Alias v){}", "struct Box{Big v;};", "type Take=fn(Big)->void;"):
-            capacity(check(aliases + use), "cells-per-array", 256, 2**60 - 1)
+            capacity(check(aliases + use), "cells-per-array", 512, 2**60 - 1)
         generic = check(unknown)
         assert generic["code"] == "E0200" and not {"resource", "requested", "limit"}.intersection(generic)
         for mode in ("interpret", "emit-llvm"):
@@ -124,21 +164,27 @@ def resources(cli):
             expected = f'E0200 at [{generic["start"]},{generic["end"]})\n'.encode()
             assert (proc.returncode, proc.stdout, proc.stderr) == (1, b"", expected), (mode, proc)
 
-        # Keep the last valid program live after a failed edit.
-        check("i32 main(){return 42;}", status=0)
-        with subprocess.Popen([stream, "--live", src], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              text=True, env={"PATH": ""}) as child:
-            try:
-                assert json.loads(child.stdout.readline())["ok"]
-                src.write_text(module + at_limit.replace("void f", "i32 main") + "return 0;}")
-                out, _ = child.communicate("reload 1\ncall main\nquit\n", timeout=10)
-                failed, called = map(json.loads, out.splitlines())
-                assert child.returncode == 0 and not failed["ok"] and failed["revision"] == 1
-                capacity(failed["diagnostics"][0])
-                assert called["ok"] and called["revision"] == 1 and called["value"] == 42
-            finally:
-                if child.poll() is None:
-                    child.kill()
+        # Keep the last valid program live after either failed edit.
+        for edit, resource, limit, requested in (
+                (at_limit.replace("void f", "i32 main") + "return 0;}", slots, 1024, 1025),
+                ("void f(u8[513] a){} i32 main(){return 0;}", "cells-per-array", 512, 513)):
+            check("i32 main(){return 42;}", status=0)
+            with subprocess.Popen([stream, "--live", src], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  text=True, env={"PATH": ""}) as child:
+                try:
+                    assert json.loads(child.stdout.readline())["ok"]
+                    src.write_text(module + edit)
+                    out, _ = child.communicate("reload 1\ncall main\nquit\n", timeout=10)
+                    failed, called = map(json.loads, out.splitlines())
+                    assert child.returncode == 0 and not failed["ok"] and failed["revision"] == 1
+                    issue, = failed["diagnostics"]
+                    capacity(issue, resource, limit, requested)
+                    if resource == "cells-per-array":
+                        assert src.read_bytes()[issue["start"]:issue["end"]] == b"u8"
+                    assert called["ok"] and called["revision"] == 1 and called["value"] == 42
+                finally:
+                    if child.poll() is None:
+                        child.kill()
     print("Verified E0200 capacities, spans, output suppression and live rollback")
 
 
@@ -1144,7 +1190,7 @@ if __name__ == "__main__":
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--zero", type=Path, required=True)
     args = parser.parse_args()
-    resources(args.cli.resolve())
+    resources(args.cli.resolve(), args.zero.resolve())
     tag_theorems(args.cli.resolve(), args.zero.resolve())
     loop_ownership(args.cli.resolve(), args.zero.resolve())
     proof_errors(args.cli.resolve(), args.zero.resolve())
