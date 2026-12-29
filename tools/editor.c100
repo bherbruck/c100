@@ -2514,13 +2514,22 @@ i32 repairCompletion(i32 slot,i32 base,i32 size,i32 pos,i32 localUse) {
     return 1;
 }
 
-// Complete an existing checked reference in the open module. The
-// selected declaration sets the category. A local, field or imported
-// name must never fall back to root declarations with similar names.
+// Only an explicit pub token at a checked declaration's start
+// exports a candidate. Reject a private publicCount return type but
+// accept a following attribute even without whitespace (pub#pure).
+bool completionExport(i32 base,i32 decl) {
+    i32 first=base+coord(decl+7);
+    i32 name=base+coord(decl+1);
+    return first+3<name && /* pub */ packed(first,first+3)==1620720 &&
+           !labelByte(byte(first+3));
+}
+
+// Complete a checked reference in its declaring module. A local,
+// field or imported name must never fall back to root declarations.
 bool completion(i32 base,i32 size,i32 end,i32 pos) {
     i32 use=symbolAt(pos,end);
     if (use==0 && pos>0) { use=symbolAt(pos-1,end); }
-    if (use==0 || io_read(use)!=0 || coord(use+7)>=size) { /* [] */ lit(11995); return true; }
+    if (use==0 || io_read(use)!=0 || coord(use+1)>=size) { /* [] */ lit(11995); return true; }
     i32 start=coord(use+1);
     i32 stop=coord(use+4);
     i32 target=symbolAt(coord(use+7),end);
@@ -2530,14 +2539,28 @@ bool completion(i32 base,i32 size,i32 end,i32 pos) {
     if (category==0) { /* [] */ lit(11995); return true; }
     if (!identifier(base+start,stop-start,4096) || stop>size) { return false; }
 
+    i32 low=0;
+    i32 high=size;
+    if (coord(use+7)>=size) {
+        if (!graphMode()) { /* [] */ lit(11995); return true; }
+        i32 file=moduleFile(base,size,end,use);
+        if (file==0 || !completionExport(base,target)) { /* [] */ lit(11995); return true; }
+        i32 prior=0;
+        i32 cursor=get(NAV_START);
+        while (cursor<use) { prior=coord(cursor+4); cursor=navNext(cursor); }
+        if (qualifiedStart(base,prior,use,moduleLeaf(file))==start) { /* [] */ lit(11995); return true; }
+        low=graphFirst(file);
+        high=graphLast(file);
+    }
+
     // Prefix comparisons are bounded by the nonoverlapping declaration
     // names. Replace the full occurrence, including bytes after the cursor.
     /* {"items":[ */ lit(4198990300533379451); lit(91);
     i32 count=0;
     bool more=false;
     i32 i=get(NAV_START);
-    while (i<end && coord(i+1)<size) {
-        if (navSymbol(i)==tag) {
+    while (i<end && coord(i+1)<high) {
+        if (coord(i+1)>=low && navSymbol(i)==tag && (low==0 || completionExport(base,i))) {
             i32 name=coord(i+1);
             i32 last=coord(i+4);
             if (last-name>=pos-start && equal(base+name,base+start,pos-start)) {
@@ -2558,7 +2581,7 @@ bool completion(i32 base,i32 size,i32 end,i32 pos) {
 // qualifier only for a module declaration in the same validated graph.
 // A field, enum member, local binding or import statement cannot supply
 // this link. The graph path is metadata, never a filesystem request.
-i32 moduleLeaf(i32 base,i32 size,i32 end,i32 use) {
+i32 moduleFile(i32 base,i32 size,i32 end,i32 use) {
     if (use>=end || io_read(use)!=0 || coord(use+1)>=size) { return 0; }
     i32 name=coord(use+7);
     if (name<=size) { return 0; }
@@ -2570,6 +2593,10 @@ i32 moduleLeaf(i32 base,i32 size,i32 end,i32 use) {
     i32 file=1;
     while (file<=get(GRAPH_COUNT) && graphLast(file)<=name) { file=file+1; }
     if (file>get(GRAPH_COUNT) || graphFirst(file)>name) { return 0; }
+    return file;
+}
+
+i32 moduleLeaf(i32 file) {
     i32 at=io_get(GRAPH_FILES,file)+7;
     i32 leaf=at;
     while (io_read(at)>0) {
@@ -2620,8 +2647,9 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
     i32 leaf=0;
     i32 qualifier=0;
     if (graphMode() && end>0 && pos<size && get(GRAPH_COUNT)>0) {
-        leaf=moduleLeaf(base,size,end,candidate);
-        if (leaf!=0) {
+        i32 file=moduleFile(base,size,end,candidate);
+        if (file!=0) {
+            leaf=moduleLeaf(file);
             qualifier=qualifiedStart(base,prior,candidate,leaf);
             if (qualifier<=pos) { item=candidate; }
         }
