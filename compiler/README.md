@@ -847,7 +847,8 @@ source meets the target profile. A concrete async implementation still
 requires the hosted task runtime. The installed compiler can report
 this target restriction before type errors in the specialization.
 Interpreted live sessions support async templates through concrete
-roots. Native live still rejects them, including unused declarations.
+roots. Native live accepts unused async templates, checks their syntax
+and rejects concrete task declarations and async specializations.
 [C API builds](../docs/seed-exports.md) allow unused templates alongside
 selected concrete exports. Some inline callback types remain outside
 the unused-template parser. A template can wrap a thin

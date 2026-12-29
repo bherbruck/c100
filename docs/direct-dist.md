@@ -2307,8 +2307,11 @@ order. It identifies a body within this generation only. For example,
 `pause::<i32>` runs in slot 2 here, but `start @2` fails. Watched named
 sessions queue edits while a task is pending. On drain, the old code
 finishes before checking the latest save. The VM benchmark accepts the
-same concrete roots. Native live and native edit benchmarks reject
-async templates even when unused.
+same concrete roots. Native live and native edit benchmarks can
+load an unused async template alongside synchronous functions. The
+template has no handle and emits no native body. A concrete task or
+an attempt to specialize the async template still fails with `E0700`.
+An invalid edit leaves the previous native revision callable.
 
 Run the shared syntax and live rollback tests against an installed
 compiler from a checkout. The live test compares the rejection code

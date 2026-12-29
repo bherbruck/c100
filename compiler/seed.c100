@@ -34802,7 +34802,8 @@ void collectTemplates() {
             // The original template has no instructions. A negative
             // VM_END at its outer brace names the lexical closing brace.
             // Never relocate a graph with private calls or task slots.
-            if (polling && !liveSupportsTasks()) { reject(700,s); }
+            // An unused async template owns no task or callable slot.
+            // The concrete function gate still blocks task specializations.
             set(VM_END,opening,1-at());
             set(VM_FRAME,LIVE_SIMPLE,0);
             set(VM_FRAME,LIVE_MIXED,0);
