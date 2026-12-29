@@ -26,8 +26,12 @@ for automatic `.c100` detection, syntax highlighting, comments and bracket
 pairs. The [language server](docs/seed-editor.md) provides semantic queries
 separately.
 
-GitHub's language chart currently omits C100, including the
-[compiler](compiler/seed.c100) and [standard library](std). The
+For a count of tracked `.c100` files and bytes by directory, open a
+successful [editor workflow run](https://github.com/bherbruck/c100/actions/workflows/editor.yml)
+and see **C100 source inventory** in its summary. This includes tests,
+benchmarks and packed data in the [compiler](compiler/seed.c100).
+
+GitHub's language chart currently omits C100. The
 [GitHub Linguist proposal](https://github.com/bherbruck/c100/tree/main/editors/linguist)
 tracks recognition requirements. The chart excludes tests and benchmarks
 across languages.

@@ -96,10 +96,22 @@ async function test() {
       cwd, encoding: 'utf8'
     }).split('\0').filter(Boolean);
     assert(names.includes('compiler/seed.c100'), 'expected a full C100 checkout');
+    // Only literal labels reach the Actions summary, even for unusual paths.
+    const areas = ['compiler', 'tools', 'std', 'examples', 'bench', 'tests', 'editors'];
+    const totals = new Map([...areas, 'Other', 'Total'].map(key => [key, { files: 0, bytes: 0 }]));
     let count = 0;
     for (const name of names) {
       assert(language.extensions.includes(path.extname(name)), name);
-      const text = fs.readFileSync(path.join(cwd, name), 'utf8');
+      const file = path.join(cwd, name);
+      assert(fs.lstatSync(file).isFile(), name);
+      const source = fs.readFileSync(file);
+      const text = source.toString('utf8');
+      const dir = name.split('/', 1)[0];
+      for (const key of [areas.includes(dir) ? dir : 'Other', 'Total']) {
+        const row = totals.get(key);
+        row.files++;
+        row.bytes += source.length;
+      }
       // Invalid programs are fixtures too. Keep lexical state within a
       // file, including inside the compiler's packed runtime sections.
       let state = tm.INITIAL;
@@ -112,6 +124,16 @@ async function test() {
       }
     }
     console.log(`C100 TextMate checked ${names.length} files and ${count} tokens`);
+    const report = [
+      '## C100 source inventory', '',
+      '| Directory | .c100 files | Bytes |', '|---|---:|---:|',
+      ...Array.from(totals, ([dir, row]) => row.files ?
+        `| ${dir} | ${row.files} | ${row.bytes} |` : '').filter(Boolean),
+      '', 'Tracked .c100 files checked by the TextMate grammar. Counts include tests,',
+      'benchmarks and packed compiler data. GitHub Linguist reports languages separately.', ''
+    ].join('\n');
+    console.log(report);
+    if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
   }
   registry.dispose();
   console.log('C100 TextMate scopes and language configuration passed');
