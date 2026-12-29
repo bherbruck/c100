@@ -65,3 +65,51 @@ do
     python3 bench/pack.py build/old build/new build/old.ll --seed build/seed.c100 --rounds 5
 done
 ```
+
+## Scheduling byte-pair substitutions
+
+Replacing an individual pair across every template took 128 scans.
+The checked packer now computes a schedule once per process. A later
+replacement must wait if it consumes a previous output or could match
+bytes overlapping the other rule in either direction. All remaining
+rules commute. Equal adjacent matches within a rule retain left-to-right
+priority. The 128 unique rules take 13 passes, using a lookup table in
+an existing scratch bank. The [regression test](../tools/test_seed_parallel_native.py)
+compares each block against the ordered substitutions, covering overlapping
+rules, repeated symbols, 96-byte record boundaries and the 262,144-byte
+limit. A malformed or oversized template still publishes no bytes.
+
+The [nine paired samples](pack-pairs.json) use one warmup per mode and
+alternate both binaries at llc O2. The 3,789,575-byte compiler source,
+76 markers and 1,114,112-byte LLVM module are identical within this
+comparison. The executable grew by 32 bytes to 143,648 bytes. Generation
+must reproduce the source byte for byte. Verification must produce no
+output. These medians cover only the packer. The machine and shared
+quota were the same as above. Different sources and scheduling load
+prevent a direct comparison with the earlier five-run measurements.
+
+| Operation | CPU before ms | CPU after ms | CPU saved | Wall before ms | Wall after ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Archive verify | 541.9 | 198.5 | 63.4% | 2738.0 | 945.3 |
+| Archive generate | 481.8 | 190.1 | 60.6% | 2033.5 | 790.2 |
+| Compact verify | 460.0 | 138.6 | 69.9% | 1808.1 | 715.7 |
+| Compact generate | 264.0 | 94.0 | 64.4% | 1098.2 | 382.4 |
+
+Use the 0.154 installed compiler and the LLVM and linker versions above.
+Set C100_IR to the absolute path to bin/c100-ir. Both packers receive
+the module generated from the newer source.
+
+```sh
+set -eu
+mkdir -p build
+git show 6b148d8e:tools/pack-ir.c100 > build/before.c100
+git show 25a0dcaf:tools/pack-ir.c100 > build/after.c100
+git show 25a0dcaf:compiler/seed.c100 > build/input.c100
+for version in before after
+do
+    "$C100_IR" --compiler < "build/$version.c100" > "build/$version.ll"
+    llc -filetype=obj -O=2 -o "build/$version.o" - < "build/$version.ll"
+    ld -static -e _start --build-id=none -o "build/$version" "build/$version.o"
+done
+python3 bench/pack.py build/before build/after build/after.ll --seed build/input.c100 --rounds 9
+```
