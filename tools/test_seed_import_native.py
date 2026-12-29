@@ -1014,16 +1014,16 @@ def project_imports(work, cli, zero):
     work.mkdir()
     planner = cli.with_name("c100-plan")
     for command, plan in (
-            ("c-header --project root --locked pins", [5,3,5,0,130,61,131]),
-            ("llvm --project root --locked pins --c-imports", [6,3,5,0,130,61,15,141,271,142,270]),
-            ("lock --project root --entry --c-imports -o pins", [7,3,0,7,130,66,68,237]),
-            ("lock --project root --c-imports --entry --verify pins", [7,3,7,0,130,68,237]),
+            ("c-header --project root --locked pins", [5,3,5,0,"130:0",61,131]),
+            ("llvm --project root --locked pins --c-imports", [6,3,5,0,"130:0",61,15,141,271,142,270]),
+            ("lock --project root --entry --c-imports -o pins", [7,3,0,7,"130:0",66,68,237]),
+            ("lock --project root --c-imports --entry --verify pins", [7,3,7,0,"130:0",68,237]),
             ("run --project root --c-declarations header --locked pins --c-object obj",
-             [9,3,7,0,268,5,130,61,127,9,0,128,8,129,12]),
+             [9,3,7,0,"268:5","127:9","130:0",61,128,8,129,12]),
             ("build --project root --c-imports source --c-object obj --opt 2 -o exec",
-             [11,3,0,11,130,61,127,7,5,128,9,129,11])):
+             [11,3,0,11,"127:7","128:5","130:0",61,128,9,129,11])):
         raw = ("\0".join(command.split())+"\0\0").encode()
-        assert list(map(int, clean(planner, data=raw, isolated=True).split())) == plan
+        assert clean(planner, data=raw, isolated=True).split() == [str(v).encode() for v in plan]
 
     root, pins = work/"$app #1", work/"pins #1"
     root.mkdir()

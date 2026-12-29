@@ -347,12 +347,12 @@ def task_plans(planner):
                 pinned = pin or (project and cmd == "build")
                 plan = [len(args), *(args.index(w)+1 if w in args else 0
                                      for w in ("root", "pin", "out")),
-                        *([61] if project else []), 23, args.index("_entry2")+1, source,
-                        args.index(value)+1 if has_arg else 0,
-                        4+int(pinned)+2*int(printing), 8 if level == "0" else 9,
+                        f"23:{args.index('_entry2')+1}",
+                        *([f"{source}:{args.index(value)+1 if has_arg else 0}"] if source else []),
+                        *([61] if project else []), 4+int(pinned)+2*int(printing), 8 if level == "0" else 9,
                         10, 11 if cmd == "build" else 12]
                 data = ("\0".join(args)+"\0\0").encode()
-                assert list(map(int, invoke(planner, data, 0).split())) == plan, args
+                assert invoke(planner, data, 0).split() == [str(v).encode() for v in plan], args
                 total += 1
     for args in (
         ["run", "x", "--input-hex", "23"], ["build", "x", "--stdin", "-o", "out"],
@@ -390,6 +390,45 @@ def task_plans(planner):
         data = ("\0".join(args)+"\0\0").encode()
         assert invoke(planner, data, 2) == b"", args
     print(f"Async planner passed {total} plans plus malformed options and bounds")
+
+
+def input_selectors(folder):
+    """A slot always refers to the original argv, even after appending exports."""
+    import shutil
+    planner = folder / "bin/c100-plan"
+    for raw, expected in (
+        ("lock --project root --entry --async job -o pins", "8 3 0 8 68:6 66 68 237"),
+        ("lock --project root --entry --freestanding --target aarch64-linux-gnu --verify pins",
+         "9 3 9 0 273:0 68 237"),
+        ("prove --project root --entry --async job --certify half --strict --proof-cache cache -o art --json",
+         "14 3 0 13 23:6 236:0 72:11 39:8 61 39 11 41"),
+        ("prove --project root --entry --async job --strict --json", "8 3 0 0 157:6 157 1"),
+        ("replay-proof --project root --entry half art --async job --json", "9 3 0 0 23:8 39:5 40:6 61 40"),
+        ("build --project root --cache cache --locked pins --require-cert half art -o out",
+         "12 3 7 12 182:5 61 47 9 10 5 8 10 11"),
+        ("check --project root --entry --c-api --export hi --export there --c-declarations reviewed",
+         "11 3 0 0 150:7 150:9 268:11 61 15 140 16 17 142"),
+        ("test --async go --input-hex ff input", "6 0 0 0 23:3 13:5 13 6 8 10 14 0 6"),
+    ):
+        data = ("\0".join(raw.split())+"\0\0").encode()
+        assert invoke(planner, data, 0).split() == expected.encode().split(), raw
+
+    # Fault the private planner reply and verify no child gains access
+    # to the source, including when asked for a just-appended argument.
+    proxy = folder / "slot checks"
+    proxy.mkdir()
+    shutil.copy2(folder / "bin/c100", proxy / "c100")
+    (proxy / "app").write_text("module app; i32 main(){return 0;}")
+    for tool, script in (("c100-plan", 'printf "2 0 0 0 %s " "$FIELDS"'),
+                         ("c100-ir", ": > invoked")):
+        path = proxy / tool
+        path.write_text("#!/bin/sh\n" + script + "\n")
+        path.chmod(0o700)
+    for fields in ("150:2 23:3 1", "23:0 1", "13: 1", "127:-1 1", "23:02 1",
+                   "150:2:2 1", "44:2 1", "999:1 1", "23:2", "45:2 1", "36:0 1", "272:0 1"):
+        proc = subprocess.run([proxy / "c100", "check", "app"], cwd=proxy,
+                              env={"PATH": "", "FIELDS": fields}, capture_output=True, timeout=5)
+        assert proc.returncode == 2 and not proc.stdout and not (proxy / "invoked").exists(), (fields, proc)
 
 
 def exercise_tasks(folder):
@@ -2748,13 +2787,13 @@ def project_loopback(folder):
     cli = folder/"bin/c100"
     planner = folder/"bin/c100-plan"
     for raw, plan in (
-            ("lock --project app --entry --linux-loopback -o pins", [7,3,0,7,36,66,68,237]),
-            ("lock --project app --linux-loopback --entry --verify pins", [7,3,7,0,36,68,237]),
+            ("lock --project app --entry --linux-loopback -o pins", [7,3,0,7,"36:0",66,68,237]),
+            ("lock --project app --linux-loopback --entry --verify pins", [7,3,7,0,"36:0",68,237]),
             ("run --project app --input-file request --locked pins --linux-loopback",
-             [8,3,7,0,36,61,37,5,35,8,10,12]),
-            ("build --project app --linux-loopback --opt 2 -o program", [8,3,0,8,36,61,35,9,10,11])):
+             [8,3,7,0,"36:0","37:5",61,35,8,10,12]),
+            ("build --project app --linux-loopback --opt 2 -o program", [8,3,0,8,"36:0",61,35,9,10,11])):
         frame = ("\0".join(raw.split()) + "\0\0").encode()
-        assert list(map(int, invoke(planner, frame, 0).split())) == plan
+        assert invoke(planner, frame, 0).split() == [str(v).encode() for v in plan]
     base = BUILD.parent/"examples/network"
     root = folder/"loopback $project"
     root.mkdir()
@@ -6487,6 +6526,7 @@ if __name__ == "__main__":
         verify(folder / "bin/c100-plan")
         test_batch_protocol(folder / "bin/c100-plan")
         task_plans(folder / "bin/c100-plan")
+        input_selectors(folder)
         exercise_tasks(folder)
         test_case_modes(folder)
         exercise_programs(folder)

@@ -332,27 +332,6 @@ pick() {
     while [ "$n" -gt 1 ]; do shift; n=$((n-1)); done
     selected=$1
 }
-# Append the selected argv words without re-tokenizing names as shell
-# text. Original positions remain valid until every path is resolved.
-case $actions in
-    '150 '*)
-        actions=${actions#150 }
-        while [ "${actions%% *}" != 0 ]; do
-            pick "${actions%% *}" "$@"
-            set -- "$@" "$selected"
-            actions=${actions#* }
-        done
-        actions=${actions#0 } ;;
-esac
-declarations=
-case $actions in
-    '268 '*)
-        read -r prefix headerarg actions <<EOF
-$actions
-EOF
-        pick "$headerarg" "$@"; declarations=$selected
-        [ -f "$declarations" ] && [ ! -L "$declarations" ] || fail 'invalid C declarations' ;;
-esac
 resolve_source() {
     [ -f "$source" ] && [ ! -L "$source" ] || fail 'expected a regular source'
     case $source in */*) root=${source%/*}; root=${root:-/} ;; *) root=. ;; esac
@@ -398,45 +377,59 @@ directory_names() {
     done
     printf '\000'
 }
-project=
-pins=
-entries=
-proof_task=
-manifest_route=
-lock_task=
-# An explicit project profile selects the lock writer and lowering pass.
-# The receipt and inventory checks are shared with ordinary applications.
-lock_writer=--lock-project
-project_lowering=
-core_receipt=
-case $actions in
-    '272 66 68 237'|'272 68 237'|'272 61 '*)
-        actions=${actions#272 }
-        core_receipt=U
-        project_lowering=--transform-project-locked ;;
-    '273 66 68 237'|'273 68 237'|'273 61 '*)
-        actions=${actions#273 }
-        core_receipt=W
-        lock_writer=--transform-aarch64-lock-project
-        project_lowering=--transform-aarch64-project-locked ;;
-    '130 66 68 237'|'130 68 237'|'130 61 '*|'130 15 '*)
-        actions=${actions#130 }
-        lock_writer=--c-imports-lock
-        project_lowering=--c-imports-project-locked ;;
-    '36 66 68 237'|'36 68 237'|'36 61 '*)
-        actions=${actions#36 }
-        lock_writer=--linux-loopback-lock
-        project_lowering=--linux-loopback-project-locked ;;
-    '44 66 68 237'|'44 68 237'|'44 61 '*)
-        actions=${actions#44 }
-        lock_writer=--linux-loopback-tls-lock
-        project_lowering=--linux-loopback-tls-project-locked ;;
-esac
-case $actions in
-    '66 68 237 '*|'68 237 '*)
-        pick "${actions##* }" "$@"
-        lock_task=$selected
-        actions=${actions% *} ;;
+project= pins= entries= proof_task= manifest_route= lock_task=
+lock_writer=--lock-project project_lowering= core_receipt=
+task= inputmode=0 script= runtime_arg= grant= tls_ca= tls_chain= tls_key=
+adapter= foreign_source= declarations= strict_certificate=
+native_cache= cache_result= cache_path= proof_target= certificate=
+# C100 assigns each optional argument a role before executable actions.
+# Resolve only original positions, even after appending exported names.
+while :; do
+    field=${actions%% *}
+    case $field in *:*) ;; *) break ;; esac
+    [ "$field" != "$actions" ] || fail 'missing command action'
+    actions=${actions#* }
+    case $field in
+        272:0) core_receipt=U; project_lowering=--transform-project-locked; continue ;;
+        273:0) core_receipt=W; lock_writer=--transform-aarch64-lock-project
+               project_lowering=--transform-aarch64-project-locked; continue ;;
+        130:0) lock_writer=--c-imports-lock; project_lowering=--c-imports-project-locked; continue ;;
+        36:0) lock_writer=--linux-loopback-lock; project_lowering=--linux-loopback-project-locked; continue ;;
+        44:0) lock_writer=--linux-loopback-tls-lock; project_lowering=--linux-loopback-tls-project-locked; continue ;;
+        236:0) strict_certificate=1; continue ;;
+        14:0|15:0|16:0) inputmode=${field%%:*}; continue ;;
+    esac
+    role=${field%%:*} slot=${field#*:}
+    case $slot in ''|0*|*[!0-9]*) fail 'invalid argument slot' ;; esac
+    [ "$slot" -le "$argc" ] || fail 'invalid argument slot'
+    pick "$slot" "$@"
+    case $role in
+        150) set -- "$@" "$selected" ;;
+        268) declarations=$selected
+             [ -f "$declarations" ] && [ ! -L "$declarations" ] || fail 'invalid C declarations' ;;
+        68) lock_task=$selected ;;
+        157) proof_task=$selected ;;
+        23) task=$selected ;;
+        13) inputmode=$role; script=$selected ;;
+        15|16) inputmode=$role; runtime_arg=$selected ;;
+        37) grant=$selected ;;
+        45) tls_ca=$selected ;;
+        282) tls_chain=$selected ;;
+        283) tls_key=$selected ;;
+        127) adapter=$selected ;;
+        128) case $selected in /*) foreign_source=$selected ;; *) foreign_source=./$selected ;; esac ;;
+        182) cache_path=$selected; native_cache=1 ;;
+        72) cache_path=$selected ;;
+        39) proof_target=$selected ;;
+        40) certificate=$selected ;;
+        *) fail 'unknown argument role' ;;
+    esac
+done
+# A project profile must accompany a complete lock plan or an entry.
+# File import checks also use the C API snapshot without a project.
+case $project_lowering/$actions in
+    /*|*'/66 68 237'|*'/68 237'|*'/61 '*|'--c-imports-project-locked/15 '*) ;;
+    *) fail 'invalid project profile' ;;
 esac
 case $actions in
     '61 '*|'62 '*|'66 68 237'|'67 69 237'|'68 237'|'69 237'|91|107|'143 144 237'|'144 237'|'157 '*|158)
@@ -464,10 +457,6 @@ case $actions in
         esac
         if [ "$project" = 157 ]; then
             proof_options=$input_end
-            if [ "$actions" != "$proof_options" ]; then
-                pick "${actions%% *}" "$@"
-                proof_task=$selected
-            fi
             actions=157
         fi
         total=0
@@ -542,8 +531,6 @@ EOF
         esac ;;
     '13 '*)
         actions=${actions#13 }
-        # Optional task arguments can be zero. Only the last zero
-        # separates actions from the nonzero file argument indices.
         entries=${actions##* 0 }
         actions=${actions% 0 *}
         [ -n "$entries" ] || fail 'empty test plan' ;;
@@ -619,99 +606,20 @@ EOF
         fi
         exec "$bin/c100-ir" ${growth:+"$growth"} "$option" "$@" ;;
 esac
-# The C100 planner validates the task and provider flags and chooses which argument
-# belongs to compilation and which belongs only to program execution.
-task=
-script=
-runtime_arg=
-grant=
-tls_ca=
-case $actions in
-    '45 '*)
-        read -r prefix caarg chainarg keyarg actions <<EOF
-$actions
-EOF
-        pick "$caarg" "$@"; tls_ca=$selected
-        pick "$chainarg" "$@"; tls_chain=$selected
-        pick "$keyarg" "$@"; tls_key=$selected
-        for credential in "$tls_ca" "$tls_chain" "$tls_key"; do
-            [ -f "$credential" ] && [ -r "$credential" ] || fail 'expected a readable TLS file'
-        done ;;
-    '37 '*)
-        read -r prefix inputarg actions <<EOF
-$actions
-EOF
-        pick "$inputarg" "$@"
-        grant=$selected ;;
-    '23 '*)
-        read -r prefix entryarg inputmode inputarg actions <<EOF
-$actions
-EOF
-        pick "$entryarg" "$@"
-        task=$selected
-        if [ "$inputarg" != 0 ]; then
-            pick "$inputarg" "$@"
-            if [ "$inputmode" = 13 ]; then script=$selected; else runtime_arg=$selected; fi
-        fi ;;
-esac
-adapter=
-foreign_source=
-case $actions in
-    '127 '*)
-        read -r prefix objectarg adapterarg actions <<EOF
-$actions
-EOF
-        if [ "$objectarg" != 0 ]; then
-            pick "$objectarg" "$@"; adapter=$selected
-            [ -f "$adapter" ] && [ ! -L "$adapter" ] || fail 'invalid adapter object'
-        fi
-        if [ "$adapterarg" != 0 ]; then
-            pick "$adapterarg" "$@"
-            case $selected in /*) foreign_source=$selected ;; *) foreign_source=./$selected ;; esac
-            [ -f "$foreign_source" ] && [ ! -L "$foreign_source" ] || fail 'invalid adapter source'
-        fi ;;
-esac
-strict_certificate=
-case $actions in
-    '236 '*) strict_certificate=1; actions=${actions#236 } ;;
-esac
-native_cache=
-cache_result=
-cache_path=
-case $actions in
-    '182 '*)
-        read -r prefix cachearg actions <<EOF
-$actions
-EOF
-        pick "$cachearg" "$@"; cache_path=$selected; native_cache=1 ;;
-    '72 '*)
-        read -r prefix cachearg actions <<EOF
-$actions
-EOF
-        pick "$cachearg" "$@"; cache_path=$selected ;;
-esac
-proof_target=
-case $actions in
-    '39 '*)
-        read -r prefix namearg actions <<EOF
-$actions
-EOF
-        pick "$namearg" "$@"; proof_target=$selected
-        actions="39 $actions" ;;
-    40|'40 '*)
-        if [ "$project" = 61 ]; then
-            read -r prefix namearg certarg <<EOF
-$actions
-EOF
-            pick "$namearg" "$@"; proof_target=$selected
-            pick "$certarg" "$@"; certificate=$selected
-            actions=40
-        else
-            proof_target=$3
-            certificate=$4
-        fi
-        [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid certificate file' ;;
-esac
+if [ -n "$tls_ca$tls_chain$tls_key" ]; then
+    for credential in "$tls_ca" "$tls_chain" "$tls_key"; do
+        [ -f "$credential" ] && [ -r "$credential" ] || fail 'expected a readable TLS file'
+    done
+fi
+if [ -n "$adapter" ]; then
+    [ -f "$adapter" ] && [ ! -L "$adapter" ] || fail 'invalid adapter object'
+fi
+if [ -n "$foreign_source" ]; then
+    [ -f "$foreign_source" ] && [ ! -L "$foreign_source" ] || fail 'invalid adapter source'
+fi
+if [ "$actions" = 40 ]; then
+    [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid certificate file'
+fi
 pin=
 if [ "$project" = 61 ] && [ -n "$pins" ]; then pin=$pins/main.c100.lock; fi
 if [ "$pinarg" != 0 ]; then
