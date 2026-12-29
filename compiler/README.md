@@ -578,10 +578,10 @@ The seed keeps each borrowed argument live through subsequent arguments
 and the call. It reserves the source while evaluating range bounds and
 the destination while evaluating a store. For a local initialized directly
 from a subview, the parent slice's last use can precede evaluation of the
-bounds. An immediate subscript can reborrow the named array or slice to
-compute the index. The temporary borrow ends before access to the element.
-A conflicting path through the backing array remains invalid. The seed
-still reserves views of deeper projections during index evaluation.
+bounds. An immediate subscript can reborrow the same source to compute
+the index, including an array field inside a record. The temporary borrow
+ends before access to the element. A conflicting path through the backing
+array or a move of the owner during index evaluation remains invalid.
 
 Indexing a mutable slice, including a read, counts as an external effect
 and violates `#pure`. Reading `.len` and creating a view add no effect

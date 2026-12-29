@@ -389,9 +389,14 @@ checker follows shared copies, subviews and element loans back to
 that source. A [shared slice capture](seed-lambdas.md#shared-slice-captures)
 keeps the loan live through the last use of every closure copy,
 including evaluation of later arguments to a borrowed callback.
-Moving or freeing an owner while a view is live is rejected. The seed guards the source while evaluating bounds and
-immediate subscripts, so an `E0500` diagnostic can point directly to
-a conflicting argument where stage zero marks the containing access.
+Moving or freeing an owner while a view is live is rejected.
+
+In `view(p.bytes, 0, 2)[choose(&mut *p)]`, the bounds have already
+been checked when `choose` runs. The helper can change the same object
+before the element is read. The owner must still be live when the index
+returns. Calling `drop(move p)` in its place fails with `E0500` at the
+subscript. The compiler keeps a borrowed parent live through the index,
+so using a conflicting path to the same object still fails.
 
 ### Proving the bounds
 
@@ -473,8 +478,8 @@ element, the read sees that change. A view formed directly from a named
 array also permits a temporary reborrow in its index. For example, in
 `view(a, 0, 1)[choose(view_mut(a, 0, 1))]` both bounds are checked
 before `choose` runs. Suspending in the index or accessing the backing
-array through a conflicting path still fails. Views of deeper projections
-keep the conservative reservation.
+array through a conflicting path still fails. The same rules apply
+when the array is reached through fields and checked subscripts.
 
 When a subview directly initializes a local, the source stays reserved
 while both bounds are evaluated. In `auto q = view_mut(p, 0, a.len);`
