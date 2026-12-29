@@ -2358,7 +2358,7 @@ EOF
     48) exec "$bin/c100-ir" ${growth:+"$growth"} --live "$source" --require-cert "$4" "$5" ;;
     '47 '*' 164') guarded_check_json "$@" ;;
     '47 '*) proof_snapshot ;;
-    '49 '*)
+    '49 '*|'2 49 '*)
         if [ "$project" = 61 ] || [ -n "$out" ] || [ "${actions##* }" != 0 ]; then proof_snapshot; fi ;;
     '15 '*) : ;;
     *) if [ -n "$native_cache" ] || { [ "$project" = 61 ] && [ -n "$out" ]; }; then proof_snapshot; fi ;;
@@ -2424,7 +2424,10 @@ EOF
         fi
         printf '%s\n' "$report"
         exit "$status" ;;
-    '49 '*|'50 '*)
+    '49 '*|'2 49 '*|'50 '*)
+        case $actions in
+            '2 49 '*) compile --check-project-locked; actions=${actions#2 } ;;
+        esac
         read -r op runarg seedarg fuelarg priorarg <<EOF
 $actions
 EOF

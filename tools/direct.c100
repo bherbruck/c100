@@ -1921,8 +1921,9 @@ i32 campaignEnd(i32 start,bool project) {
     return limit(start);
 }
 
-// A single named target precedes the campaign options. Pass numbers as
-// original argv indices so the compiler can check the entire u64 seed.
+// A single named target or replay case precedes the campaign options.
+// Validate counts before any graph or case reads. Pass the original
+// argv indices so the VM can independently check the entire u64 seed.
 i32 samplePlan(i32 command,i32 end) {
     i32 file=end+1;
     end=limit(file);
@@ -1969,11 +1970,23 @@ i32 samplePlan(i32 command,i32 end) {
         }
         if (key==ROOT && root==0) { root=count; continue; }
         if (key==PIN && pin==0) { pin=count; continue; }
-        if (key==RUNS_ARG && command==FUZZ && runs==0) { runs=count; continue; }
-        if (key==SEED_ARG && command==FUZZ && seed==0) { seed=count; continue; }
+        if (key==RUNS_ARG && command==FUZZ && runs==0) {
+            if (io_read(start)==48 || scheduleNumber(start,1000000)!=end) { return 2; }
+            runs=count;
+            continue;
+        }
+        if (key==SEED_ARG && command==FUZZ && seed==0) {
+            if (scheduleWord(start)!=end) { return 2; }
+            seed=count;
+            continue;
+        }
         if (key==SAVE_CASE && command==FUZZ && save==0) { save=count; continue; }
         if (key==FROM_FLAG && command==FUZZ && prior==0) { prior=count; continue; }
-        if (key==FUEL_ARG && fuel==0 && command!=REPLAY_CASE) { fuel=count; continue; }
+        if (key==FUEL_ARG && fuel==0 && command!=REPLAY_CASE) {
+            if (io_read(start)==48 || scheduleNumber(start,100000000)!=end) { return 2; }
+            fuel=count;
+            continue;
+        }
         return 2;
     }
     if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
@@ -1982,6 +1995,9 @@ i32 samplePlan(i32 command,i32 end) {
         send(count); send(3); send(pin); send(save); send(APP);
     } else { send(count); send(root); send(pin); send(save); }
     emitRequirements(guards);
+    // The file driver checks the pinned graph before opening a witness.
+    // Unpinned runs already check it while creating the private lock.
+    if (!project && pin!=0 && prior!=0) { send(VERIFY_PIN); }
     if (command!=ENUMERATE) { send(SAMPLE_VM); } else { send(ENUMERATE_VM); }
     send(runs); send(seed); send(fuel); send(prior);
     return io_finish();
