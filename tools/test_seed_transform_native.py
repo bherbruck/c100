@@ -16,7 +16,7 @@ import test_compress as compression
 import test_reduction as reduction
 import test_transform as abi
 import test_seed_array_native as array_tests
-from test_seed_ownership import THIN_SLOTS
+from test_seed_ownership import MATRIX_ALIASES, THIN_SLOTS
 from test_seed_record_native import TAG_NESTED
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1002,6 +1002,23 @@ def tagged_slot_budget(frames):
     # run invokes inc before any trap cases can replace the staged result.
     peak = max(frames["take"], frames["run"] + frames["inc"], frames["dec"])
     return loan_runner(2 + frames["transform_main"] + peak, (0,4,4,2,6))
+
+
+MATRIX_TRANSFORM = MATRIX_ALIASES.replace("i32 main(){return run(0);}", """
+i32 transform_main(slice<u8> src,slice_mut<u8> dst){
+    dst[0]=17;
+    i32 n=run(src[0]);
+    dst[0]=cast<u8>(n);
+    return n;
+}
+""")
+
+
+def matrix_alias_budget(frames):
+    # edit and read both invoke inc before any trapping branch.
+    peak = max(n + (frames["inc"] if fn in ("edit", "read") else 0)
+               for fn, n in frames.items() if fn not in ("run", "transform_main"))
+    return loan_runner(2 + frames["transform_main"] + frames["run"] + peak, (0,6,6,3,4))
 
 
 # An async signature can name an absent branch. The program contains
@@ -2171,7 +2188,8 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed",
                                             "nested", "parray", "dispatch", "grid", "capture", "borrow",
                                             "shift", "fill", "local", "places", "records", "sequences",
-                                            "slot_dispatch", "tag_loans", "rows", "tag_slots", "inactive"):
+                                            "slot_dispatch", "tag_loans", "rows", "tag_slots",
+                                            "matrix_alias", "inactive"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -2383,6 +2401,12 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
                 f"type A{i}=A{i-1}[1];" for i in range(1, depth+1))
             put = f"void put(mut A{depth}* p){{(*p)" + "[0]" * depth + "=42;}"
             data = ("module ranks;" + rows + put + main).encode()
+            assert bool(run(stream, mode, data=data, status=int(depth > 32))) == (depth == 32)
+            # Alias comparison follows the same rank limit as indexing.
+            rows = "type A0=fn(i32)->i32;type B0=fn(i32)->i32;" + "".join(
+                f"type A{i}=A{i-1}[1];type B{i}=B{i-1}[1];" for i in range(1, depth+1))
+            convert = f"B{depth} convert(A{depth} x){{return x;}}"
+            data = ("module ranks;" + rows + convert + main).encode()
             assert bool(run(stream, mode, data=data, status=int(depth > 32))) == (depth == 32)
         for width in (1024, 1025):
             rows = f"type Row=u8[{width}];type Table=Row[2];"
@@ -2650,6 +2674,7 @@ def main():
         probe(tmp, args, "tag_loans", TAG_LOANS, tag_loan_budget)
         probe(tmp, args, "inactive", INACTIVE_SLOTS, inactive_slot_budget)
         probe(tmp, args, "tag_slots", TAGGED_SLOTS, tagged_slot_budget)
+        probe(tmp, args, "matrix_alias", MATRIX_TRANSFORM, matrix_alias_budget)
         probe(tmp, args, "nested_slots", TAG_NESTED, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "rows", ROW_LOANS, row_loan_budget)
         for name, source in (("matrix", array_tests.MATRIX), ("packed", array_tests.PACKED)):

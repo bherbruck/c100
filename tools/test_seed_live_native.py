@@ -2594,7 +2594,7 @@ i32 main(){return tick(41);}
                     assert ask("call @6 41")["value"] == result and ask("call @6 0") == trap
 
 
-def callback_rows_reload(exe, source, tools):
+def callback_rows_reload(exe, source, tools, *, nested):
     """Check a change in one nested contract, then in the full interface."""
     from test_seed_native import ZERO
 
@@ -2609,6 +2609,10 @@ i32 dec(i32 n) #requires(n>0){return n-1;}
 i32 edit(mut Pair* p){(*p)[1]=inc;return (*p)[1](41);}
 i32 main(){Edit f=edit;Table data=[dec,dec];return f(&mut data);}
 """
+    if nested:
+        original = original.replace("type Table=A[2];", "type Row=A[2];type Table=Row[2];")
+        original = original.replace("type Pair=B[2];", "type Other=B[2];type Pair=Other[2];")
+        original = original.replace("(*p)[1]", "(*p)[1][0]").replace("[dec,dec]", "[[dec,dec],[dec,dec]]")
     for args in ([ZERO, "live", source], [exe, "--live", source], native(exe, source, tools)):
         source.write_text(original)
         with loan_session(args) as ask:
@@ -3796,7 +3800,8 @@ def exercise(exe, folder, tools):
     stack_loans(exe, source, tools)
     loan_reload(exe, source, tools)
     tagged_callbacks(exe, source, tools)
-    callback_rows_reload(exe, source, tools)
+    for nested in (False, True):
+        callback_rows_reload(exe, source, tools, nested=nested)
     tagged_reload(exe, source, tools)
     inline_tag_reload(exe, source, tools)
     borrowed_values(exe, source, tools)

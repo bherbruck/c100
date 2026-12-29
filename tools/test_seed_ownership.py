@@ -211,6 +211,59 @@ i32 main(){
     return grid[1][0](43);
 }
 """
+# Row types have different declaration IDs at every level. Copies
+# and matches retain the old cells after writes through a pointer or view.
+MATRIX_ALIASES = """module matrices;
+type A=fn(i32 n)->i32 #requires(n>0);
+type B=fn(i32 x)->i32 #requires(x>0);
+type Row=A[2];
+type Pair=B[2];
+type Grid=Row[2];
+type Table=Pair[2];
+type Copy=fn(Grid)->Grid;
+type Edit=fn(mut Grid*)->i32;
+type Read=fn(slice<Row>)->i32;
+i32 inc(i32 n) #requires(n>0){return n+1;}
+i32 dec(i32 n) #requires(n>0){return n-1;}
+Table copy(Table t){return t;}
+i32 read(slice<Pair> rows){return rows[1][1](41);}
+i32 edit(mut Table* p){
+    auto before=*p;
+    auto row=&mut (*p)[1];
+    (*row)[1]=dec;
+    return before[1][1](41);
+}
+void patch(slice_mut<Pair> rows){rows[1][0]=inc;}
+T id<T>(T t){return t;}
+i32 run(u8 mode){
+    Grid data=[[inc,dec],[dec,inc]];
+    Copy clone=copy;
+    Table saved=clone(data);
+    auto first=id::<Grid>(saved);
+    auto second=id::<Table>(first);
+    Option<Grid> full=Some(first);
+    Option<Table> tagged=full;
+    Edit update=edit;
+    #check(update(&mut data)==42);
+    #check(data[1][1](43)==42 && second[1][1](41)==42);
+    patch(view_mut(data,0,2));
+    #check(data[1][0](41)==42 && data[0][1](43)==42);
+    Read inspect=read;
+    #check(inspect(view(saved,0,2))==42);
+    if (mode==1){return data[2][1/0](0);}
+    if (mode==2){return data[0][2](1/0);}
+    if (mode==3){#check(false);}
+    if (mode==4){return data[1][1](0);}
+    match(tagged){
+        Some(t)=>{return t[1][1](41);}
+        None=>{return -1;}
+    }
+}
+i32 main(){return run(0);}
+"""
+MATRIX_ALIAS_TRAP = MATRIX_ALIASES.replace("return run(0);", "return run(4);")
+
+
 CALLBACK_WIDE = """module large;
 type A=fn(i32)->i32;
 type B=fn(i32)->i32;
@@ -228,8 +281,26 @@ i32 get(i32* p,i32 n)#requires(n>0){return *p;}
 i32 main(){i32 x=42;Read f=get;return f(&x,0);}
 """
 
+MATRIX_TYPES = "type A=fn(i32)->i32;type B=fn(i32)->i32;type Row=A[2];type Grid=Row[2];"
+
 POINTER_ERRORS = {
     "E0400": [
+        MATRIX_TYPES + "type Pair=B[3];"
+        "type F=fn(Row[3])->i32;i32 receive(Pair[2] t){return 0;}i32 main(){F f=receive;return 0;}",
+        MATRIX_TYPES + "Grid flat(B[4] r){return r;}i32 main(){return 0;}",
+        MATRIX_TYPES + "type Pair=B[3];"
+        "type Table=Pair[2];void edit(mut Grid* p){mut Table* q=p;}i32 main(){return 0;}",
+        MATRIX_TYPES + "type Pair=B[3];"
+        "type F=fn(slice<Row>)->i32;i32 receive(slice<Pair> s){return 0;}i32 main(){F f=receive;return 0;}",
+        MATRIX_TYPES + "type Pair=B[2];"
+        "type Table=Pair[2];type F=fn(slice<Row>)->i32;i32 receive(slice_mut<Pair> s){return 0;}"
+        "i32 main(){F f=receive;return 0;}",
+        "type A=fn(i32)->i32;type B=fn(i32)->i32 #pure;type Row=A[2];type Grid=Row[2];"
+        "type Pair=B[2];type Table=Pair[2];Option<Grid> castTag(Option<Table> t){return t;}"
+        "i32 main(){return 0;}",
+        "type A=fn(i32)->i32;type B=fn(i32 x)->i32 #requires(x>0);type Row=A[2];"
+        "type Grid=Row[2];type Pair=B[2];type Table=Pair[2];type F=fn(mut Grid*)->i32;"
+        "i32 receive(mut Table* p){return 0;}i32 main(){F f=receive;return 0;}",
         "type A=fn(i32)->i32;type B=fn(i32)->i32;type F=fn(A[2])->i32;"
         "i32 g(B[3] v){return 0;}i32 main(){F f=g;return 0;}",
         "type A=fn(i32)->i32;type B=fn(i32)->i32;type F=fn(slice<A>)->i32;"
@@ -266,6 +337,11 @@ POINTER_ERRORS = {
         "void put(i32* x){}i32 main(){Write f=put;return 0;}",
     ],
     "E0500": [
+        MATRIX_TYPES + "type Pair=B[2];"
+        "type Table=Pair[2];void edit(mut Grid* p){mut Table* q=&mut *p;auto first=(*p)[0];"
+        "(*q)[1]=first;}i32 main(){return 0;}",
+        MATRIX_TYPES + "type Pair=B[2];"
+        "type Table=Pair[2];void edit(own Grid* p){Table* q=&*p;free(p);auto old=*q;}i32 main(){return 0;}",
         "type A=fn(i32)->i32;type Row=A[2];void bad(mut Row* p){auto q=&mut (*p)[0];auto f=(*p)[1];*q=f;}"
         "i32 main(){return 0;}",
         "type A=fn(i32)->i32;type Row=A[2];void bad(own Row* p){auto q=&(*p)[0];free(p);auto v=*q;}"
@@ -798,6 +874,10 @@ def thin_checks(src, out):
     compare(src, out, CALLBACK_TAG_ROWS)
     compare(src, out, CALLBACK_WIDE)
     compare(src, out, CALLBACK_MATRIX)
+    compare(src, out, MATRIX_ALIASES)
+    # Eight ordinary functions and one id body shared by Grid and Table.
+    assert run(STAGES[-1], "emit-c", src)[0].count(b"{p(") == 9
+    compare(src, out, MATRIX_ALIAS_TRAP, b"T0004")
     compare(src, out, POINTER_ALIASES)
     compare(src, out, POINTER_ALIAS_TRAP, b"T0004")
     compare(src, out, POINTER_TRAP, b"T0004")

@@ -137,8 +137,13 @@ can break an assignment. Live reload rejects that edit and keeps the
 previous code. A consistent change to the callable interface requires
 restarting the session.
 
-For multidimensional tables, keep the same row type on both sides of a
-conversion. The alias comparison applies to direct callback elements.
+Multidimensional tables must have the same rank and matching lengths
+on each axis. A `Table[3]` and a `Pair[3]` from the example above can share a
+generic instance. An array of two rows of three callbacks cannot
+replace three rows of two. A mutable slice of rows also requires a
+mutable source. The usual limit of 32 array dimensions and 2,048 cells
+per materialized array applies across all rows.
+
 When addressed, callback arrays of up to 256 elements use one interned
 row per element declaration. They share the 8,192 row limit with wide
 and nested arrays.
