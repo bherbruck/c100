@@ -1,6 +1,6 @@
 # Integer and numerical certificates with the standalone compiler
 
-The Linux x86-64 stream compiler can issue and replay seven integer
+The Linux x86-64 stream compiler can issue and replay eight integer
 rules, nine byte rules, five slice loop rules, three rules that use
 other checked declarations and four numerical rules using only its own
 executable. It accepts the same `C100-CERT 1`
@@ -426,6 +426,19 @@ also covers `std.net.after_close`. The standalone extractor records the
 three guard comparisons and four actual return selectors. Its checker
 recomputes the first matching exit for all nine sign pairs and compares
 the exact binder or literal with the required status policy.
+
+From the package root, replay this proof as a required check on the
+installed module.
+
+```sh
+bin/c100 prove std/net.c100 --certify after_close -o build/close.cert --json
+bin/c100 check std/net.c100 --require-cert after_close@status-selection-v1 build/close.cert --json
+```
+
+Both plain and JSON checks retain the installed source descriptor and
+verify its identity and contents, the dependency lock and the proof
+bytes before reporting success. A project copy of `std.net` still fails
+the standard module identity check even if it has identical bytes.
 
 ## Checking a classifier’s return range
 

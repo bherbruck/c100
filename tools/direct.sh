@@ -2176,9 +2176,21 @@ guard_receipt() {
         "$bin/c100-plan" --lock-project 3< "${2:-$work/guard-report}") || fail 'invalid proof report'
     [ "$accepted" = ok ] || fail 'missing proof report'
 }
+# Guarded checks against installed std modules must read the original
+# descriptor. The private snapshot alone has project identity. Bind its
+# bytes, the original inode, the lock and the evidence before success.
+guard_check_input() {
+    if [ "$project" != 61 ] && [ "$source" -ef "$bin/../std/${source##*/}" ]; then
+        issue_json=$1
+        certificate_input
+        guard_library=1
+    else
+        proof_source=$source
+        proof_snapshot "$1"
+    fi
+}
 guarded_check_json() {
-    proof_source=$source
-    proof_snapshot diagnostics
+    guard_check_input diagnostics
     check_proof_entry diagnostics
     guard_actions=$actions
     # Only the launcher writes selectors and completion count. The
@@ -2222,7 +2234,9 @@ EOFPLAN
     "$bin/c100-plan" --lock-project < "$work/requests" 3< "$work/check" 4< "$work/results" \
         5< "$work/replay.err" 6< "$work/diagnostic" > "$work/summary" || fail 'invalid guarded check report'
     [ -s "$work/summary" ] || fail 'missing guarded check report'
+    if [ -n "$guard_library" ]; then certificate_current; fi
     if [ "$status" = 0 ]; then validate_guards "$@"; fi
+    if [ -n "$guard_library" ]; then certificate_current; fi
     cat "$work/summary"
     exit "$status"
 }
@@ -2836,7 +2850,7 @@ campaign_fresh() {
 campaign_before=
 campaign_source=${source:-}
 campaign_pin=$pin
-campaign= review_launch=
+campaign= review_launch= guard_library=
 if [ -n "$native_cache" ]; then
     cache_source=$source
     cache_pin=$pin
@@ -2859,8 +2873,9 @@ case $actions in
             293) lock_writer=--c-imports-lock; review_launch=1 ;;
         esac
         # File schedules validate the replay file before checking source.
-        case $project:$actions in
-            :'193 '*) ;;
+        case "$1/$project/$actions" in
+            'schedule//193 '*) ;;
+            check/*/'47 '*) guard_check_input "" ;;
             *) proof_snapshot ;;
         esac ;;
     '47 '*|'5 '*|'7 '*|'295 '*|'297 '*|'301 '*|'303 '*) [ -n "$entries" ] || fail 'missing input snapshot' ;;
@@ -2874,7 +2889,7 @@ EOF
     pick "$certarg" "$@"; certificate=$selected
     [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid certificate file'
     if [ -n "$out" ] && [ "$out" -ef "$certificate" ]; then fail 'output aliases evidence'; fi
-    if [ "$1" = build ] || [ "$1" = run ]; then
+    if [ "$1" = build ] || [ "$1" = run ] || [ -n "$guard_library" ]; then
         guard_copy "$certificate" "$work/guard.$certarg"
         certificate=$work/guard.$certarg
     elif [ -n "$campaign" ]; then
@@ -2885,6 +2900,7 @@ EOF
     replay "$fn" "$certificate" > "$work/guard-report"
     [ -s "$work/guard-report" ] || fail 'missing proof report'
     guard_receipt "$fn"
+    if [ -n "$guard_library" ]; then certificate_current; fi
 done
 case $actions in
     '241 '*)
@@ -3199,6 +3215,10 @@ if [ -z "$entries" ]; then
         '35 '*|'43 '*) if [ -n "$peer_slot$listen_slot$udp_slot$dns_slot$tls_peer_slot" ]; then perform "$@"; else perform; fi ;;
         *) perform ;;
     esac
+    if [ -n "$guard_library" ]; then
+        validate_guards "$@"
+        certificate_current
+    fi
     exit 0
 fi
 
