@@ -2456,7 +2456,7 @@ i32 projectPlan(i32 command,i32 start) {
         else { end=limit(start); }
         if (end<0) { return 2; }
         index=index+1;
-        if (key==TASK && (scripted || command==LOCK || command==CHECK) && task==0 && taskName(start,end)) {
+        if (key==TASK && (scripted || command==LOCK || command==CHECK || command==INDEX) && task==0 && taskName(start,end)) {
             task=index;
             continue;
         }
@@ -2555,7 +2555,11 @@ i32 projectPlan(i32 command,i32 start) {
         return io_finish();
     }
     if (entry) { send(APP); } else { send(SUITE); }
-    if (command==INDEX) { send(BINDINGS); return io_finish(); }
+    if (command==INDEX) {
+        taskArguments(task,0,0);
+        send(BINDINGS);
+        return io_finish();
+    }
     if (local) {
         loopbackPlan(secure,true,credentials,input,dataArg);
         if (opt==2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }

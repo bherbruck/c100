@@ -3145,7 +3145,10 @@ def project_bindings(folder):
     for command in ("index", "status"):
         for rest in ("", "-", "--bindings", "dir --bindings --bindings", "dir --root other",
                      "dir --locked", "dir --locked --bindings", "dir --locked a --locked b",
-                     "dir --entry", "dir --json", "dir --async task", "dir --export main"):
+                     "dir --entry", "dir --json", "dir --export main", "dir --async",
+                     "dir --async 1name", "dir --async a.b", "dir --async --bindings",
+                     "dir --async run --async run", "dir --async run --input-hex 01",
+                     "dir --async run --stdin", "dir --async run --input-tcp 4"):
             data = "\0".join([command, "--project", *rest.split()]) + "\0\0"
             assert invoke(planner, data.encode(), 2) == b""
 
@@ -3221,6 +3224,61 @@ def project_bindings(folder):
         source.rename(root / "lib.c100")
         source.symlink_to("lib.c100")
         run("status", *project, status=2)
+
+    # The task selector is checked on the same graph as the bindings.
+    with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+        root = Path(tmp) / "task project"
+        root.mkdir()
+        source = root / "main.c100"
+        dep = root / "worker.c100"
+        pins = Path(tmp) / "task locks"
+        source.write_text("""module entry;
+import worker;
+async i32 run_1(){await yield_now(); return worker.value();}
+async u32 other(){return 7;}
+async bool flag(){return true;}
+async i32 argument(i32 n){return n;}
+i32 plain(){return 9;}
+""")
+        dep.write_text("module worker; pub i32 value(){return 42;} pub async i32 hidden(){return 11;}")
+        project = ("--project", root)
+        task = ("--async", "run_1")
+        locked = ("--locked", pins)
+        subprocess.run([cli, "lock", *project, "--entry", *task, "-o", pins], check=True, timeout=15)
+        expected = run("index", source, "--bindings").stdout
+        check = run("check", *project, "--entry", *task, *locked, "--json")
+        assert json.loads(expected)["revision"] == json.loads(check.stdout)["revision"]
+        for command in ("index", "status"):
+            assert run(command, *project, status=1).stderr == b"E0301 at [0,0)\n"
+            assert run(command, *project, *task).stdout == expected
+            for order in permutations((task, locked, ("--bindings",))):
+                assert run(command, *project, *sum(order, ())).stdout == expected
+            # Locks pin the graph, each request still selects its own entry.
+            assert run(command, *project, *locked, "--async", "other").stdout == expected
+            for name in ("absent", "hidden", "argument", "plain", "flag"):
+                result = run(command, *project, *locked, "--async", name, status=1)
+                assert result.stderr == b"E0400 at [0,0)\n"
+            run(command, source, *task, status=2)
+        # The private extension is limited to project bindings.
+        for mode, args in (("--mcp-file", ("--editor-bindings", *task)),
+                           ("--mcp-main", ("--editor-inventory", *task)),
+                           ("--mcp-main", ("--editor-bindings", "--async")),
+                           ("--mcp-locked", ("--editor-bindings", "--async", "")),
+                           ("--mcp-locked", ("--editor-bindings", "--stdin", "run_1")),
+                           ("--mcp-locked", ("--editor-bindings", *task, "--stdin"))):
+            result = subprocess.run(["/bin/sh", "-c", 'exec "$@" 3<"$ROOT" 4<"$STD" 5<"$PINS"',
+                                     "worker", folder / "bin/c100-ir", mode, *args],
+                                    env={"PATH": "", "ROOT": root, "STD": folder, "PINS": pins},
+                                    input=source.read_bytes(), capture_output=True, timeout=10)
+            assert result.returncode == 2 and not result.stdout, result
+        dep.write_text(dep.read_text().replace("42", "43"))
+        assert run("index", *project, *task, *locked, status=1).stderr == b"E0304 at [0,0)\n"
+        assert run("index", *project, *task).stdout != expected
+        source.write_text(source.read_text() + "i32 main(){return 0;}")
+        assert run("index", *project).stdout == run("status", *project, *task).stdout
+        assert run("index", *project, "--async", "absent", status=1).stderr == b"E0400 at [0,0)\n"
+        dep.write_text("module worker; pub i32 value(){return missing;}")
+        assert run("status", *project, *task, status=1).stderr == b"E0301 at [14,28) (imported module)\n"
 
 
 def discovery_commands(folder):
