@@ -364,6 +364,34 @@ The signed sum is normalized and rounded once to nearest, ties to even,
 using the subnormal spacing when needed. Zeros, infinities and invalid
 operations have separate bit rules.
 
+### Floating-point control checks in native code
+
+The direct emitter and stage-zero LLVM emitter can reuse a successful
+control check within a synchronous function invocation. Each invocation
+starts unchecked. A probe stays at the first operation that actually
+needs it, after operand evaluation. A skipped branch, an empty loop
+and a copy of stored bits require no probe. A prior bounds, contract or
+depth failure therefore retains priority, and T0014 still names the
+first affected expression. Status flags that accumulate during normal
+arithmetic do not change the rounding mode or the exception masks.
+
+The compiler omits a probe along a straight-line continuation already
+known to be checked. At a control-flow join or loop header it uses a
+private readiness bit. The bit can only become true after a successful
+probe on that path. It is cleared on return from calls, including
+indirect calls, foreign code and parallel work. A recursive call or
+a worker gets a fresh bit. In the single-pass direct emitter, if a call
+has already been emitted before the first numerical operation, a
+backedge might revisit that call. Such a function only uses straight-line
+reuse. There is no process-wide or thread-local cache.
+
+Coroutine dispatch retains separate checks. The standalone live emitter
+and stage-zero runtime cast helper also retain their own checks. The
+embedding contract still requires stable controls during ordinary
+execution, including signal handling. A probe cannot be atomic with
+the following arithmetic. These changes leave the masks, arithmetic
+instructions, proof replay and acceptance rules unchanged.
+
 The [native checks](../tools/test_seed_float_native.py) use the
 independent exact-rational oracle, the interpreter, all three installed
 stages and a standalone stream compiler. They exercise rounding at both
