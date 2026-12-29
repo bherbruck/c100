@@ -3426,6 +3426,12 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==84) { first=108; limit=109; prefix=521610294641; }
     if (policy==85) { first=109; limit=110; prefix=495739759971; }
     if (policy==86) { first=110; limit=111; prefix=474215375725; }
+    return policyBodies(p,first,limit,prefix,starts);
+}
+
+// Keep dispatch and validation in separate functions so extending the
+// marker table does not consume temporary slots in the body scanner.
+i32 policyBodies(i32 p,i32 first,i32 limit,u64 prefix,slice_mut<i32> starts) {
     // All markers in one invocation refer to the same immutable module.
     // A recorded offset is the end of a completely validated prefix.
     // Restart at the requested group if already seen. Render its members
