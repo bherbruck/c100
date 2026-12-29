@@ -1594,7 +1594,8 @@ def freestanding(cli, zero):
         assert reports[0] == reports[1], (args, reports)
         return reports[0]
 
-    for example in ("packet", "modules", "ledger", "seed_slices", "seed_mutable", "seed_tags", "ws"):
+    for example in ("packet", "modules", "ledger", "seed_slices", "seed_mutable", "seed_tags", "ws",
+                    "callback", "seed_dispatch", "seed_enums", "seed_lambdas", "seed_structs", "partial"):
         compare(ROOT / "examples" / (example + ".c100"), "--json", "--freestanding")
     with tempfile.TemporaryDirectory() as name:
         tmp = Path(name)
