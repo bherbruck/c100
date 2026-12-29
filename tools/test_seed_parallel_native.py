@@ -965,6 +965,20 @@ void batchPolicy(){
     #check(resolveBatch(8,16,0,0,0,0,noCommit)==65538);
     #check(resolveBatch(8,16,65537,0,0,0,noCommit)==65538);
 }
+void linePolicy(){
+    u8[36] buffer=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    auto line=view_mut(buffer,0,36);
+    #check(diagnosticLine(101,0,0,0,line)==15);
+    #check(line[21]==84 && line[22]==48 && line[25]==48 && line[30]==91);
+    #check(line[31]==48 && line[32]==44 && line[33]==48 && line[34]==41 && line[35]==10);
+    #check(diagnosticLine(1,9999,4294967295,4294967295,line)==33);
+    #check(line[3]==69 && line[4]==57 && line[7]==57 && line[13]==52 && line[22]==53 && line[23]==44);
+    #check(diagnosticLine(1,10000,0,0,line)==0);
+    #check(diagnosticLine(2,1,0,0,line)==0);
+    #check(diagnosticLine(101,1,0,4294967296,line)==0);
+    #check(line[3]==69 && line[35]==10);
+    #check(diagnosticLine(101,1,0,0,view_mut(buffer,0,35))==0);
+}
 void coreBudget(){
     usize maximum=18446744073709551615;
     // The two adjacent slices are outside both aligned reservations.
@@ -988,6 +1002,7 @@ void coreBudget(){
     #check(transformBudget(8,8,8,maximum,16,maximum,72)==0);
 }
 i32 main(){
+    linePolicy();
     coreBudget();
     batchPolicy();
     tlsPolicy();
@@ -1106,7 +1121,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 47
+    assert len(definitions) >= 48
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks"}
     modules = [(emitted, {"queue", "reaps", "stops", "works", "apply"}),
@@ -1132,14 +1147,14 @@ def checked_policy(folder, stream, tools):
     prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
                 + ["reads"] * 2 + ["files", "socks", "cells", "reaps", "gates", "stops"]
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
-                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes", "parks", "ports", "admit", "teams", "apply"])
+                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
-        if prefix in ("range", "stage", "admit"):
+        if prefix in ("range", "stage", "admit", "plain"):
             expected = expected.replace(b'"no-builtins" {', b'"no-builtins" "warn-stack-size"="8192" {', 1)
-        if prefix == "admit":
+        if prefix in ("admit", "plain"):
             expected, count = re.subn(rb"call void @guard\([^\n]+\)\nunreachable\n", b"ret i64 0\n", expected)
-            assert count == 14
+            assert count == (14 if prefix == "admit" else 27)
         if prefix in ("range", "stage"):
             labels = iter(f"%failure{j}".encode() for j in range(10))
 
@@ -1150,10 +1165,13 @@ def checked_policy(folder, stream, tools):
             expected, count = re.subn(rb"call void (@guard\([^\n]+\))\nunreachable\n", returning_guard, expected)
             assert count == (10 if prefix == "range" else 2)
         for module, role in modules:
-            assert module.count(expected) == (prefix in role), (prefix, i, role)
+            # Ordinary executables have a text channel. ABI wrappers
+            # return status directly and cannot enter the reporter.
+            present = b"define internal void @report(" in module if prefix == "plain" else prefix in role
+            assert module.count(expected) == present, (prefix, i, role)
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
-              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send")
+              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -1252,6 +1270,15 @@ def checked_policy(folder, stream, tools):
                      original.replace(b"@guard", b"@f1", 1), b""):
         assert modified != original
         invalid = core_first + b"\0" + pack_ir.replace(original, modified)
+        assert command([pack, "--modules"], invalid, 2) == b""
+        assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
+    original = definitions[47]
+    for modified in (original.replace(b"{ ptr, i64 }", b"i64", 1),
+                     original.replace(b"i1 false, i32 6,", b"i1 false, i32 1,", 1),
+                     original.replace(b"unreachable", b"ret i64 1", 1),
+                     original.replace(b"@guard", b"@f1", 1), b""):
+        assert modified != original
+        invalid = starting_at(b"line") + b"\0" + pack_ir.replace(original, modified)
         assert command([pack, "--modules"], invalid, 2) == b""
         assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
     for i, group in ((45, b"isol"), (46, b"send")):

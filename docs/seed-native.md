@@ -18,6 +18,16 @@ signed decimal return value and exits successfully. Without the flag,
 it uses the return value as the process exit status. A trap writes its
 code and half-open byte interval to standard error, then exits with 101.
 
+The ordinary runtime and the compiler format plain errors and traps
+with `diagnosticLine` from [the C100 runtime policies](../tools/pack-ir.c100).
+It writes a complete line into a private 36-byte buffer. The adapter
+supplies the status, code and two unsigned offsets, then writes the
+validated suffix to standard error. A bad length or an internal check
+failure returns no bytes and exits with status 2. To avoid recursive
+reporting, the packer validates the signature and all 27 guard edges
+before replacing the failure paths with zero returns. JSON diagnostics,
+live replies and recoverable ABI results have separate channels.
+
 ## Input profile
 
 Use a root module with an `i32 main()` entry or select a zero-argument

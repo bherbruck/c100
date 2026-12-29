@@ -949,6 +949,48 @@ usize resolveBatch(usize output,usize scratch,usize count,usize packed,
     return 65537;
 }
 
+// Format the entire plain diagnostic backwards into private storage.
+// A zero count publishes nothing. The two 32-bit spans need at most
+// twenty digits. Every field is checked, including the final newline.
+usize diagnosticLine(usize status,usize code,usize low,usize high,slice_mut<u8> dst) {
+    if (dst.len!=36 || low>4294967295 || high>4294967295 || code>9999 ||
+        (status!=1 && status!=101)) { return 0; }
+    dst[35]=10;
+    dst[34]=41;
+    usize at=34;
+    usize field=0;
+    usize value=high;
+    while (field<3) {
+        usize digits=0;
+        while (true) {
+            at=at-1;
+            dst[at]=cast<u8>(48+value%10);
+            value=value/10;
+            digits=digits+1;
+            if (value==0 && (field<2 || digits==4)) { break; }
+        }
+        if (field==0) {
+            at=at-1;
+            dst[at]=44;
+            value=low;
+        } else {
+            if (field==1) {
+                at=at-5;
+                dst[at]=32;
+                dst[at+1]=97;
+                dst[at+2]=116;
+                dst[at+3]=32;
+                dst[at+4]=91;
+                value=code;
+            }
+        }
+        field=field+1;
+    }
+    at=at-1;
+    if (status==101) { dst[at]=84; } else { dst[at]=69; }
+    return 36-at;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -1138,6 +1180,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+core\n */ 749130735757766447)) { return 29; }
     if (bytesAt(p+4,/* //+isol\n */ 751097779340390191)) { return 30; }
     if (bytesAt(p+4,/* //+send\n */ 748844820053307183)) { return 31; }
+    if (bytesAt(p+4,/* //+line\n */ 749126312092446511)) { return 32; }
     return 0;
 }
 
@@ -1202,6 +1245,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==44) { ints=7; limit=7; }
     if (index==45) { ints=3; limit=8; }
     if (index==46) { ints=6; limit=7; }
+    if (index==47) { ints=4; limit=4; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -1218,6 +1262,12 @@ i32 policySignature(i32 name,i32 index) {
         p=policyDigits(p);
         if (p==0) { return 0; }
         i=i+1;
+    }
+    if (index==47) {
+        if (!bytesAt(p,/* , { ptr, */ 3202750309943943212) ||
+            !bytesAt(p+8,/*  i64 } % */ 2675275755926481184) || io_read(p+16)!=112) { return 0; }
+        p=policyDigits(p+17);
+        if (p==0) { return 0; }
     }
     if (!bytesAt(p,/* ) "no-bu */ 8458373006767562793) ||
         !bytesAt(p+8,/* iltins"  */ 2315540076474690665) ||
@@ -1264,7 +1314,7 @@ bool exportStageCall(i32 p,i32 calls,i32 guards) {
     return bytesAt(p,/* )\n */ 2601);
 }
 
-i32 exportGuard(i32 branch,i32 label,i32 call,i32 index,bool core) {
+i32 exportGuard(i32 branch,i32 label,i32 call,i32 index,i32 policyIndex) {
     if (!bytesAt(branch,/* br i1 %x */ 8657361255278867042)) { return 0; }
     i32 cond=policyNumber(branch+8);
     i32 p=policyDigits(branch+8);
@@ -1282,10 +1332,15 @@ i32 exportGuard(i32 branch,i32 label,i32 call,i32 index,bool core) {
     p=p+31;
     const i32[10] codes=[11,1,1,1,2,1,1,1,1,9];
     const i32[14] admission=[11,1,1,2,1,2,1,1,1,1,1,1,1,1];
-    if (core) {
-        if (index>=14 || policyNumber(p)!=admission[cast<usize>(index)]) { return 0; }
+    const i32[27] diagnostic=[11,6,6,1,6,2,1,9,2,1,1,6,1,6,1,6,1,6,1,6,1,6,1,1,6,6,1];
+    if (policyIndex==47) {
+        if (index>=27 || policyNumber(p)!=diagnostic[cast<usize>(index)]) { return 0; }
     } else {
-        if (index>=10 || policyNumber(p)!=codes[cast<usize>(index)]) { return 0; }
+        if (policyIndex==44) {
+            if (index>=14 || policyNumber(p)!=admission[cast<usize>(index)]) { return 0; }
+        } else {
+            if (index>=10 || policyNumber(p)!=codes[cast<usize>(index)]) { return 0; }
+        }
     }
     p=policyDigits(p);
     if (!bytesAt(p,/* , i32  */ 35399982981164)) { return 0; }
@@ -1333,6 +1388,7 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==29) { first=44; limit=45; prefix=499984983137; }
     if (policy==30) { first=45; limit=46; prefix=495756338548; }
     if (policy==31) { first=46; limit=47; prefix=521510350945; }
+    if (policy==32) { first=47; limit=48; prefix=474214394992; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -1356,14 +1412,14 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || index==46)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || index==46 || index==47)) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
-        bool library=index==36 || index==37 || index==44;
+        bool library=index==36 || index==37 || index==44 || index==47;
         i32 calls=0;
-        if (index>=36 && index<=46) {
+        if (index>=36 && index<=47) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (library) { extension=position; }
@@ -1371,11 +1427,11 @@ i32 policyBytes(i32 p,i32 policy) {
         while (true) {
             bool end=io_read(p)==125 && io_read(p+1)==10;
             if (library && bytesAt(p,/* call voi */ 7597420978027389283) && bytesAt(p+8,/* d @guard */ 7237954708009132132)) {
-                i32 after=exportGuard(branch,label,p,guards,index==44);
+                i32 after=exportGuard(branch,label,p,guards,index);
                 if (after==0 || n>262016) { return -1; }
-                // The freestanding admission predicate has no trap channel.
-                // Reject before staging, without accessing any caller data.
-                if (index==44) {
+                // Never recurse into a trap from the trap formatter.
+                // Neither policy publishes a partial result on failure.
+                if (index==44 || index==47) {
                     n=policyText(n,/* ret i64  */ 2320539533146613106);
                     n=policyText(n,/* 0\n */ 2608);
                     p=after+12;
@@ -1461,6 +1517,7 @@ i32 policyBytes(i32 p,i32 policy) {
         if (index==36 && guards!=10) { return -1; }
         if (index==37 && (guards!=2 || calls!=6)) { return -1; }
         if (index==44 && guards!=14) { return -1; }
+        if (index==47 && guards!=27) { return -1; }
         index=index+1;
     }
     while (p<total) {
@@ -1485,7 +1542,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[31] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[32] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -1552,7 +1609,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=31)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=32)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
