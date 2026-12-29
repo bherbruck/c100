@@ -3538,6 +3538,15 @@ exec "$tool" "$@"
 
 
 def body_times(row):
+    if row["engine"] == "standalone-native":
+        parts = row["native_totals_us"]
+        assert set(parts) == {"prepare", "llc", "merge", "link", "probe"}
+        assert all(type(v) is int and v >= 0 for v in parts.values())
+        assert sum(parts.values()) == row["phase_totals_us"]["native"], row
+        if not row["totals"]["native_emitted"]:
+            assert all(parts[k] == 0 for k in ("llc", "merge", "link", "probe")), row
+    else:
+        assert "native_totals_us" not in row
     times = row["body_totals_us"]
     assert set(times) == {"resolve", "check", "relocate"}
     assert all(type(v) is int and v >= 0 for v in times.values())

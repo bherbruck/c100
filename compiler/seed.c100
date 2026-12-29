@@ -13938,10 +13938,15 @@ void nativeBuild(i32 revision,bool patch) {
     }
     // Complete IR write, llc, optional relocatable link, object seals,
     // static link and executable seals. A failed step ends the worker.
-    if (io_lock(49,input,0)!=1 || io_lock(50,input,object)!=1) { liveEnd(99); }
+    if (io_lock(49,input,0)!=1) { liveEnd(99); }
+    benchStamp(BENCH_LLC);
+    if (io_lock(50,input,object)!=1) { liveEnd(99); }
+    benchStamp(BENCH_MERGE);
     if (patch && io_lock(51,object,candidate)!=1) { liveEnd(99); }
+    benchStamp(BENCH_LINK);
     if (io_lock(53,candidate,0)!=1 || io_lock(52,candidate,image)!=1 ||
         io_lock(53,image,0)!=1) { liveEnd(99); }
+    benchStamp(BENCH_PROBE);
     // The probe must return exactly the four words of this revision.
     if (io_lock(54,image,0)!=1 || io_lock(55,0,0)!=1973 ||
         io_lock(55,1,0)!=revision || io_lock(55,2,0)!=0 ||
@@ -14543,6 +14548,10 @@ i32 projectWatch() {
 // worker completes before any native call or asynchronous user code.
 const i32 BENCH_RESOLVED=1001;
 const i32 BENCH_RELOCATED=1002;
+const i32 BENCH_LLC=1003;
+const i32 BENCH_MERGE=1004;
+const i32 BENCH_LINK=1005;
+const i32 BENCH_PROBE=1006;
 const i32 BENCH_RESULTS=1008;
 void benchStamp(i32 benchCell) {
     if (liveMode() && io_lock(23,0,0)==4) { liveSend(benchCell,io_lock(40,1,0)); }
@@ -14650,6 +14659,10 @@ i32 benchSession() {
     i32 emitted=0;
     i32 cached=0;
     u64 nativeTime=0;
+    u64 llcTime=0;
+    u64 mergeTime=0;
+    u64 linkTime=0;
+    u64 probeTime=0;
     u64 resolving=0;
     u64 relocating=0;
     u64[8] phases=[0,0,0,0,0,0,0,0];
@@ -14659,6 +14672,8 @@ i32 benchSession() {
         if (iteration<2) { rev=0; }
         // A byte-identical reload may finish before scanning. In that
         // case the entire reload belongs to the publication interval.
+        // A byte-identical generation can skip all tool calls.
+        liveSend(BENCH_LLC,-1);
         liveSend(BENCH_RESOLVED,0);
         liveSend(BENCH_RELOCATED,0);
         i32 benchCell=800;
@@ -14706,6 +14721,18 @@ i32 benchSession() {
                 i32 done=liveRead(807);
                 if (begin<liveRead(805) || done<begin || done>ready) { return 2; }
                 nativeTime=nativeTime+cast<u64>(done-begin);
+                i32 lowering=liveRead(BENCH_LLC);
+                if (lowering>=0) {
+                    i32 mergeAt=liveRead(BENCH_MERGE);
+                    i32 linkAt=liveRead(BENCH_LINK);
+                    i32 probeAt=liveRead(BENCH_PROBE);
+                    if (lowering<begin || mergeAt<lowering || linkAt<mergeAt ||
+                        probeAt<linkAt || done<probeAt) { return 2; }
+                    llcTime=llcTime+cast<u64>(mergeAt-lowering);
+                    mergeTime=mergeTime+cast<u64>(linkAt-mergeAt);
+                    linkTime=linkTime+cast<u64>(probeAt-linkAt);
+                    probeTime=probeTime+cast<u64>(done-probeAt);
+                } else { if (built!=0) { return 2; } }
             }
             i32 resolved=liveRead(BENCH_RESOLVED);
             i32 relocated=liveRead(BENCH_RELOCATED);
@@ -14775,6 +14802,14 @@ i32 benchSession() {
     /* ,"relocate": */ irText2(8413726303621779756,954725); irMagnitude(relocating);
     /* ,"check": */ irText(4198954772538642732); irMagnitude(phases[4]-resolving-relocating);
     irByte(125);
+    if (native) {
+        /* ,"native_totals_us":{"prepare": */ irText4(6902851987503288620,8352910253896841204,7053085166308089122,122204914); irMagnitude(nativeTime-llcTime-mergeTime-linkTime-probeTime);
+        /* ,"llc": */ irText(256281732124972); irMagnitude(llcTime);
+        /* ,"merge": */ irText(4198928525182062892); irMagnitude(mergeTime);
+        /* ,"link": */ irText(32804337121693996); irMagnitude(linkTime);
+        /* ,"probe": */ irText(4198928352605376812); irMagnitude(probeTime);
+        irByte(125);
+    }
     /* ,"phase_totals_us":{ */ irText3(8412609334300381484,2515215308648118895,15802);
     /* "snapshot": */ irText2(8421629731706485154,7458); irMagnitude(phases[0]);
     /* ,"lex": */ irText(256287354589484); irMagnitude(phases[1]);

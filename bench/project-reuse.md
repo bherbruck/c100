@@ -167,3 +167,35 @@ python3 bench/import-prefix.py "$BEFORE/bin/c100" "$AFTER/bin/c100" \
 The [native test](../tools/test_seed_live.py) also restricts file
 descriptors during a patch. The worker fails without replacing the
 previous callable, leaking a descriptor or poisoning the next reload.
+
+### Where the native time goes
+
+A separate [31-edit run](import-native-phases.json) on the same 50
+functions timed each tool invocation. With two warmups, every edit
+again emitted one function. Mean wall time per edit through the first
+result was 209.76 ms. These values include process startup and waiting
+on a busy machine. Compare the phase shares within this run.
+
+| Native operation | Mean ms per edit |
+| --- | ---: |
+| Patch planning, emission and IR write | 1.85 |
+| LLVM object generation | 114.25 |
+| Relocatable link with the previous object | 20.99 |
+| Object seal, final link and executable seal | 23.91 |
+| Revision probe | 6.70 |
+
+LLVM startup and code generation together accounted for over half the
+total time. This measurement cannot separate those two costs. Even
+instantaneous LLVM generation would leave both link steps, the image
+probe and the cost of checking, publishing and executing the edit.
+
+Use the compiler with `native_totals_us` and the 0.134 library. Create
+the same project as the paired run and measure it directly.
+
+```sh
+mkdir -p build/text
+sed 's/module textbench;/module main;/' bench/text.c100 >build/text/main.c100
+echo 'i32 main(){u8[3] src=[34,65,34];return cast<i32>(classify(view(src,0,3)));}' >>build/text/main.c100
+"$AFTER/bin/c100" bench --project "$PWD/build/text" --replace 'return 3;' 'return 8;' \
+    --samples 31 --warmup 2 --native "$C100_LLC" "$C100_LD" --call main
+```

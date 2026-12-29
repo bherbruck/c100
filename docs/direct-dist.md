@@ -1186,6 +1186,15 @@ The benchmark reads the clock twice per relocated function. Clock
 overhead and any descheduling are included. Microsecond resolution
 can round short intervals to zero. Interactive sessions skip this timing.
 
+For native runs, `native_totals_us` sums to the `native` phase.
+`prepare` covers patch planning, emission and the IR write. `llc`
+covers object generation. `merge` measures the relocatable link with
+the previous generation. `link` includes sealing the object, linking
+the executable and sealing that image. `probe` verifies the revision
+before publication. These durations include process startup and wait
+time. A generation that reuses every definition reports zero for all
+four tool and probe intervals. An exact hit can skip preparation too.
+
 The [compiler edit comparison](../bench/live-words.md) measures exact
 source comparisons and lists the remaining costs of unchanged bodies.
 
