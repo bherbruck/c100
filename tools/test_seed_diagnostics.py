@@ -573,6 +573,19 @@ def async_contexts(cli, zero):
         compare(task + "async i32 run(){return work::<i32>(5);}", "work::<i32>(5)")
         compare(task + "async i32 run(){scope{auto h=spawn work::<i32>(5);return h;}}", "h")
         compare(task + "async i32 run(){i32 h=work::<i32>(5);return h;}", "work::<i32>(5)")
+        # Inferred task values have no spelling in a signature. The
+        # destination's outer type determines the conversion message.
+        work = "async i32 work(){return 5;}"
+        for ty in ("Option<i32>", "Result<i32,bool>", "i32[2]"):
+            prefix = work + "async " + ty + " run(){scope{"
+            compare(prefix + "return work();}}", "work()")
+            compare(prefix + "return spawn work();}}", "spawn work()")
+            compare(prefix + "auto h=spawn work();return h;}}", "h")
+        compare(work + "async i32 run(){return work()+1;}", "work()")
+        compare(work + "async f32 run(){return 1+work();}", "work()")
+        compare(work + "async i32 run(){scope{return spawn work()+1;}}", "spawn work()")
+        compare(work + "async i32 run(){scope{auto h=spawn work();return h+1;}}", "h")
+        compare(work + "async i32 run(){return (await work())+1;}")
         compare("async i32 f(){return await missing::<i32>(5);}", "missing", "E0301")
 
         library = src.with_name("lib.c100")
@@ -2315,6 +2328,15 @@ def forbidden_expressions(cli, zero):
             ("void f() #requires((1+missing)?){}", "1+missing)?", propagation),
             ("const i32 K=x[bad](0)?;", "x[bad](0)?", propagation),
             ("const i32 K=x()();", "x()()", call),
+            ("const i32 K=missing::<i32>(42);", "missing::<i32>(42)", call),
+            ("void f() #requires(missing::<i32>(true)){}", "missing::<i32>(true)", call),
+            ("void f() #ensures((missing)::<i32>(false)){}", "missing)::<i32>(false)", call),
+            ("const i32 K=alloc::<i32>(1);", "alloc::<i32>(1)", call),
+            ("void f() #requires(view_mut::<i32>(x)){}", "view_mut::<i32>(x)", call),
+            ("void f() #requires(Some::<i32>(1)?){}", "Some::<i32>(1)?", propagation),
+            ("const i32 K=lib.member::<i32>(0)[1];", "lib.member::<i32>(0)[1]", expression),
+            ("T id<T>(T x){return x;}void f() #requires(id::<fn(i32)->i32>(false)){}",
+             "id::<fn(i32)->i32>(false)", call),
             ("const i32 K=missing(1);", "missing(1)", call),
             ("const i32 K=missing(1)?;", "missing(1)?", propagation),
             ("const i32 K=missing(1)?[bad];", "missing(1)?[bad]", expression),
@@ -2357,6 +2379,12 @@ def forbidden_expressions(cli, zero):
         # A malformed operand or an earlier error still wins. Parentheses
         # around a float intrinsic leave its contract semantics intact.
         for body, code in (
+            ("const i32 K=x::<i32>(1+);", "E0100"),
+            ("void f() #requires(x::<i32>(1+)){}", "E0100"),
+            ("i32 f(){return alloc::<i32>(42);}", "E0301"),
+            ("i32 f(){return (free)::<i32>(42);}", "E0301"),
+            ("i32 f(){return view::<i32>(42);}", "E0301"),
+            ("i32 f(){return view_mut::<i32>(42);}", "E0301"),
             ("const i32 K=(x+)(1);", "E0100"),
             ("const i32 K=x[1+];", "E0100"),
             ("const i32 K=x?[1+];", "E0100"),

@@ -300,13 +300,19 @@ name. In a synchronous lambda, `await(missing::<i32>(5))` first resolves
 the ordinary callee named `await`. If any unresolved target survives
 body checking, the compiler rejects it before completing the program.
 
-A task used where a scalar is required identifies the actual value as
-a cold task or a join handle, including returns from a scope. There are
-still differences in rejection diagnostics. A task used in arithmetic
-can highlight the whole expression, and an `Option` return can produce
-a generic type mismatch. Explicit type arguments on builtins and on
-forbidden calls in specifications or constants can change which error
-the installed compiler reports first.
+A task returned where a scalar, array, `Option` or `Result` is required
+identifies the actual value as a cold task or a join handle. In a direct
+numeric return such as `return work()+1;`, the checker uses the function
+result type and highlights `work()`. Some rejected expressions still have
+different diagnostics. For record destinations, chained arithmetic and
+comparisons where a task sets the expected operand type, the installed
+compiler can give a generic mismatch or highlight a larger expression.
+
+Explicit type arguments on `alloc`, `free`, `view` or `view_mut` bypass
+the contextual builtin. In ordinary code, `alloc::<i32>(42)` reports an
+unknown name. In a constant initializer or function contract the checker
+instead reports the forbidden call, including the type and value arguments.
+An outer index or propagation takes priority, as in an ordinary call.
 
 In specifications and constants, the compiler also reports forbidden
 calls, indexing, member access, propagation, unary operations and
@@ -340,9 +346,10 @@ produce `Unknown member 'Blue' of Color`. The private `M@offset length`
 and `Vlength` notes identify the final member or non-value identifier
 within the diagnostic span. A `Texpected actual` note names a fixed
 scalar, `void`, `function` or an enum by `@offset`. The actual label alone
-can also be exactly `cold task` or `join handle`. Two `void` labels cannot
-describe a conversion failure. Each enum offset points to
-the `enum` keyword in the same checked source snapshot. The editor
+can also be exactly `cold task` or `join handle`. Only with those two
+actual labels can the expected label be `Option`, `Result` or `array`.
+Two `void` labels cannot describe a conversion failure. Each enum offset
+points to the `enum` keyword in the same checked source snapshot. The editor
 validates the keyword, scanner trivia, name and opening brace within one
 file. It quotes only ASCII identifiers up to 4,096 bytes. Notes carry
 no user identifier text. Older project modes without the necessary

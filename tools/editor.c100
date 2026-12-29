@@ -1126,17 +1126,26 @@ i32 noteDecimal(i32 pos) {
 
 bool labelByte(i32 ch) { return libraryWord(ch) || ch==95; }
 
+i32 taskLabelLength(i32 pos) {
+    if (noteWord(pos,/* cold task */ 7775332411744401379)) { return 9; }
+    if (noteWord(pos,/* join handle */ 7268114091415861226) && noteWord(pos+9,13036)) { return 11; }
+    return 0;
+}
+
 Label readLabel(NoteSource src,i32 note,i32 index,i32 pos) {
     auto bad=Label{next: -1,file:0,scalar:false};
     if (io_read(pos)!=64) {
-        // Inferred task types can appear only as actual values.
-        if (index==1 && noteWord(pos,/* cold task */ 7775332411744401379)) {
-            saveLabel(note,index,pos,9,true);
-            return Label{next:pos+9,file:0,scalar:false};
+        // Only a task value can take an aggregate destination label.
+        i32 size=0;
+        if (index==1) { size=taskLabelLength(pos); }
+        else {
+            if (noteWord(pos,/* Option */ 3809589672015) || noteWord(pos,/* Result */ 4014967943890)) { size=6; }
+            if (noteWord(pos,/* array */ 32685996385)) { size=5; }
+            if (size>0 && taskLabelLength(pos+size+1)==0) { return bad; }
         }
-        if (index==1 && noteWord(pos,/* join handle */ 7268114091415861226) && noteWord(pos+9,13036)) {
-            saveLabel(note,index,pos,11,true);
-            return Label{next:pos+11,file:0,scalar:false};
+        if (size>0) {
+            saveLabel(note,index,pos,size,true);
+            return Label{next:pos+size,file:0,scalar:false};
         }
         bool function=noteWord(pos,62416317159553766);
         i32 end=pos+8;
