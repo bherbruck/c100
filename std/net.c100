@@ -164,7 +164,7 @@ pub struct Tls { Clock clock; Wait wait; Read pull; Write push; };
 // A TLS provider may already hold decrypted bytes. Check cancellation
 // without blocking, then let the provider select any needed wait direction.
 // A zero-time poll that would block does not rule out buffered progress.
-i64 tls_budget(Tls io, i64 key, Budget budget, i32 direction) {
+i64 tls_budget(Poller io, i64 key, Budget budget, i32 direction) {
     if (budget.until<0) { return budget.until; }
     while (true) {
         i64 now=io.clock();
@@ -182,9 +182,85 @@ i64 tls_budget(Tls io, i64 key, Budget budget, i32 direction) {
     return -110;
 }
 
-i64 tls_wait(Tls io, i64 key, Budget budget, i64 pending) {
-    if (pending==-115) { return ready_with(io.clock,io.wait,key,budget,1); }
-    return ready_with(io.clock,io.wait,key,budget,0);
+// Handshake and shutdown need no application data capability. The
+// provider callback is fixed for the entire exchange. A completed peer
+// must not be stepped again.
+pub struct TlsControl { Clock clock; Wait wait; KeyOperation step; };
+
+i32 tls_direction(i64 status) {
+    if (status==-115) { return 1; }
+    return 0;
+}
+
+i64 tls_step(TlsControl io, i64 key) {
+    i64 next=io.step(key);
+    if (next>0) { return -5; }
+    return next;
+}
+
+// Drive one remote peer. Buffered provider progress takes precedence
+// over a blocking wait. Every retry is for the same operation.
+pub i64 tls_complete(TlsControl io, i64 key, Budget budget) {
+    if (key<=0) { return -22; }
+    i64 state=-11;
+    while (state==-11 || state==-115) {
+        i64 preflight=tls_budget(Poller{clock:io.clock,wait:io.wait},key,budget,tls_direction(state));
+        if (preflight!=0) { return preflight; }
+        state=tls_step(io,key);
+        if (state==-11 || state==-115) {
+            i64 status=ready_with(io.clock,io.wait,key,budget,tls_direction(state));
+            if (status!=0) { return status; }
+        }
+    }
+    return state;
+}
+
+// Run two local endpoints on one thread. Look at both readiness
+// results before deciding to retry. A ready socket cannot mask a
+// cancellation or error on its peer. Bound the shared sleep to 1 ms.
+i64 tls_pair_wait(TlsControl io,i64 client,i64 server,i64 left,i64 right,Budget budget) {
+    i32 a=tls_direction(left);
+    i32 b=tls_direction(right);
+    if (left==0) { return ready_with(io.clock,io.wait,server,budget,b); }
+    if (right==0) { return ready_with(io.clock,io.wait,client,budget,a); }
+    i64 x=io.wait(client,budget.timer,a,0);
+    i64 y=io.wait(server,budget.timer,b,0);
+    if (x==-125 || y==-125) { return -125; }
+    if (x>0 || y>0) { return -5; }
+    if (x!=0 && x!=-11 && x!=-4) { return x; }
+    if (y!=0 && y!=-11 && y!=-4) { return y; }
+    if (x==0 || y==0) { return 0; }
+    i64 now=io.clock();
+    if (now<0) { return now; }
+    if (now>=budget.until) { return -110; }
+    i64 slept=io.wait(client,budget.timer,a,1);
+    if (slept==-110 || slept==-4) { return 0; }
+    if (slept>0) { return -5; }
+    return slept;
+}
+
+pub i64 tls_pair(TlsControl io, i64 client, i64 server, Budget budget) {
+    if (client<=0 || server<=0 || client==server) { return -22; }
+    i64 left=-115;
+    i64 right=-11;
+    while (left!=0 || right!=0) {
+        if (left!=0) {
+            i64 preflight=tls_budget(Poller{clock:io.clock,wait:io.wait},client,budget,tls_direction(left));
+            if (preflight!=0) { return preflight; }
+            left=tls_step(io,client);
+            if (left!=0 && left!=-11 && left!=-115) { return left; }
+        }
+        if (right!=0) {
+            i64 preflight=tls_budget(Poller{clock:io.clock,wait:io.wait},server,budget,tls_direction(right));
+            if (preflight!=0) { return preflight; }
+            right=tls_step(io,server);
+            if (right!=0 && right!=-11 && right!=-115) { return right; }
+        }
+        if (left==0 && right==0) { return 0; }
+        i64 status=tls_pair_wait(io,client,server,left,right,budget);
+        if (status!=0) { return status; }
+    }
+    return 0;
 }
 
 // Pass linux_pull and linux_push as pull and push. Retain the exact
@@ -192,7 +268,7 @@ i64 tls_wait(Tls io, i64 key, Budget budget, i64 pending) {
 pub Transfer tls_read_exact(Tls io, i64 key, slice_mut<u8> bytes, Budget budget) {
     usize done=0;
     while (done<bytes.len) {
-        i64 state=tls_budget(io,key,budget,0);
+        i64 state=tls_budget(Poller{clock:io.clock,wait:io.wait},key,budget,0);
         if (state!=0) { return Transfer{count:done,error:state,eof:false}; }
         if (done>=bytes.len) { return Transfer{count:done,error:-5,eof:false}; }
         usize end=bytes.len;
@@ -200,7 +276,7 @@ pub Transfer tls_read_exact(Tls io, i64 key, slice_mut<u8> bytes, Budget budget)
         if (done>end || end>bytes.len) { return Transfer{count:done,error:-5,eof:false}; }
         i64 n=io.pull(key,view_mut(bytes,done,end));
         if (n==-11 || n==-115) {
-            i64 waited=tls_wait(io,key,budget,n);
+            i64 waited=ready_with(io.clock,io.wait,key,budget,tls_direction(n));
             if (waited!=0) { return Transfer{count:done,error:waited,eof:false}; }
             continue;
         }
@@ -215,7 +291,7 @@ pub Transfer tls_write_all(Tls io, i64 key, slice<u8> bytes, usize chunk, Budget
     usize done=0;
     if (chunk==0 || chunk>16384) { return Transfer{count:0,error:-22,eof:false}; }
     while (done<bytes.len) {
-        i64 state=tls_budget(io,key,budget,1);
+        i64 state=tls_budget(Poller{clock:io.clock,wait:io.wait},key,budget,1);
         if (state!=0) { return Transfer{count:done,error:state,eof:false}; }
         if (done>=bytes.len) { return Transfer{count:done,error:-5,eof:false}; }
         usize end=bytes.len;
@@ -223,7 +299,7 @@ pub Transfer tls_write_all(Tls io, i64 key, slice<u8> bytes, usize chunk, Budget
         if (done>end || end>bytes.len) { return Transfer{count:done,error:-5,eof:false}; }
         i64 n=io.push(key,view(bytes,done,end));
         if (n==-11 || n==-115) {
-            i64 waited=tls_wait(io,key,budget,n);
+            i64 waited=ready_with(io.clock,io.wait,key,budget,tls_direction(n));
             if (waited!=0) { return Transfer{count:done,error:waited,eof:false}; }
             continue;
         }

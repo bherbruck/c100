@@ -45,6 +45,8 @@ Its `with_connection` helper owns a listener and both ends of a
 local exchange until the handler returns. `with_datagrams` owns a pair
 of bound UDP endpoints and releases them even on a failed exchange.
 Applications supply clock, readiness and I/O callbacks.
+[Handshake and shutdown](../docs/seed-tls.md#drive-a-handshake-or-shutdown)
+use `net.TlsControl` for a single connection or a pair on one thread.
 The [TLS transfer helpers](../docs/seed-tls.md#transfer-a-complete-buffer)
 use a separate `net.Tls` record and retain the committed byte count
 when the operation times out or is cancelled.

@@ -16,51 +16,9 @@ import frames;
 #extern_c i64 linux_finish(i64 stream);
 #extern_c i64 linux_close(i64 key);
 
-type Step = fn(i64) -> i64;
-
-bool pending(i64 status) {
-    return status==-11 || status==-115;
-}
-
-i32 want_direction(i64 status) {
-    if (status==-115) { return 1; }
-    return 0;
-}
-
-// Run both peers on one thread. A TLS step may want either readiness
-// direction. Poll both before waiting briefly for another round.
-bool both(Step step, i64 client, i64 server, net.Budget budget) {
-    i64 left=-115;
-    i64 right=-11;
-    while (left!=0 || right!=0) {
-        i64 now=linux_clock();
-        if (now<0 || now>=budget.until) { return false; }
-        if (left!=0) {
-            left=step(client);
-            if (left!=0 && !pending(left)) { return false; }
-        }
-        if (right!=0) {
-            right=step(server);
-            if (right!=0 && !pending(right)) { return false; }
-        }
-        if (left!=0 && right!=0) {
-            i64 a=linux_wait(client,budget.timer,want_direction(left),0);
-            i64 b=linux_wait(server,budget.timer,want_direction(right),0);
-            if (a==-125 || b==-125) { return false; }
-            if (a==0 || b==0) { continue; }
-            if ((a!=-11 && a!=-4) || (b!=-11 && b!=-4)) { return false; }
-            i64 wait=linux_wait(client,budget.timer,want_direction(left),1);
-            if (wait!=0 && wait!=-110 && wait!=-4) { return false; }
-        } else {
-            if (left!=0 && net.ready_with(linux_clock,linux_wait,client,budget,want_direction(left))!=0) {
-                return false;
-            }
-            if (right!=0 && net.ready_with(linux_clock,linux_wait,server,budget,want_direction(right))!=0) {
-                return false;
-            }
-        }
-    }
-    return true;
+bool both(net.KeyOperation step, i64 client, i64 server, net.Budget budget) {
+    auto io=net.TlsControl{clock:linux_clock,wait:linux_wait,step:step};
+    return net.tls_pair(io,client,server,budget)==0;
 }
 
 net.Tls transport() {
