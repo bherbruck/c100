@@ -29286,19 +29286,31 @@ IvLine ivShiftEquation(i32 test) {
         if (c==IV_ABSENT) { return missing; }
         expr=other;
     }
-    i32 op=ivTerm(expr,0);
-    if (op!=43 && op!=45) { return missing; }
-    i32 x=ivTerm(expr,1);
-    i64 k=ivSmallConstant(ivTerm(expr,2));
-    if (k==IV_ABSENT && op==43) {
-        k=ivSmallConstant(x);
-        x=ivTerm(expr,2);
+    // At most nine small constants enter the inverse, including c.
+    // Every shift must already carry a guard in the same signed type.
+    i32 steps=0;
+    i32 ty=ivTerm(expr,5);
+    while (steps<8) {
+        i32 op=ivTerm(expr,0);
+        if ((op!=43 && op!=45) || ivTerm(expr,5)!=ty) { return missing; }
+        i32 x=ivTerm(expr,1);
+        i64 k=ivSmallConstant(ivTerm(expr,2));
+        if (k==IV_ABSENT && op==43) {
+            k=ivSmallConstant(x);
+            x=ivTerm(expr,2);
+        }
+        if (k==IV_ABSENT) { return missing; }
+        if (op==45) { k= -k; }
+        c=c-k;
+        if (ivTerm(x,0)==IV_VAR) {
+            if (ivTerm(x,1)<0 || ivTerm(x,3)!=iv(IV_CONTEXT) ||
+                integerWidth(ivTerm(x,4))>=0 || ty!=ivTerm(x,4)) { return missing; }
+            return IvLine{atom:x,offset:c};
+        }
+        steps=steps+1;
+        expr=x;
     }
-    if (k==IV_ABSENT || ivTerm(x,0)!=IV_VAR || ivTerm(x,1)<0 ||
-        ivTerm(x,3)!=iv(IV_CONTEXT) || integerWidth(ivTerm(x,4))>=0 ||
-        ivTerm(expr,5)!=ivTerm(x,4)) { return missing; }
-    if (op==45) { k= -k; }
-    return IvLine{atom:x,offset:c-k};
+    return missing;
 }
 
 // Intersect the input type with comparisons on the same value. Negative
@@ -29385,12 +29397,32 @@ IvRange ivInputBounds(i32 ref,i32 ty,bool link) {
 // A singleton or an excluded value for the same input can select
 // the path. Evaluate the tested operation first and retain every
 // source site, even in the skipped suffix of a short-circuit test.
-i32 ivShiftBranch(i32 test) {
+i32 ivSignedBranch(i32 test) {
     if (test==0 || iv(IV_PRUNE)!=0 || ivExpired()) { return test; }
     bool negate=ivTerm(test,0)==33;
     i32 eq=test;
     if (negate) { eq=ivTerm(test,1); }
-    if (ivTerm(eq,0)!=EQ) { return test; }
+    i32 op=ivTerm(eq,0);
+    if (op==60 || op==LE) {
+        // A selected signed input comparison can rule out a later
+        // inequality on that same snapshot. Intersect both polarities
+        // independently. No deduction is made from an empty path.
+        i32 input=ivTerm(eq,1);
+        i32 fixed=ivTerm(eq,2);
+        if (ivTerm(input,0)!=IV_VAR) { i32 swap=input; input=fixed; fixed=swap; }
+        if (ivTerm(input,0)!=IV_VAR || ivTerm(input,1)<0 || ivTerm(input,3)!=iv(IV_CONTEXT) ||
+            integerWidth(ivTerm(input,4))>=0 || ivSmallConstant(fixed)==IV_ABSENT) { return test; }
+        ivSet(IV_RELATIONS,96);
+        IvRange before=ivInputBounds(input,ivTerm(input,4),false);
+        if (before.lo>before.hi) { return test; }
+        IvRange yes=ivSignedFact(eq,true,input,before,0,false);
+        IvRange no=ivSignedFact(eq,false,input,before,0,false);
+        if (ivExpired()) { return test; }
+        if (yes.lo>yes.hi && no.lo<=no.hi) { return ivTruth(negate); }
+        if (no.lo>no.hi && yes.lo<=yes.hi) { return ivTruth(!negate); }
+        return test;
+    }
+    if (op!=EQ) { return test; }
     IvLine solved=ivShiftEquation(eq);
     if (solved.atom<0) { return test; }
     ivSet(IV_RELATIONS,96);
@@ -30765,14 +30797,18 @@ i32 ivExpr(i32 t,i32 depth) {
         // Preserve the known side of a conjunction/disjunction. An
         // unsupported operand becomes an unconstrained, fresh boolean.
         if (x==0) { x=ivNew(IV_VAR,-8,a,BOOL,iv(IV_OWNER)); }
-        else { x=ivShiftBranch(x); }
+        else { x=ivSignedBranch(x); }
         ivLearn(IV_SOURCE,x,a,0,op==AND);
-        if ((op==AND && ivLiteral(x)==0) || (op==OR && ivLiteral(x)==1)) { ivSet(IV_PRUNE,1); }
+        // Expiration disables path selection even for a literal. Keep
+        // the right operand's unresolved checks in the inventory.
+        if (!ivExpired() && ((op==AND && ivLiteral(x)==0) || (op==OR && ivLiteral(x)==1))) {
+            ivSet(IV_PRUNE,1);
+        }
     }
     i32 y=ivExpr(b,depth+1);
     if (op==AND || op==OR) {
         if (y==0) { y=ivNew(IV_VAR,-8,b,BOOL,iv(IV_OWNER)); }
-        else { y=ivShiftBranch(y); }
+        else { y=ivSignedBranch(y); }
         i32 rightDead=iv(IV_PRUNE);
         ivSet(IV_CHAIN,previous);
         ivSet(IV_PRUNE,dead);
@@ -31122,6 +31158,36 @@ void ivJoin(i32 op,i32 t,i32 end) {
     if (op== -2) { ivSet(IV_LEVEL,level); }
 }
 
+// A checked condition inside an arm can make its continuation
+// unreachable, even if syntactic flow permits both arms to reach the
+// join. The opening parenthesis of this if stores the first arm's
+// path, or -1 if it cannot continue. Never export either path when
+// both arms can continue. Loop exits have different semantics.
+bool ivJoinPaths(i32 op,i32 t,i32 end) {
+    if (kind(t)!=IF || end!=0 || io_get(VM_LOW,t+1)!=0 || ivExpired()) { return false; }
+    if (op== -1) {
+        i32 path=iv(IV_CHAIN);
+        if (iv(IV_PRUNE)!=0) { path= -1; }
+        set(VM_MID,t+1,path);
+        return false;
+    }
+    i32 left=io_get(VM_MID,t+1);
+    bool right=iv(IV_PRUNE)==0;
+    if (left>=0 && right) { return false; }
+    if (left<0 && !right) {
+        ivJoin(op,t,0);
+        ivSet(IV_CHAIN,io_get(VM_LOW,t));
+    } else {
+        if (right) { ivJoin(op,t,1); }
+        else {
+            ivJoin(op,t,2);
+            ivSet(IV_CHAIN,left);
+            ivSet(IV_PRUNE,0);
+        }
+    }
+    return true;
+}
+
 // Only straight-line scalar stores have one current value at every
 // statement. Exclude control-flow joins and implicit exits rather than
 // guessing a reaching definition. Exclusive loans are marked separately.
@@ -31261,6 +31327,7 @@ void ivAnalyze(i32 f) {
         }
         if (op== -1 || op== -2) {
             if (kind(t)==WHILE) { ivForgetCounter(); }
+            if (ivJoinPaths(op,t,end)) { continue; }
             ivJoin(op,t,end);
             ivSet(IV_CHAIN,io_get(VM_LOW,t));
             ivSet(IV_PRUNE,io_get(VM_LOW,t+1));
@@ -31270,8 +31337,8 @@ void ivAnalyze(i32 f) {
             if (op== -1 || end!=0 || (kind(t)==WHILE && iv(IV_NLOCALS)!=0)) {
                 i32 test=io_get(VM_MID,t);
                 bool positive=op== -2 && end==2;
-                if (ivLiteral(test)==0 && positive) { ivSet(IV_PRUNE,1); }
-                if (ivLiteral(test)==1 && !positive) { ivSet(IV_PRUNE,1); }
+                if (!ivExpired() && ((ivLiteral(test)==0 && positive) ||
+                    (ivLiteral(test)==1 && !positive))) { ivSet(IV_PRUNE,1); }
                 ivLearn(IV_SOURCE,test,root,0,positive);
             }
             continue;
@@ -31331,13 +31398,13 @@ void ivAnalyze(i32 f) {
         ivSet(IV_REQUIRED,0);
         if (op==IF || op==WHILE) {
             ivQueryBudget();
-            value=ivShiftBranch(value);
+            value=ivSignedBranch(value);
             ivFork();
             set(VM_LOW,t,iv(IV_CHAIN));
             set(VM_LOW,t+1,iv(IV_PRUNE));
             set(VM_MID,t,value);
             ivLearn(IV_SOURCE,value,root,0,true);
-            if (ivLiteral(value)==0) { ivSet(IV_PRUNE,1); }
+            if (!ivExpired() && ivLiteral(value)==0) { ivSet(IV_PRUNE,1); }
         }
         if (op==CHECK || op==PROVE) {
             i32 tag=IV_CHECK;
