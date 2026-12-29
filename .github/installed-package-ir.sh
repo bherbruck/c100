@@ -14,7 +14,9 @@ name=c100-ir-linux-x86_64
 archive=$(sh tools/package-ir.sh)
 [ "$archive" = "build/$name.tar" ]
 sha256sum "$archive"
-tar -tvf "$archive"
+tar -tvf "$archive" > "$root/members"
+cat "$root/members"
+awk '{print $1}' "$root/members" > "$root/modes"
 tar -tf "$archive" > "$root/names"
 # Cross-check the package adapter against both the full distribution's
 # independent manifest and the standard modules in the source checkout.
@@ -499,19 +501,93 @@ docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
     /install/bin/c100 self-rebuild --verify
 audit_rebuild 1 self
 # Upgrade from a trusted installed compiler and planner into an empty
-# output mount. Compare the result against the cold-bootstrap archive.
+# output mount. Apply exactly the same execution audit to both upgrades.
+offline_upgrade() {
+    output=$1
+    shift
+    docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
+        --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
+        --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
+        -e C100_LLC=/bin/llc -e C100_LD=/bin/ld \
+        -v "$output:/source/build" -w /source "$@" "$image" \
+        /bin/strace -ff -qq -s 1024 -o build/upgrade -e trace=execve,execveat,open,openat,openat2,creat \
+        /install/bin/c100 dist --from /source -o "/source/build/$name.tar.gz"
+    # Decode independently on the host after the offline build has exited.
+    gzip -dc "$output/$name.tar.gz" > "$output/$name.tar"
+    audit_rebuild 2 upgrade "$output"
+}
+offline_upgrade "$root/upgraded"
+cmp "$archive" "$root/upgraded/$name.tar"
+echo 'The extracted direct compiler reproduced the archive offline and rebuilt a clean source tree.'
+
+# Give the new source tree two independent observable changes. The
+# compiler prefixes its version with + and only the new planner knows
+# the test alias --rebuilt. Leave the trusted installation untouched.
+mkdir "$root/revised" "$root/unpack"
+awk '
+    { print }
+    /^i32 versionReport\(\) \{$/ { print "    irByte(43);"; changes++ }
+    END { if (changes!=1) exit 1 }
+' "$base/source/compiler/seed.c100" > "$root/seed.c100"
+# triple() packs "--r", "ebu" and "ilt" in base 1000.
+awk '
+    { print }
+    $0=="    // --help, --version" {
+        print "    if (size==9 && a==45045114 && b==101098117 && c==105108116) { return SHOW_VERSION; }"
+        changes++
+    }
+    END { if (changes!=1) exit 1 }
+' "$base/source/tools/direct.c100" > "$root/direct.c100"
+offline_upgrade "$root/revised" \
+    -v "$root/seed.c100:/source/compiler/seed.c100:ro" \
+    -v "$root/direct.c100:/source/tools/direct.c100:ro"
+revised=$root/revised/$name.tar
+tar -tf "$revised" > "$root/revised-names"
+cmp "$root/expected" "$root/revised-names"
+tar -tvf "$revised" > "$root/revised-members"
+awk 'substr($1,1,1)!="-" { exit 1 } {print $1}' "$root/revised-members" > "$root/revised-modes"
+cmp "$root/modes" "$root/revised-modes"
+tar -C "$root/unpack" -xf "$revised"
+while IFS= read -r entry; do
+    file=${entry#"$name/"}
+    case $file in
+        compiler/seed.c100) cmp "$root/seed.c100" "$root/unpack/$entry" ;;
+        tools/direct.c100) cmp "$root/direct.c100" "$root/unpack/$entry" ;;
+        bin/c100-ir|bin/c100-plan)
+            status=0
+            cmp -s "$base/install/$file" "$root/unpack/$entry" || status=$?
+            [ "$status" = 1 ] || exit 1 ;;
+        *) cmp "$base/install/$file" "$root/unpack/$entry" ;;
+    esac
+done < "$root/expected"
+
+# Exercise the extracted programs offline. Substitute one old executable
+# at a time. Keep every candidate read-only, including the mixed pairs.
+next=$root/unpack/$name/bin
+mkdir -p "$root/mixed/compiler/bin" "$root/mixed/planner/bin"
+cp "$next/c100" "$next/c100-plan" "$base/install/bin/c100-ir" "$root/mixed/compiler/bin/"
+cp "$next/c100" "$base/install/bin/c100-plan" "$next/c100-ir" "$root/mixed/planner/bin/"
 docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
     --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
     --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
-    -e C100_LLC=/bin/llc -e C100_LD=/bin/ld \
-    -v "$root/upgraded:/source/build" -w /source "$image" \
-    /bin/strace -ff -qq -s 1024 -o build/upgrade -e trace=execve,execveat,open,openat,openat2,creat \
-    /install/bin/c100 dist --from /source -o "/source/build/$name.tar.gz"
-# Independent decoder on the host after the offline build has exited.
-gzip -dc "$root/upgraded/$name.tar.gz" > "$root/upgraded/$name.tar"
-cmp "$archive" "$root/upgraded/$name.tar"
-audit_rebuild 2 upgrade "$root/upgraded"
-echo 'The extracted direct compiler reproduced the archive offline and rebuilt a clean source tree.'
+    -v "$root/unpack/$name:/next:ro" -v "$root/mixed:/mixed:ro" -w /tmp "$image" /bin/sh -eu -c '
+        /install/bin/c100 --version > old
+        [ -s old ]
+        printf + > expected
+        cat old >> expected
+        /next/bin/c100 --version > actual
+        cmp expected actual
+        /next/bin/c100 --rebuilt > actual
+        cmp expected actual
+        /mixed/compiler/bin/c100 --rebuilt > actual
+        cmp old actual
+        /mixed/planner/bin/c100 --version > actual
+        cmp expected actual
+        status=0
+        /mixed/planner/bin/c100 --rebuilt > actual 2> error || status=$?
+        [ "$status" = 2 ] && [ ! -s actual ] && [ -s error ]
+    '
+echo 'Offline source edits changed the compiler and planner and both stale substitutions were detected.'
 
 # Exercise the installed CLI separately from the repack. The clean
 # project directory contains no checkout, compiler or prebuilt outputs.

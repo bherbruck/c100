@@ -67,6 +67,26 @@ sh tools/package-ir.sh --from-installed "$C100_HOME"
 
 The separate cold bootstrap remains available for a first installation.
 
+### Offline upgrade with edited sources
+
+The [offline audit](../.github/installed-package-ir.sh) first upgrades
+an unchanged source tree and compares the entire archive to the cold
+bootstrap. A second run mounts two edited sources read-only and starts
+with another empty output directory. Both runs trace the same compiler,
+tool, library and publication steps. The image has no stage zero,
+prebuilt checkout stages, compiler cache or C toolchain.
+
+The temporary compiler edit prefixes the version with `+`. The planner
+edit adds a test-only `--rebuilt` alias for `--version`. The archive
+must contain both edits and two changed binaries. It must preserve the
+member list, order and file modes. Every other member must match the
+original installation byte for byte. The extracted
+command must report the new version through both spellings. Substituting
+the old compiler must restore the old version. Substituting only the
+old planner must keep the new version but reject the alias. These
+controls distinguish stale executable reuse from an actual source
+upgrade. The alias is absent from normal releases.
+
 ### 0.90 to 0.91 results
 
 On Linux x86-64 with LLVM 19.1.7 and GNU ld 2.44, the

@@ -46,9 +46,11 @@ runtime into LLVM modules. The installation includes library sources
 and uses shell adapters for file and process operations. The
 [offline test](../.github/installed-package-ir.sh) audits executions
 and linker inputs, then compares the archive built from a clean source
-tree with the cold bootstrap's archive. The default distribution still
-uses the separate C99 driver. A working standalone rebuild establishes
-a reproducible starting point for the remaining ports.
+tree with the cold bootstrap's archive. It also [rebuilds an edited
+compiler and planner](self-rebuild.md#offline-upgrade-with-edited-sources)
+and substitutes one old executable at a time. The default distribution
+still uses the separate C99 driver. A working standalone rebuild
+establishes a reproducible starting point for the remaining ports.
 
 ### Cutover checks
 
