@@ -9291,7 +9291,10 @@ void unitStep(i32 t, i32 x, bool up) {
         }
         p = reg(p);
     }
-    if (!safe && up && jsonDiscovery() && trialOverflow(t)) { set(VM_FRAME,JSON_REFUTATION,t); }
+    if (!safe && up) {
+        if (jsonDiscovery() && trialOverflow(t)) { set(VM_FRAME,JSON_REFUTATION,t); }
+        pendingProof(TERM_OVERFLOW,t,finish(t));
+    }
     rangeRequire(safe);
     if (up) { rangeEdge(2, x, t); }
     else { rangeEdge(2, t, x); }
@@ -9780,8 +9783,9 @@ i32 rangeExpr(i32 t, i32 depth) {
     }
     // lo + floor((hi - lo) / d) lies in [lo,hi] for d >= 1,
     // and strictly below hi when lo < hi and d >= 2.
-    if ((k==43 || k==42) && depth==0 && jsonDiscovery() && trialOverflow(t)) {
-        set(VM_FRAME,JSON_REFUTATION,t);
+    if ((k==43 || k==42) && kind(b)!=47) {
+        if (depth==0 && jsonDiscovery() && trialOverflow(t)) { set(VM_FRAME,JSON_REFUTATION,t); }
+        pendingProof(TERM_OVERFLOW,t,finish(t));
     }
     rangeRequire(k == 43 && kind(b) == 47);
     i32 delta = io_get(LEFT, b);

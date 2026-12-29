@@ -1970,8 +1970,12 @@ def secondary_proof_messages(cli, zero):
         # establish a bound on the second trip through the loop.
         src.write_text("module app; #terminates u8 f(){u8 i=2;u8 a=254;"
                        "while(i>0)#decreases(i){a=a+1;i=i-1;}return a;}")
-        for exe in (zero, cli):
-            run(exe, "check", src, "--json", status=1)
+        args = ("check", src, "--json")
+        data = json.loads(run(cli, *args, status=1))
+        assert data == json.loads(run(zero, *args, status=1)), data
+        summary, detail = data["diagnostics"]
+        assert detail["code"] == "E0700" and detail["message"] == "overflow unknown"
+        assert src.read_bytes()[detail["start"]:detail["end"]] == b"a+1"
         # A literal comparison after loop framing can exclude a return.
         # Try both arms, all three orderings and every unsigned comparison.
         for op in ("<", "<=", ">", ">=", "==", "!="):
