@@ -530,6 +530,16 @@ def file_guards(cli, work):
                  [src, "--root"], [src, "--locked"], [src, "--extend", "--extend"], [src, "--native"]):
         p = subprocess.run([cli, "watch", *args], capture_output=True, env=OFFLINE, timeout=5)
         assert p.returncode == 2 and not p.stdout, args
+    # Only . and .. have special meaning. A 255-byte file component
+    # and a lock named ... must still select the intended files.
+    longest = root / ("x" * 250 + ".c100")
+    longest.write_bytes(src.read_bytes())
+    dots = root / "..."
+    subprocess.run([cli, "lock", longest, "-o", dots], timeout=15, check=True)
+    with watch(cli, longest, "--locked", dots, *call[3:], file=True) as (event, quiet):
+        event(1)
+        event(1, value=63)
+        quiet()
     for basename in ("", ".", "..", "nested/name", "/outside", "x" * 256):
         for argv in (["--watch-file", basename], ["--watch-file-locked", "ok", basename]):
             p = subprocess.run([cli.with_name("c100-ir"), *argv, "status"],

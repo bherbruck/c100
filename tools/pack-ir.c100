@@ -2214,6 +2214,97 @@ isize pairedStreams(usize client,usize server,usize address,ResolveKey resolve,
     return 0;
 }
 
+// File mode receives one basename and an optional lock basename. Keep
+// the import root separate. Reject empty, special and multi-part names
+// before publishing a path or attempting to open a backend.
+bool watchLeaf(usize text,ArgumentByte fetch) {
+    if (text==0) { return false; }
+    usize length=0;
+    bool dots=true;
+    while (length<=255) {
+        usize byte=fetch(text,length);
+        if (byte==0) { return length!=0 && (!dots || length>2); }
+        if (byte==47 || byte>255) { return false; }
+        if (byte!=46) { dots=false; }
+        length=length+1;
+    }
+    return false;
+}
+
+type WatchLeaf = fn(usize text,ArgumentByte fetch)->bool;
+type WatchAction = fn(usize stack,usize offset,usize count)->bool;
+// Validate the optional proof and the residual action after removing
+// basenames and backend arguments. A manual file session has no action.
+type PrepareWatch = fn(usize stack,usize prefix,usize count,usize manual,
+                       TaskOption matches,ServerSlot proof,WatchAction stage,
+                       StageProof observe)->bool;
+bool prepareWatch(usize stack,usize prefix,usize count,usize manual,
+                  TaskOption matches,ServerSlot proof,WatchAction stage,
+                  StageProof observe) {
+    if (stack==0 || prefix>5 || count>76-prefix || manual>1) { return false; }
+    usize minimum=3-manual;
+    if (count<minimum) { return false; }
+    bool guarded=count>2 && matches(stack,prefix+3,11); // --require-cert
+    if (guarded) {
+        if (count<minimum+3) { return false; }
+        count=count-3;
+    }
+    if (count>68 || (manual==1 && count!=2)) { return false; }
+    if (guarded) {
+        if (!proof(stack,prefix+1)) { return false; }
+        prefix=prefix+3;
+    }
+    if (manual==0) {
+        if (!stage(stack,prefix,count) || !observe()) { return false; }
+    }
+    return true;
+}
+
+type PublishWatch = fn(usize entry,usize lock,usize task)->void;
+bool watchArgs(usize stack,usize argc,usize file,usize locked,usize manual,
+               ArgumentWord word,ArgumentByte fetch,WatchLeaf leaf,TaskOption matches,
+               ServerSlot compiler,ServerSlot linker,ServerSlot proof,
+               WatchAction stage,StageProof observe,PrepareWatch prepare,PublishWatch publish) {
+    // At most two basenames, three native words, three proof words
+    // and 68 words (including program and mode) for the action.
+    if (stack==0 || argc>76 || file>1 || locked>1 || manual>file) { return false; }
+    usize prefix=0;
+    if (file==1) { prefix=1+locked; }
+    usize minimum=3-manual;
+    if (argc<prefix+minimum) { return false; }
+    usize entry=0;
+    usize lock=0;
+    if (file==1) {
+        entry=word(stack,3);
+        if (!leaf(entry,fetch)) { return false; }
+        if (locked==1) {
+            lock=word(stack,4);
+            if (!leaf(lock,fetch)) { return false; }
+        }
+    }
+    usize task=0;
+    usize count=argc-prefix;
+    if (count>2) {
+        usize first=prefix+3;
+        if (matches(stack,first,4)) { // --async
+            if (file==1 || count<5) { return false; }
+            // Only a project can select a task, so no basenames precede it.
+            task=word(stack,4);
+            if (task==0 || fetch(task,0)==0) { return false; }
+            prefix=2;
+        } else {
+            if (matches(stack,first,10)) { // --native
+                if (count<minimum+3) { return false; }
+                if (!compiler(stack,first+1) || !linker(stack,first+2)) { return false; }
+                prefix=first;
+            }
+        }
+    }
+    if (!prepare(stack,prefix,argc-prefix,manual,matches,proof,stage,observe)) { return false; }
+    publish(entry,lock,task);
+    return true;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -2366,8 +2457,10 @@ void emit(i32 size) {
 // @local89 and @local90 check peer credentials and open named endpoints.
 // @image91 controls isolated execution and live candidate publication.
 // @fetch92 selects entry, lock and proof snapshots for a checked reload.
-// @pairs94 checks both directions of a loopback TCP connection.
 // @serve93 validates server startup and selects its role and task.
+// @pairs94 checks both directions of a loopback TCP connection.
+// @lbase95 and @lbase96 check basenames and prepare a watch action.
+// @wopts97 validates source, lock and backend options.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -2478,6 +2571,8 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+load\n */ 748830569234378543)) { return 70; }
     if (bytesAt(p+4,/* //+serv\n */ 753915767680610095)) { return 71; }
     if (bytesAt(p+4,/* //+pair\n */ 752779954938916655)) { return 72; }
+    if (bytesAt(p+4,/* //+leaf\n */ 749393476238126895)) { return 73; }
+    if (bytesAt(p+4,/* //+wopt\n */ 753350661720715055)) { return 74; }
     return 0;
 }
 
@@ -2588,6 +2683,9 @@ i32 policySignature(i32 name,i32 index) {
     if (index==92) { ints=5; limit=14; }
     if (index==93) { ints=4; limit=13; }
     if (index==94) { ints=3; limit=7; }
+    if (index==95) { ints=1; limit=2; }
+    if (index==96) { ints=4; limit=8; }
+    if (index==97) { ints=5; limit=16; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -2776,6 +2874,8 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==70) { first=92; limit=93; prefix=448345171302; }
     if (policy==71) { first=93; limit=94; prefix=435778905459; }
     if (policy==72) { first=94; limit=95; prefix=495840747888; }
+    if (policy==73) { first=95; limit=97; prefix=435727458924; }
+    if (policy==74) { first=97; limit=98; prefix=495874764663; }
     // All markers in one invocation refer to the same immutable module.
     // A recorded offset is the end of a completely validated prefix.
     // Restart at the requested group if already seen. Render its members
@@ -2817,7 +2917,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79;
         i32 calls=0;
-        if (index>=36 && index<=94) {
+        if (index>=36 && index<=97) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -2949,9 +3049,9 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[72] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[74] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[96] starts=[0,0,0,0,0,0,0,0,0,
+    i32[99] starts=[0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -2989,7 +3089,7 @@ i32 main() {
         }
         i32 n=0;
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,96));
+            n=policyBytes(p,policy,view_mut(starts,0,99));
             if (n<0) { return 2; }
             renderPolicy(n);
             policy=0;
@@ -3024,7 +3124,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=72)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=74)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

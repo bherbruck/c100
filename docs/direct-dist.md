@@ -3493,6 +3493,14 @@ must exist at startup. Missing files can appear later. The watcher
 keeps the original directory handles even if a directory is renamed.
 It rejects symlinks and nonregular files at the watched names.
 
+The checked C100 `watchLeaf` policy validates each file and lock basename
+before using its directory handle. It accepts 1 through 255 bytes,
+excluding slashes and the special components `.` and `..`. The same
+check applies to a rooted benchmark entry. The `watchArgs` policy keeps
+these names, tools and proof arguments separate from the action so the
+full 64 scalar arguments remain available. It also handles manual file
+sessions, which stage no action and allocate no watch table.
+
 Add one `--require-cert NAME[@RULE] CERT` to check a function in the
 watched file against the current graph. For example, from a writable
 installation run
