@@ -6183,7 +6183,7 @@ def rebuild_transcript(planner):
             grant = b"G"
             if path.startswith(b"examples/network/") and not path.endswith(b"/frames.c100"):
                 grant = b"S" if path.endswith(b"/secure.c100") else b"N"
-            item += grant + b"0+-0+-"
+            item += grant + b"0+-0+-" + grant.lower() + b"0+-0+-"
         sources.append(item)
     prefix = inventory + b"".join(sources)
 
@@ -6225,6 +6225,9 @@ def rebuild_transcript(planner):
         for wrong in (good[:-1], good+b"\0", good+b"\n", good[0:2]+good[9:]):
             check(wrong)
         for old, new in (
+            (b"n0+-0+-", b"g0+-0+-"), (b"s0+-0+-", b"n0+-0+-"),
+            (b"g0+-0+-", b""), (b"g0+-0+-", b"g0--0--"),
+            (b"n0+-0+-", b"n0+-1-+"), (b"s0+-0+-", b"s0+-0++"),
             (b"N0+-0+-", b"G0+-0+-"), (b"S0+-0+-", b"N0+-0+-"),
             (b"G0+-0+-", b""), (b"G0+-0+-", b"G0--0--"),
             (b"T0+-0+-", b"T0--0--"), (b"T1-+1-+", b"T0+-0+-"),

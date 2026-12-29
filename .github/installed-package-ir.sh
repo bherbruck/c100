@@ -325,6 +325,17 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
         while ((getline path < catalog) > 0) { known[path]=1; count++ }
         if (!count) exit 1
     }
+    # Compare each lock profile with the corresponding LLVM reads.
+    # One extra ordinary lowering must see the entire standard catalog.
+    function sameInputs(stage,locking,lowering,entries,frames,imports,extra, path) {
+        if (replay[stage,locking]!=entries || replay[stage,lowering]!=entries+extra ||
+            sampleFrames[stage,locking]!=frames || sampleFrames[stage,lowering]!=frames ||
+            sampleTotal[stage,locking]!=imports || sampleTotal[stage,lowering]!=imports+extra*count) return 0
+        for (path in known)
+            if (profile[stage,lowering,path]!=profile[stage,locking,path]+extra ||
+                profile[stage,locking,path]!=profile[2,locking,path]) return 0
+        return 1
+    }
     function allowed(path) {
         if (self) return path ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[123]|bin\/c100-(fmt|plan|lsp)|mid|modules|pack|gzip|package|compare-(c100-(fmt|plan|lsp)|pack|gzip|package))$/
         return path ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-(fmt|ir|lsp|plan)|mid|modules|pack|gzip|package)$/
@@ -395,12 +406,14 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
                                      $6=="--test-interpret" || $6=="--test-print-result"))
                     replay[stage,$6]++
                 else if (stage!=1 && ($6=="--lock-project" || $6=="--linux-loopback-lock" ||
-                                      $6=="--linux-loopback-tls-lock")) {
+                                      $6=="--linux-loopback-tls-lock" || $6=="--project-locked-emit-llvm" ||
+                                      $6=="--linux-loopback-project-locked" ||
+                                      $6=="--linux-loopback-tls-project-locked")) {
                     replay[stage,$6]++
                     sampleStage=stage
                     sampleMode=$6
                 }
-                else if (stage!=1 && ($6=="--inventory-strict-locked" || $6=="--project-locked-emit-llvm")) {
+                else if (stage!=1 && $6=="--inventory-strict-locked") {
                     replay[stage,$6]++
                     libraryStage=stage
                     libraryMode=$6
@@ -471,16 +484,21 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
     sampleStage && /^(open|creat)/ {
         if (!/flags=O_RDONLY/ || !/RESOLVE_BENEATH/ || !/RESOLVE_NO_SYMLINKS/) reject()
         if ($1=="openat2(3, " && $2=="frames.c100" &&
-            sampleMode!="--lock-project" && / = [0-9]+$/) {
+            sampleMode ~ /^--linux-loopback/ && / = [0-9]+$/) {
             sampleFrames[sampleStage,sampleMode]++
             next
         }
         if (!($2 in known)) reject()
-        if ($1=="openat2(3, " && / = -1 ENOENT /)
+        if ($1=="openat2(3, " && / = -1 ENOENT /) {
+            if (probe[FILENAME,$2]++) reject()
             sampleProbes[sampleStage,$2]++
-        else if ($1=="openat2(4, " && / = [0-9]+$/) {
+        } else if ($1=="openat2(4, " && / = [0-9]+$/) {
+            if (probe[FILENAME,$2]!=1 || seenRead[FILENAME,$2]++) reject()
             sampleReads[sampleStage,$2]++
             sampleTotal[sampleStage,sampleMode]++
+            profile[sampleStage,sampleMode,$2]++
+            if (sampleMode=="--project-locked-emit-llvm" && ++perFile[FILENAME]==count)
+                completeCatalog[sampleStage]++
         } else reject()
         next
     }
@@ -532,28 +550,23 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
         if (self) for (stage=2;stage<=3;stage++) {
             if (replay[stage,"--tokens"]!=97 || replay[stage,"--check"]!=26 ||
                 replay[stage,"--test-interpret"]!=26 || replay[stage,"--test-print-result"]!=26 ||
-                replay[stage,"--inventory-strict-locked"]!=1 || replay[stage,"--project-locked-emit-llvm"]!=1 ||
+                replay[stage,"--inventory-strict-locked"]!=1 || completeCatalog[stage]!=1 ||
                 !assembled["/proc/self/fd/9/rebuild/catalog-stage" stage]) bad=1
-            if (replay[stage,"--lock-project"]!=33 || replay[stage,"--linux-loopback-lock"]!=3 ||
-                replay[stage,"--linux-loopback-tls-lock"]!=1 ||
-                sampleFrames[stage,"--linux-loopback-lock"]!=2 ||
-                sampleFrames[stage,"--linux-loopback-tls-lock"]!=1 ||
-                sampleTotal[stage,"--lock-project"]!=54 || sampleTotal[stage,"--linux-loopback-lock"]!=4 ||
-                sampleTotal[stage,"--linux-loopback-tls-lock"]!=1) bad=1
+            if (!sameInputs(stage,"--lock-project","--project-locked-emit-llvm",33,0,54,1) ||
+                !sameInputs(stage,"--linux-loopback-lock","--linux-loopback-project-locked",3,2,4,0) ||
+                !sameInputs(stage,"--linux-loopback-tls-lock","--linux-loopback-tls-project-locked",1,1,1,0)) bad=1
             for (path in known)
                 if (!sampleReads[stage,path] || sampleProbes[stage,path]!=sampleReads[stage,path] ||
                     sampleReads[stage,path]!=sampleReads[2,path] ||
                     libraryProbes[stage,"--inventory-strict-locked",path]!=1 ||
-                    libraryProbes[stage,"--project-locked-emit-llvm",path]!=1 ||
-                    libraryReads[stage,"--inventory-strict-locked",path]!=1 ||
-                    libraryReads[stage,"--project-locked-emit-llvm",path]!=1) bad=1
+                    libraryReads[stage,"--inventory-strict-locked",path]!=1) bad=1
         }
         if (published!=(self==2 ? 1 : 0)) bad=1
         if (memberRuns!=members || vectorRuns!=1 || tarRuns!=1) bad=1
         if (gzipRuns!=(self ? 2 : 0) || otherGzip!=(self ? 1 : 0) || otherTar!=(self ? 1 : 0)) bad=1
         # Both later stages scan the entire installation and perform three
         # separate acceptance passes and lock every packaged example.
-        replays=2*(97+3*26+37)
+        replays=2*(97+3*26+2*37)
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected+(self ? 2 : 0) || verified!=(self ? 2 : 1) || maps!=1 || fmtchecks!=1 ||
