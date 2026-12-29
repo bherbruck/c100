@@ -2514,6 +2514,9 @@ void rejectConversion(i32 t,i32 want,i32 ty) {
         i32 actual=ty;
         if (actual==INT) { actual=I32; }
         if (floatHint(actual)) { actual=F64; }
+        // A pending left float intrinsic defaults to f64 when it
+        // supplies the expected width of a mismatched right peer.
+        if (want==PENDING_FMA) { want=F64; }
         if (editorDetails() && batchScalar(want) && batchScalar(actual)) {
             diagnose(400,start(t),finish(t),0,want,cast<u64>(actual));
             return;
@@ -5215,6 +5218,12 @@ i32 floatCall(i32 t,i32 k,i32 diagnostic,i32 prior) {
                     checkPrior(prior,width);
                     i32 site=floatMismatch(t,width,0);
                     if (site!=0) { rejectConversion(site,width,valueType(site)); }
+                } else {
+                    // Without a floating destination the first typed
+                    // operand determines whether this call is numeric.
+                    if (k==ABS) { sourceTypeError(t,NEED_FLOAT_ABS); }
+                    if (k==FUSED) { sourceTypeError(t,NEED_FLOAT_FMA); }
+                    sourceTypeError(t,NEED_FLOAT_FINITE);
                 }
                 reject(400,t);
             }
@@ -26654,6 +26663,9 @@ const i32 NEED_NUMERIC_CAST=77;
 const i32 NEED_SCALAR_CONSTANT=78;
 const i32 NEED_FLOAT_CONSTANT=79;
 const i32 NEED_INTEGER_REMAINDER=80;
+const i32 NEED_FLOAT_ABS=81;
+const i32 NEED_FLOAT_FMA=82;
+const i32 NEED_FLOAT_FINITE=83;
 
 void sourceTypeError(i32 t,i32 reason) {
     typeReason(reason);
@@ -26686,6 +26698,9 @@ void conversionSpelling(i32 ty) {
 }
 
 void typeFailureMessage(i32 reason) {
+    if (reason==NEED_FLOAT_ABS) { /* abs requires floating operands */ irText4(7632412998792704353,8413778975345406706,7054210997222504297,1897070); return; }
+    if (reason==NEED_FLOAT_FMA) { /* fma requires floating operands */ irText4(7632412998792410854,8413778975345406706,7054210997222504297,1897070); return; }
+    if (reason==NEED_FLOAT_FINITE) { /* finite requires floating operands */ irText4(7342137531703211238,7839785767556250353,8133082283369115887,3978445748581); return; }
     if (reason==NEED_NUMERIC_CAST) { /* cast requires numeric source and destination */ irText5(8494799975717073123,7339696902599440745,7198396520756475122,8343922190895829093,62416317155357940); return; }
     if (reason==NEED_SCALAR_CONSTANT) { /* Expected a scalar constant */ irText3(2362586219771870277,2370449651514789985,65789343989217251); return; }
     if (reason==NEED_FLOAT_CONSTANT) { /* Floating constants require a literal or a constant reference */ irText6(2364314278648608326,8352412658350929891,2363205971229636896,7837331180574412897,7989259321225295776,7407235045348899443); irText(3497141041509); return; }

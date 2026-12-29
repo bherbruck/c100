@@ -842,6 +842,15 @@ def mixed_intrinsic_errors(compare):
         compare(base + f"void f(){{#check(fma({expr},A,0.0)==A);}}", "A")
     compare(base + "Option<i32> f(){f64 x=abs(A+abs(B)+Some(true)?);return Some(1);}", "A")
 
+    # An unhinted call checks its first typed operand before selecting
+    # a width. A visible local declaration still shadows the intrinsic.
+    for expr in ("abs(-I)", "fma(1,I,1)", "finite(false)"):
+        compare(base + "void f(){auto v=" + expr + ";}", expr)
+    compare(base + "void f(){f32 x=abs(-I);}", "I")
+    compare(base + "void f(){auto a=(abs(1)*I)+abs(1.0);}", "I")
+    compare(base + "void f(){auto a=fma(1,2,3)==I;}", "I")
+    compare(base + "i32 abs(i32 n){return n;}i32 main(){return abs(I);}")
+
     # A later malformed operand can hide an earlier disagreement with
     # a destination or a typed peer. Keep the first scalar's exact span.
     for body, site in (
