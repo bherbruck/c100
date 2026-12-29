@@ -315,6 +315,106 @@ i32 main(){{
     yield "wide_limit", text, 42
     yield "wide_guard", text.replace("tail[1]=42;", "a[512]=1/0;"), ("T0006", "a[512]")
 
+    # The same low byte can represent four different lengths. Keep all
+    # four aliases in one module, then borrow, mutate and release a
+    # highest-band value. No access mode can lose the upper length bits.
+    yield "upper_owner", f"""module upper;
+type Small=u16[1];
+type First=u16[257];
+type Second=u16[513];
+type Last=u16[769];
+usize size1(First* p){{return (*p).len;}}
+usize size2(Second* p){{return (*p).len;}}
+void setLast(mut Last* p){{
+    auto tail=view_mut(*p,767,769);
+    #check(tail[0]==767 && tail[1]==768);
+    tail[1]=40;
+}}
+i32 read(Last* p,Small* q){{
+    #check((*p).len==769 && (*q).len==1);
+    return cast<i32>((*p)[768]+(*q)[0]);
+}}
+i32 main(){{
+    own Last* p=alloc({table(769)});
+    Small q=[2];
+    setLast(&mut *p);
+    i32 n=read(&*p,&q);
+    free(p);
+    return n;
+}}
+""", 42
+    # Place the two signature tokens 521 apart. With respective high
+    # length bits 2 and 1 these keys select one bucket. The second
+    # lookup of F[513] must follow the low bits of the chain, without
+    # interpreting its predecessor's length bits as a link.
+    padding = "".join(f"type Pad{i}=i32;" for i in range(99)) + "type Single=i32[1];"
+    yield "upper_chain", f"""module collide;
+type F=fn(i32)->i32;
+type First=F[513];
+{padding}
+type G=fn(i32)->i32;
+type Second=G[257];
+i32 plus(i32 x){{return x+1;}}
+i32 main(){{
+    F[513] a=[{','.join(['plus'] * 513)}];
+    Second b=[{','.join(['plus'] * 257)}];
+    #check(a.len==513 && b.len==257);
+    return a[512](b[256](40));
+}}
+""", 42
+    yield "upper_rows", f"""module rows;
+type Row=i32[1];
+type Grid=Row[769];
+void change(mut Grid* p){{
+    auto rows=view_mut(*p,767,769);
+    #check(rows.len==2 && rows[1][0]==768);
+    rows[1][0]=42;
+}}
+i32 main(){{
+    Grid a=[{','.join(f'[{i}]' for i in range(769))}];
+    change(&mut a);
+    return a[768][0];
+}}
+""", 42
+    # The inactive wide payload determines the size of an error
+    # variant. Mutating the active tag cannot clobber its neighbor.
+    yield "upper_tag", """module tags;
+type Wide=u16[769];
+type Maybe=Result<Wide,i32>;
+void setCode(mut Maybe* ptr){*ptr=Err(42);}
+i32 inspect(Maybe* ptr){
+    match(*ptr){Ok(a)=>{return cast<i32>(a[768]);}Err(n)=>{return n;}}
+}
+i32 main(){
+    Maybe tagged=Err(0);
+    i32 neighbor=17;
+    setCode(&mut tagged);
+    #check(neighbor==17);
+    return inspect(&tagged);
+}
+""", 42
+    yield "upper_former", f"module former;i32 main(){{u16[513] a={table(513)};return 42;}}", 42
+    # An array-returning function may spend all 1,024 temporary slots
+    # on a single literal including the identifier. Pass the value to
+    # a separate function to inspect its final element.
+    yield "upper_slots", f"""module budget;
+type End=u16[1023];
+End make(){{return {table(1023)};}}
+void inspect(End a){{#check(a.len==1023 && a[1022]==1022);}}
+void exercise(){{inspect(make());}}
+i32 main(){{exercise();return 42;}}
+""", 42
+    text = f"""module bound;
+i32 main(){{
+    u16[768] a={table(768)};
+    #check(a.len==768 && a[767]==767);
+    a[767]=42;
+    return cast<i32>(a[767]);
+}}
+"""
+    yield "upper_value", text, 42
+    yield "upper_guard", text.replace("a[767]=42;", "a[768]=1/0;"), ("T0006", "a[768]")
+
 
 def scoped_arrays():
     # The output lives across the whole literal. Its element temporaries
@@ -468,7 +568,11 @@ def rejection(folder, env):
         ("E0500", "i32 main(){auto v=view([1],0,1);return v[0];}"),
         ("E0500", "i32 two(slice_mut<i32> a,slice_mut<i32> b){return 0;}"
                   "i32 main(){auto a=[1];auto v=view_mut(a,0,1);return two(v,v);}"),
-        ("E0200", f"i32 main(){{u16[513] a={table(513)};return 42;}}"),
+        ("E0200", f"i32 main(){{u16[1025] a={table(1025)};return 42;}}"),
+        ("E0200", f"type T=u16[1024];T make(){{return {table(1024)};}}i32 main(){{return 42;}}"),
+        ("E0400", "u16[513] bad(u16[769] a){return a;}i32 main(){return 42;}"),
+        ("E0400", "type A=u16[513];type B=u16[769];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
+        ("E0400", "void f(Option<u16[513]> p){}void g(Option<u16[769]> p){f(p);}i32 main(){return 42;}"),
         # Two wide simultaneous values still exceed the independent
         # 1024 temporary slots, even with scoped literal elements.
         ("E0200", f"i32 main(){{i32 n=0;i32[512] a=[{','.join(['n']*512)}];auto b=a;return 42;}}"),

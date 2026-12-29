@@ -340,16 +340,23 @@ a callee leaves the caller's original array intact.
     build/stage2 build examples/seed_arrays.c100 -o build/seed-arrays
     build/seed-arrays
 
-Each stored fixed array can hold up to 512 logical cells. The seed can store
+Each stored fixed array can hold up to 1,024 logical cells. The seed can store
 a record value of up to 1,023 cells. An array counts its length times
 the size of its element.
 A struct counts the sum of its fields, with a minimum of one cell for
 an empty struct. For example, a record with a `usize` length and a
 `u8[256]` buffer costs 257 cells. An array with one such record fits.
 A record with a `u8[512]` buffer and the same length field costs 513
-cells. It fits as a record, but even a one-element array of it exceeds
-the seed's bound. Stage zero accepts this array. The seed reports
-`E0200` with `cells-per-array`, a limit of 512 and a request for 513.
+cells. A one-element array of this record fits. Two elements require
+1,026 cells. The seed reports `E0200` with `cells-per-array`, a limit
+of 1,024 and a request for 1,026. Stage zero accepts the larger array.
+
+The array and temporary limits are independent. A 1,024-cell parameter
+can be indexed directly. A function returning an array of 1,023 integer
+literals can spend all 1,024 temporary slots on the result, including
+one identifier. A 1,024-element literal needs at least 1,025 slots and
+fails with `temporary-slots-per-function`. Other expressions, retained
+copies and spills can exhaust this budget sooner.
 The checker resolves forward references before enforcing both bounds,
 including arrays inside `Option` and `Result`. Nested arrays use a type
 alias for each inner dimension. For example, `type Row=u8[3];` and
@@ -357,8 +364,9 @@ alias for each inner dimension. For example, `type Row=u8[3];` and
 separately. A row copies by value, while `view_mut(grid[1],0,3)` borrows
 its storage. Stored arrays support up to 32 dimensions. The 8,192-entry
 row type table is shared by array types used as elements of arrays or
-slices and element types of arrays with 257 through 512 elements.
-Repeated uses of the same element type share one entry.
+slices and element types of arrays with 257 through 1,024 elements.
+For the latter, repeated uses share one entry per element type and
+256-element length band.
 
 An unused record declaration needs no temporary or runtime storage.
 The checker can validate layouts through `2^60 - 1` logical cells, the
@@ -1137,8 +1145,11 @@ Each compiler bank has 524,288 cells. Token storage reserves slot
 zero and two trailing slots. Task handles, packed callbacks, join handles, enums and
 records each have a separate range of declaration numbers above the
 token positions. Tagged types keep the full introducing token separate
-from the hash chain link. Array values encode length minus one in eight
-bits. The largest encodable array type ID is 812,670,975, below the first
+from the hash chain link. Array IDs store the low eight bits of length
+minus one. Above 256 elements, the interned row pairs the element ID with
+the upper two bits of that length code. The chain link uses the low 14
+bits of the second row word, including zero for the end of a chain.
+The lookup compares both keys before reusing a rank. The largest encodable array type ID is 812,670,975, below the first
 slice ID of 900,000,000.
 
 Pointers use compact element ranks for arrays. The maximum payload
