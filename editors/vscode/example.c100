@@ -1,0 +1,25 @@
+module highlighting;
+
+/* A packet header carries a bounded count.
+   The payload lives elsewhere. */
+struct Header {
+    u32 count;
+};
+
+pub #pure u32 remaining(u32 count, u32 used)
+    #requires(used <= count)
+    #ensures(result <= count)
+{
+    return count - used;
+}
+
+#pure T identity<T>(T value) { return value; }
+
+i32 main() {
+    auto header = Header{count: 12};
+    u32 used = identity::<u32>(5);
+    // Check the contract at the boundary as well.
+    #check(remaining(header.count, used) == 7);
+    #check(remaining(header.count, 12) == 0);
+    return 0;
+}
