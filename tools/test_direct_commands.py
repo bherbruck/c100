@@ -154,10 +154,22 @@ def test_batch_protocol(planner):
     check(b"J4\0000 1 3 101 \0", 1, b"1 passed, 3 failed, 0 errors\n")
     check(b"J5\0000 1 3 101 2 \0", 2, b"1 passed, 3 failed, 1 errors\n")
     check(b"J4096\0" + b"0 " * 4096 + b"\0", 0, b"4096 passed, 0 failed, 0 errors\n")
-    check(b"N1\0000 3 101 \0", 1, b"1 passed, 2 failed, 0 errors\n")
-    check(b"N1\0000 1 2 \0", 2, b"1 passed, 1 failed, 1 errors\n")
-    check(b"N4096\0" + b"0 " * 12288 + b"\0", 0, b"12288 passed, 0 failed, 0 errors\n")
-    for invalid in (b"N1\0000 0 \0", b"N1\0000 0 0 0 \0", b"N0\0\0", b"N4097\0\0"):
+    # A complete matrix receipt identifies each pass and its actual
+    # compiler actions. Keep count boundaries independent of tagging.
+    vm, debug, opt = b"VM:65 ", b"O0:7 8 10 14 ", b"O2:7 9 10 14 "
+    check(b"N1\0" + vm + b"0 " + debug + b"3 " + opt + b"101 \0",
+          1, b"1 passed, 2 failed, 0 errors\n")
+    check(b"N1\0" + vm + b"0 " + debug + b"1 " + opt + b"2 \0",
+          2, b"1 passed, 1 failed, 1 errors\n")
+
+    def passes(n):
+        return b"".join(tag + b"0 " * n for tag in (vm, debug, opt))
+
+    check(b"N4096\0" + passes(4096) + b"\0", 0, b"12288 passed, 0 failed, 0 errors\n")
+    for invalid in (b"N1\0000 0 0 \0", b"N1\0000 3 101 \0", b"N1\0000 1 2 \0",
+                    b"N1\0" + vm + b"0 " + debug + opt + b"0 \0",
+                    b"N1\0" + vm + b"0 " + debug + b"0 0 " + opt + b"0 \0",
+                    b"N0\0" + passes(0) + b"\0", b"N4097\0" + passes(4097) + b"\0"):
         check(invalid)
     for data in (b"J0\0\0", b"J1\0\0", b"J2\0000 \0", b"J1\0000 0 \0", b"J1\0000 ",
                  b"J1\0000 \0x", b"J1\00000 \0", b"J1\000256 \0", b"B256\0", b"B1\0x"):
