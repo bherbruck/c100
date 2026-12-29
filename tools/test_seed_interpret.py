@@ -9,9 +9,9 @@ from test_seed_borrowed import CONTEXTUAL, FORWARD, REJECT, SIDE_EFFECTS, STORED
 from test_seed_float_native import BAD, fixtures as float_fixtures, proof_example
 from test_seed_generics import AGGREGATES, RECURSION, chain, count, params
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, fixtures as native_fixtures, oracle, run, tool_env
-from test_seed_record_native import (DISPATCH, FIELDS, TAG_BITS, TAGS, TAG_FLOW, TAG_POST, deep,
-                                     initialized_layout, large_record, layout_errors, record_fixtures,
-                                     record_arrays, record_limits, wide)
+from test_seed_record_native import (DISPATCH, FIELDS, PACKED_LOAN, TAG_BITS, TAGS, TAG_FLOW, TAG_POST, deep,
+                                     initialized_layout, large_record, layout_errors, packet_layout,
+                                     record_arrays, record_fixtures, record_limits, wide)
 from test_seed_ownership_native import fixtures as ownership_fixtures, objects, scalar, tagged
 from test_seed_parallel_map import BATCH, SCALARS, TRY, TRY_WORDS, TRY_WORKER
 from test_seed_parallel_native import cases as batch_cases
@@ -813,6 +813,17 @@ def wide_frames(folder, exe):
     expected = f"T0010 at [{start},{start+len(call)})\n".encode()
     assert command([exe, "--interpret"], recursive, 101) == expected
 
+    # Even a 257-word packed packet needs two 2,048-cell VM copies
+    # per frame. The 64th frame overflows the 262,144-cell stack.
+    recursive = (packet_layout() +
+        "i32 dive(Packet p,i32 n){if(n==0){return 42;}return dive(p,n-1);}"
+        "i32 main(){return dive(make(),63);}").encode()
+    assert command([exe, "--interpret"], recursive.replace(b",63)", b",62)")) == b"42\n"
+    call = b"dive(p,n-1)"
+    start = recursive.index(call)
+    expected = f"T0010 at [{start},{start+len(call)})\n".encode()
+    assert command([exe, "--interpret"], recursive, 101) == expected
+
     # A complete next argument no longer fits. Check the whole width
     # before copying the first word, in both physical representations.
     for n, packed in ((513, False), (1023, False), (1023, True)):
@@ -860,6 +871,7 @@ def layouts(exe):
         ("E0500", "module bad;type T=Option<slice<u8>>;i32 main(){return 0;}"),
         *layout_errors(),
         *(("E0200", bad) for bad in record_limits()),
+        ("E0500", PACKED_LOAN),
         ("E0400", wide().replace("Row d;", "Row d;bool tail;")),
         ("E0200", wide().replace("u8 x63;", "u8 x63;u8 extra;")),
         ("E0400", "module bad;struct A{B b;};struct B{A a;};i32 main(){return 0;}"),

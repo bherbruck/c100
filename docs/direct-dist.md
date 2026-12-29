@@ -2231,8 +2231,9 @@ every condition test. Proof-only expressions never run.
 
 Enums, records and fixed arrays have value semantics. Arguments,
 assignments and returns copy the whole value. The interpreter accepts
-up to 64 fields per record, 32 levels of nested records, 1,023 scalar
-slots per stored record and 2,048 per fixed array. [Unused record
+up to 64 fields per record, 32 levels of nested records and 2,048
+logical slots per stored record or fixed array. Each stored record
+must also fit in 1,023 storage words. [Unused record
 declarations](../compiler/README.md) can describe larger layouts within
 the target address range. Fields occupy consecutive
 slots in declaration order. Even an empty record occupies one slot.
@@ -2243,8 +2244,9 @@ a 513-slot record. Three such records fit in an array. Four require
 `cells-per-array`. Each array inside a record must also fit independently.
 A `u16[2048]` parameter fits, but a temporary copy would exceed
 the separate 1,024-slot limit. Synchronous `u8[2048]` copies cost
-256 temporary slots plus one identifier each. The interpreter reserves
-the full 2,048 cells for each copy on its value stack.
+256 temporary slots plus one identifier each. A synchronous record
+copy also packs each byte field or row into whole words. The interpreter
+reserves the full logical width for each copy on its value stack.
 For a nested array the limit covers the entire value, including all
 rows. With `type Row=i32[3]; type Table=Row[2];`, a table uses six slots.
 Each index has its own bounds check. Assigning `auto row=a[1];` copies

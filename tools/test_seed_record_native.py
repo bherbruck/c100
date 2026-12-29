@@ -516,6 +516,49 @@ i32 main() {{ exercise();return 42; }}
 """
 
 
+PACKED_LOAN = ("module loans;struct Packet{u8[2047] body;u64 tail;};"
+               "void f(Packet p){auto q=view_mut(p.body,2046,2047);p.tail=99;q[0]=0;}"
+               "i32 main(){return 0;}")
+
+
+def packet_layout():
+    values = ",".join(str(i % 256) for i in range(2047))
+    return f"""module packets;
+struct Packet {{ u8[2047] body; u64 tail; }};
+Packet make() {{ return Packet{{body:[{values}],tail:7}}; }}
+"""
+
+
+def packed_packets():
+    # The odd field ends in the last partial word. Mutating its last
+    # byte must leave the trailing scalar and the original copy intact.
+    source = packet_layout() + """i32 main(){
+    Packet first=make();
+    auto p=first;
+    p.body[2046]=35;
+    #check(first.body[2046]==254 && p.tail==7);
+    i32 n=cast<i32>(p.body[2046])+cast<i32>(p.tail);
+    return n;
+}
+"""
+    yield "packed_2048", source, 42
+    yield "packed_bounds", source.replace("2046]=35", "2047]=1/0"), ("T0006", "p.body[2047]")
+    yield "packed_owner", source.replace("auto p=first;", "own Packet* p=alloc(first);").replace(
+        "return n;", "free(p);return n;"), 42
+
+    # The record uses both ceilings exactly. One more full word in
+    # place of a byte would make this a declaration-only layout.
+    a = ",".join(map(str, range(876)))
+    b = ",".join(str(i % 256) for i in range(1172))
+    yield "mixed_2048", f"""module mixed;
+struct Mixed {{ u64[876] a; u8[1172] b; }};
+Mixed make() {{ return Mixed{{a:[{a}],b:[{b}]}}; }}
+void inspect(Mixed x) {{ #check(x.a[875]==875 && x.b[1171]==147); }}
+void exercise() {{ inspect(make()); }}
+i32 main() {{ exercise(); return 42; }}
+""", 42
+
+
 def record_frame(n):
     # A yield saves both the entry and current copies of each parameter.
     args = ",".join(f"Pair v{i}" for i in range(n))
@@ -569,7 +612,7 @@ def record_arrays():
             text = (f"module forward;struct Outer{{{field}}};type Rows=Row[{n}];"
                     "struct Row{u8 x;u8 y;};i32 main(){return 0;}")
             yield f"rows_{i}_{n}", text, 2 * n
-    for cells in (257, 512, 513, 1023):
+    for cells in (257, 512, 513, 1023, 1024, 2048):
         text = LARGE.replace("u8[256]", f"u8[{cells - 1}]") + "type List=Packet[1];"
         yield f"packet_array_{cells}", text, cells
 
@@ -580,6 +623,10 @@ def record_limits():
             yield text
     yield record_layout(1024) + "i32 main(){return 0;}"
     yield from storage_errors()
+    # Both bounds matter, and a tag keeps its full union width.
+    for fields in ("u64[877] a;u8[1171] b;", "u8[2048] a;bool b;", "Option<u8[1023]> v;"):
+        yield f"module limits;struct S{{{fields}}};void use(S value){{}}i32 main(){{return 0;}}"
+    yield "module limits;struct S{u8[1024] a;};async void use(S x){auto copy=x;}i32 main(){return 0;}"
     # Legal 1023-cell layout, two independent temporaries need 1025 slots.
     yield record_layout(1023) + "void extra(Wide x){auto y=x;auto z=1;}i32 main(){return 0;}"
     # This 257-cell packet fits in an array but still exceeds the
@@ -702,6 +749,7 @@ i32 main(){auto v=[42];auto ignored=head(view(v,0,0));return 1;}
     yield "tagged_513", "module over;struct S{Option<T> x;};struct T{u8[256] a;u8[256] b;};i32 main(){return 0;}", 0
     for n in (513, 1023):
         yield f"layout_{n}", initialized_layout(n), 42
+    yield from packed_packets()
     yield "packed_1023", initialized_layout(1023, packed=True), 42
     yield "literal_copy", large_record(255), 42
     yield "table_order", """module tables;
@@ -764,10 +812,10 @@ def compare(folder, env):
         assert len(modules) == 1, name
         ir, errors = modules.pop()
         assert not errors and b"#include" not in ir and b"_start" in ir, name
-        if name in ("layout_1023", "packed_1023"):
+        if name in ("layout_1023", "packed_1023", "packed_2048", "mixed_2048"):
             # No separate alloca for a field. Copies of the record use
             # its full physical width, including the final partial byte group.
-            width = b"128" if name == "packed_1023" else b"1023"
+            width = {"packed_1023": b"128", "packed_2048": b"257"}.get(name, b"1023")
             assert set(re.findall(rb"alloca i64, i64 (\d+)", ir)) == {width}
             assert set(re.findall(rb"call void @copy_cells\(.*?, i64 (\d+)\)", ir)) == {width}
         for level in ("0", "2"):
@@ -813,6 +861,7 @@ def reject(folder, env):
         ("E0400", "module wrong;struct R{f32 x;};i32 main(){R r=R{x:true};return 0;}"),
         ("E0400", DISPATCH.replace("ops:[inc,dec]", "ops:[1,2]")),
         *(("E0200", bad) for bad in record_limits()),
+        ("E0500", PACKED_LOAN),
         ("E0400", FIELDS.replace("x:[20,40,41]", "x:[20,40]")),
         ("E0400", FIELDS.replace("Sheet a=make(r)", "const Sheet a=make(r)")),
         ("E0500", FIELDS.replace("v[1]=v[0]+1;", "a.tail=0;v[1]=v[0]+1;")),

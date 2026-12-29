@@ -848,14 +848,14 @@ i32 main(){return tick(41);}
                 assert denied["revision"] == 1 and denied["diagnostics"][0]["code"] == "E0200", denied
                 assert ask("call main")["value"] == 42
 
-    # Two 511-cell children leave one cell for a stored flag. Wider
-    # declarations consume no frame slots. Build a shared DAG reaching
-    # 2**33 cells to catch narrowing or recursive revalidation.
+    # Two 511-word children leave one word for a packed byte field.
+    # Wider declarations consume no frame slots. Build a shared DAG
+    # above 2**33 cells to catch narrowing or recursive revalidation.
     reader = "i32 read(Pair p){return p.a.lo[0];}"
-    for flag in ("u8", "u8[2]"):
+    for flag in ("u8", "u8[2]", "u8[9]"):
         decl = ("module layouts;struct Pair { Block a; Block b; "+flag+" extra; };"
                 "struct Block {i32[256] lo; i32[255] hi; };")
-        if flag == "u8":
+        if flag != "u8[9]":
             decl += reader
         else:
             decl += "struct Wide0 {Pair a;Pair b;};"
@@ -865,7 +865,7 @@ i32 main(){return tick(41);}
         oracle(source, text, 42)
         for args in (vm, compiled):
             assert batch(args, "call main\nquit\n")[1]["value"] == 42
-        if flag == "u8":
+        if flag != "u8[9]":
             continue
         # A declaration-only record still cannot be used as a parameter.
         source.write_text(text+reader)

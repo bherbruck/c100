@@ -234,6 +234,9 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
         ("struct Pair{i32 x;i32 y;};type A=Pair[1024];", "A"),
         ("type T=Option<u8[2047]>;", "T"),
         ("type T=Result<u8[2048],u8>;type U=Option<T>;", "U"),
+        ("type A=u8[1025];struct R{A x;};", "R"),
+        ("struct R{u8[1025] x;};type T=Option<R>;", "T"),
+        ("type Row=u8[513];type Table=Row[2];struct R{Table x;};struct S{R r;};", "S"),
     ]:
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")
         check(path)
@@ -251,9 +254,6 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
     # Wide array metadata must survive enclosing records, both alternatives
     # of a tag, and another tag or alias. None of these declarations allocates.
     wide += [
-        ("type A=u8[1025];struct R{A x;};", "R"),
-        ("struct R{u8[1025] x;};type T=Option<R>;", "T"),
-        ("type Row=u8[513];type Table=Row[2];struct R{Table x;};struct S{R r;};", "S"),
         ("type Fn=fn(i32)->i32;type A=Fn[1025];type T=Option<A>;struct R{T x;};", "R"),
         ("type A=u8[2049];struct R{A x;};", "R"),
         ("struct R{u8[2049] x;};type T=Option<R>;", "T"),

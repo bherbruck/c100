@@ -1253,7 +1253,7 @@ const i32 ARRAY_CELLS = 2048;
 // The largest standalone record temporary must fit with its identifier.
 // Additional temporaries in the same function still count independently.
 const i32 TEMP_SLOTS = 1024;
-const i32 RECORD_VALUE_CELLS = TEMP_SLOTS - 1;
+const i32 RECORD_VALUE_WORDS = TEMP_SLOTS - 1;
 // The language checks declarations in units of eight bytes against
 // PTRDIFF_MAX. A declaration can be valid without any storage for it.
 const u64 MAX_LAYOUT = 1152921504606846975;
@@ -2396,13 +2396,12 @@ void temp(i32 x) { put(116); num(x); }
 
 i32 declareTemp(i32 k) {
     i32 x = reg(TEMP) + 1;
-    // A standalone byte array is contiguous in C and in direct LLVM.
-    // Charge whole eight-byte words, rounding each copy separately.
-    // Records, tags, nested arrays and coroutine spills retain the
-    // conservative logical width. VM and transform frames also charge
-    // their full logical widths independently of this temporary budget.
-    if (arrayType(k) && arrayElement(k)==U8 && reg(POLLING)==0 && !asyncDecl(reg(CURRENT))) {
-        x = x + (arrayLength(k)+7)/8;
+    // Synchronous byte arrays and records charge whole storage words,
+    // including the separate rounding of every byte field and row.
+    // Coroutine spills, VM frames, captures and transform scratch keep
+    // their independent logical widths.
+    if ((recordType(k) || (arrayType(k) && arrayElement(k)==U8)) && reg(POLLING)==0 && !asyncDecl(reg(CURRENT))) {
+        x = x + irCells(k);
     } else {
         if (objectTypeID(k)) { x = x + tagCells(k); }
     }
@@ -12869,11 +12868,12 @@ void nativeRecord(i32 s) {
         field=io_get(LINK,field);
     }
     if (opaque) {
-        if ((!containsOpaque && declared<=cast<u64>(RECORD_VALUE_CELLS)) || declared!=layoutCells(STRUCT_BASE+s,s)) { reject(700,s); }
+        if (recordWords(s,declared,containsOpaque)!=0 || declared!=layoutCells(STRUCT_BASE+s,s)) { reject(700,s); }
         return;
     }
     if (width==0) { width=1; }
-    if (vmWidth(STRUCT_BASE+s)!=width) { reject(700,s); }
+    i32 words=recordWords(s,cast<u64>(width),containsOpaque);
+    if (words==0 || words!=io_get(LEFT,s-1) || vmWidth(STRUCT_BASE+s)!=width) { reject(700,s); }
 }
 
 void nativeArg(i32 n) { /* , i32  */ irText(1113042079788); irNum(n); }
@@ -29875,6 +29875,24 @@ i32 defineField(i32 ty, i32 depth, i32 field) {
     return a + 1;
 }
 
+// A zero word count means declaration only. Check the logical bound
+// before narrowing or walking any fields. Each field takes at most
+// its logical width, so even the unrounded sum fits in ARRAY_CELLS.
+// Round each byte field and row separately and retain full tag unions.
+// This is the exact direct LLVM size and an upper bound for the C bridge.
+i32 recordWords(i32 s,u64 total,bool opaque) {
+    if (opaque || total > cast<u64>(ARRAY_CELLS)) { return 0; }
+    i32 field = io_get(ARITY,s);
+    if (field == 0) { return 1; }
+    i32 words = 0;
+    while (field != 0) {
+        words = words + irCells(valueType(field));
+        field = io_get(LINK,field);
+    }
+    if (words > RECORD_VALUE_WORDS) { return 0; }
+    return words;
+}
+
 // The struct keyword caches the height of the completed layout. A
 // negative mark detects a by-value cycle, including one through an array.
 // Store the materializable size or -1 on the name. Check height even on a
@@ -29901,7 +29919,8 @@ i32 defineRecord(i32 s, i32 depth) {
         if (arrayType(ty) || tagged(ty)) { ensureSequence(ty); }
         field = io_get(LINK, field);
     }
-    if (opaque || total > cast<u64>(RECORD_VALUE_CELLS)) {
+    i32 words = recordWords(s,total,opaque);
+    if (words == 0) {
         set(LEFT,s-1,cast<i32>(total/LAYOUT_RADIX));
         set(RIGHT,s-1,cast<i32>(total%LAYOUT_RADIX));
         set(VALUE,s,-1);
@@ -29924,6 +29943,9 @@ i32 defineRecord(i32 s, i32 depth) {
     // Keep the C99 placeholder in the layout budget too.
     if (total == 0) { integer(); put(122); line(); total = 1; }
     put(125); typeName(STRUCT_BASE + s); line();
+    // Stored records use the high limb on the keyword for the word
+    // count. Repeated fields never expand a shared child layout again.
+    set(LEFT, s-1, words);
     set(VALUE, s, cast<i32>(total));
     set(VALUE, s - 1, height);
     return height;
@@ -35595,10 +35617,8 @@ i32 irItem(i32 k) {
 
 #pure bool irAggregate(i32 k) { return recordType(k) || arrayType(k) || tagged(k); }
 
-// Keep the semantic limits in logical cells. For the private direct
-// layout only, pack u8 elements into contiguous bytes. A record still
-// starts each field on a cell boundary, including after an odd length.
-// Tags keep the checked union capacity. irTag zeroes the inactive tail.
+// Byte rows start on whole words. Nested records have already been
+// checked in dependency order. Tags keep the full logical union width.
 i32 irCells(i32 k) {
     if (tagged(k)) { return tagCells(k); }
     if (arrayType(k)) {
@@ -35608,14 +35628,8 @@ i32 irCells(i32 k) {
     }
     if (recordType(k)) {
         i32 budget = cells(k);
-        i32 field = io_get(ARITY,k-STRUCT_BASE);
-        if (field == 0) { return 1; }
-        i32 total = 0;
-        while (field != 0) {
-            total = total + irCells(valueType(field));
-            field = io_get(LINK,field);
-        }
-        if (total > budget) { reject(700,reg(CURRENT)); }
+        i32 total = io_get(LEFT,k-STRUCT_BASE-1);
+        if (total <= 0 || total > budget) { reject(700,reg(CURRENT)); }
         return total;
     }
     return 1;
@@ -35819,7 +35833,7 @@ i32 irIndex(i32 t, i32 depth) {
 }
 
 // Every field is a whole-cell interval in declaration order. The layout
-// pass checks nominal field types and bounds stored values at RECORD_VALUE_CELLS.
+// pass checks nominal field types and bounds stored values at RECORD_VALUE_WORDS.
 i32 irOffset(i32 storage, i32 offset) {
     if (offset == 0) { return storage; }
     i32 address = irFresh();
