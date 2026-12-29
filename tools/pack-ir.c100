@@ -1163,6 +1163,45 @@ usize serveWorker(isize fd,usize state,WorkerSignal signal,NotifyInput dispatch)
     return 2;
 }
 
+// Publish the shared mapping before growing the pool. All later
+// failures go through the owner's teardown, even after a partial launch.
+// Zero cannot represent a live handle. It still owns the entire mapping.
+type InstallPool = fn(isize handle)->void;
+type GrowPool = fn(usize existing,usize width)->bool;
+bool pooledBatch(usize frame,usize count,usize width,isize current,usize existing,
+                 MapRegion reserve,PageOp release,InstallPool install,GrowPool grow,
+                 StageBatch prepare,WorkerStep dispatch,InspectBatch inspect,StageBatch stage) {
+    if (frame==0 || count>65536 || width<2 || width>16 || width>count) { return false; }
+    if (current<0 || existing>16 || (current==0 && existing!=0)) { return false; }
+    isize handle=current;
+    if (handle==0) {
+        handle=reserve(1048928);
+        if (handle<0) { return false; }
+        if (handle==0) {
+            isize ignored=release(handle,1048928);
+            return false;
+        }
+        install(handle);
+    }
+    if (!grow(existing,width)) { return false; }
+    prepare(frame,handle);
+    if (!dispatch(width)) { return false; }
+    if (inspect(frame,handle)==0) { stage(frame,handle); }
+    return true;
+}
+
+// Detach before shutdown. A partially grown pool may own the mapping
+// even with no workers. Reap the recorded prefix before unmapping and
+// never allow a failed join to skip the release attempt.
+bool retirePool(isize handle,usize existing,NotifyInput detach,WorkerStep stop,PageOp release) {
+    if (handle==0) { return existing==0; }
+    if (handle<0) { return false; }
+    detach();
+    bool joined=stop(existing);
+    isize status=release(handle,1048928);
+    return joined && status==0;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -1274,7 +1313,7 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the fifty-seven leading policy functions
+// checked --compiler output. Only the fifty-nine leading policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
@@ -1287,7 +1326,8 @@ void emit(i32 size) {
 // @dgram49 for loopback UDP transfers, @peers50 for TCP acceptance,
 // @flows51 for plaintext transfers, @input52 for read publication,
 // @tcpin53 for TCP task launch, @drops54 for input retirement,
-// @wires55 and @loops56 for persistent worker handshakes.
+// @wires55 and @loops56 for persistent worker handshakes,
+// @batch57 and @drain58 for pool setup and retirement.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -1367,6 +1407,8 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+drop\n */ 752223674868379439)) { return 39; }
     if (bytesAt(p+4,/* //+wire\n */ 749130710323506991)) { return 40; }
     if (bytesAt(p+4,/* //+loop\n */ 752223662117695279)) { return 41; }
+    if (bytesAt(p+4,/* //+team\n */ 751363801209319215)) { return 42; }
+    if (bytesAt(p+4,/* //+halt\n */ 753346203293003567)) { return 43; }
     return 0;
 }
 
@@ -1441,6 +1483,8 @@ i32 policySignature(i32 name,i32 index) {
     if (index==54) { ints=1; limit=3; }
     if (index==55) { ints=4; limit=7; }
     if (index==56) { ints=2; limit=4; }
+    if (index==57) { ints=5; limit=13; }
+    if (index==58) { ints=2; limit=5; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -1593,6 +1637,8 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==39) { first=54; limit=55; prefix=495807591012; }
     if (policy==40) { first=55; limit=56; prefix=495623235959; }
     if (policy==41) { first=56; limit=57; prefix=495807590252; }
+    if (policy==42) { first=57; limit=58; prefix=448345170274; }
+    if (policy==43) { first=58; limit=59; prefix=474214396516; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -1623,7 +1669,7 @@ i32 policyBytes(i32 p,i32 policy) {
         i32 extension=0;
         bool library=index==36 || index==37 || index==44 || index==47;
         i32 calls=0;
-        if (index>=36 && index<=56) {
+        if (index>=36 && index<=58) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (library) { extension=position; }
@@ -1746,7 +1792,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[41] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[43] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -1813,7 +1859,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=41)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=43)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
