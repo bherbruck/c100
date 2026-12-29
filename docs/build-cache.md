@@ -135,7 +135,26 @@ The key includes the actual LLVM translation with runtime code and trap
 spans, compiler and planner identities, ABI, effects version, target,
 pipeline, selected LLVM tools and linker, working directory, PATH,
 LD_LIBRARY_PATH, SOURCE_DATE_EPOCH and C100_CACHE_TOOLCHAIN. The file
-identities use device, inode, size, modification and change timestamps.
+identities include device, inode, file mode, link count, size and
+nanosecond modification and change timestamps.
+
+The C100 planner constructs the `c100-direct-v2` key prefix. Earlier
+records cause a miss and can be replaced by a successful build.
+The planner requires complete records for the installed driver, compiler,
+planner, code generator and linker. Each metadata record must identify
+the selected tool path in order. A full level 2 build adds the
+optimizer and requires its LLVM version to match the code generator.
+An explicit tool path must match exactly. A name resolved on `PATH`
+must match the selected basename. With the default optimizer, the
+planner also checks the sibling path and suffix. The cached build
+uses that resolved linker for the actual link.
+
+Before publishing a hit, miss or bypass, the planner compares the first
+snapshot against a fresh set of observations. An incomplete or failed
+probe stops publication, even if it produces the same partial output
+twice. The file adapter still resolves paths, runs the tools and reads
+file metadata. Use a trusted adapter and utilities.
+
 Keep shared libraries, wrappers and implicit tool dependencies stable.
 Change the toolchain label or use a fresh directory when replacing them.
 A source edit can reuse code only if the checked backend input matches.

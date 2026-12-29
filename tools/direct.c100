@@ -1949,6 +1949,7 @@ i32 cacheTransaction(i32 bound,i32 count,i32 p) {
 
 i32 cachePlan() {
     i32 op=io_read(0);
+    if (op==73) { return cacheIdentity(); }
     if (op==78) { return cacheAdmission(); }
     if (op==75 || op==82 || op==87) { return nativeRecord(op); }
     if (op!=76 && op!=66 && op!=83 && op!=84) { return 2; }
@@ -4734,16 +4735,42 @@ bool llvmSibling(i32 end) {
         (base+3==end || (io_read(base+3)==45 && caseDigit(io_read(base+4))));
 }
 
+// Share the exact pipeline grammar between backend selection and the
+// native cache. Only a matching pair may produce the full profile.
+i32 llvmProfileText(i32 p,i32 first,i32 end,bool full,bool verify) {
+    /* {"schema":1,"pipeline":" */
+    p=manifestWord(p,2505047228301496699,verify);
+    p=manifestWord(p,7839574320510343354,verify);
+    p=manifestWord(p,1183873333097,verify);
+    if (full) {
+        /* default<O2> */
+        p=manifestWord(p,5726840842060673764,verify);
+        p=manifestWord(p,7986,verify);
+    } else { /* codegen */ p=manifestWord(p,487283312113635,verify); }
+    /* ","llc":" */ p=manifestWord(p,2482762259001546274,verify);
+    if (verify) {
+        if (p<0) { return -1; }
+        first=p;
+        while (io_read(p)>0 && io_read(p)!=34 && p-first<96) { p=p+1; }
+        if (llvmWord(first,p)!=p) { return -1; }
+        end=p;
+    } else { copyRange(first,end); }
+    /* ","opt": */ p=manifestWord(p,32804646907581986,verify);
+    if (full) {
+        p=manifestWord(p,34,verify);
+        if (verify) {
+            if (p<0 || !sameRange(first,end,p)) { return -1; }
+            p=p+end-first;
+        } else { copyRange(first,end); }
+        p=manifestWord(p,34,verify);
+    } else { /* null */ p=manifestWord(p,228276974,verify); }
+    /* ,"level":2} */
+    p=manifestWord(p,4198959243861889324,verify);
+    return manifestWord(p,16050,verify);
+}
+
 i32 llvmProfile(i32 first,i32 end,bool full) {
-    /* {"schema":1,"pipeline":" */ lit(2505047228301496699); lit(7839574320510343354); lit(1183873333097);
-    if (full) { /* default<O2> */ lit(5726840842060673764); lit(7986); }
-    else { /* codegen */ lit(487283312113635); }
-    /* ","llc":" */ lit(2482762259001546274);
-    copyRange(first,end);
-    /* ","opt": */ lit(32804646907581986);
-    if (full) { put(34); copyRange(first,end); put(34); }
-    else { /* null */ lit(228276974); }
-    /* ,"level":2} */ lit(4198959243861889324); lit(16050);
+    i32 emitted=llvmProfileText(0,first,end,full,false);
     return io_finish();
 }
 
@@ -6542,6 +6569,144 @@ i32 entryStamp(i32 p,bool directory,bool destination) {
     p=entryTime(p+1);
     if (p<0 || io_read(p)!=10) { return -1; }
     return p+1;
+}
+
+// The versioned prefix belongs to the planner. A new layout must not
+// match any old record even if its LLVM and environment happen to match.
+i32 cacheHeader(i32 p,bool verify) {
+    /* c100-direct-v2 x86_64-pc-linux-gnu ABI=4 effects=2\n */
+    p=manifestWord(p,7342458535559305443,verify);
+    p=manifestWord(p,3923164154202651235,verify);
+    p=manifestWord(p,7627047312819034975,verify);
+    p=manifestWord(p,4702276389733022446,verify);
+    p=manifestWord(p,7335689972857398466,verify);
+    return manifestWord(p,357148981859,verify);
+}
+
+// A literal path must survive resolution unchanged. A bare executable
+// name is looked up on PATH. In either case require the selected name.
+i32 cacheTool(i32 p,i32 request,u64 fallback) {
+    if (p<0) { return -1; }
+    i32 end=limit(p);
+    i32 name=end;
+    while (name>p && io_read(name-1)!=47) { name=name-1; }
+    if (name<=p || name==end) { return -1; }
+    if (io_read(request)==0) {
+        if (scheduleText(name,fallback)!=end) { return -1; }
+    } else {
+        i32 stop=limit(request);
+        i32 i=request;
+        while (i<stop && io_read(i)!=47) { i=i+1; }
+        if (i<stop) { name=p; }
+        if (stop-request!=end-name || !sameRange(request,stop,name)) { return -1; }
+    }
+    return end+1;
+}
+
+// One level, one canonical pipeline, eight literal environment strings,
+// the three installed participants, llc, ld and only a selected opt.
+// Stat repeats each exact path before its numeric record. Keep the
+// NUL delimiters even on paths containing newlines. Only a complete,
+// successful command can append the terminal '+'.
+i32 cacheSnapshot(i32 start) {
+    /* -O= */
+    i32 p=scheduleText(start,1009581);
+    if (p<0 || io_read(p+1)!=0 || (io_read(p)!=48 && io_read(p)!=50)) { return -1; }
+    bool release=io_read(p)==50;
+    i32 profile=p+2;
+    i32 stop=limit(profile);
+    if (stop<0) { return -1; }
+    p=stop+1;
+    // PWD, PATH, LD_LIBRARY_PATH, C100_CACHE_TOOLCHAIN, SOURCE_DATE_EPOCH,
+    // C100_LLC, C100_OPT and C100_LD. Optional fields may be empty.
+    i32 llc=0;
+    i32 opt=0;
+    i32 ld=0;
+    i32 i=0;
+    while (i<8) {
+        if (i==5) { llc=p; }
+        if (i==6) { opt=p; }
+        if (i==7) { ld=p; }
+        if (io_read(p)==0 && i!=0) { p=p+1; }
+        else {
+            p=limit(p);
+            if (p<0) { return -1; }
+            p=p+1;
+        }
+        i=i+1;
+    }
+    bool full=release && !(ld==opt+4 && triple(opt,ld-1)==111102102);
+    if (release) {
+        if (llvmProfileText(profile,0,0,full,true)!=stop) { return -1; }
+    } else {
+        /* codegen-O0 */
+        if (scheduleText(scheduleText(profile,5718369960212379619),48)!=stop) { return -1; }
+    }
+    // Require the same installation prefix on all three paths.
+    i32 base=p;
+    i32 last=limit(p);
+    i32 prefix=last-4;
+    /* c100 */
+    if (prefix<=base || io_read(prefix-1)!=47 || scheduleText(prefix,101456099)!=last) { return -1; }
+    p=last+1;
+    if (!sameRange(base,prefix,p)) { return -1; }
+    /* c100-ir */
+    p=scheduleText(p+prefix-base,504997255846115);
+    if (p<0 || io_read(p)!=0 || !sameRange(base,prefix,p+1)) { return -1; }
+    /* c100-plan */
+    p=scheduleText(p+1+prefix-base,7981420339148888291);
+    if (p<0 || io_read(p)!=0) { return -1; }
+    i32 compiler=p+1;
+    /* llc, ld */
+    i32 linker=cacheTool(compiler,llc,1635948);
+    p=cacheTool(linker,ld,12908);
+    if (p<0) { return -1; }
+    i32 count=5;
+    if (full) {
+        count=6;
+        if (io_read(opt)!=0) { p=cacheTool(p,opt,1914991); }
+        else {
+            // The implicit optimizer is llc's sibling, including any
+            // numeric suffix, e.g. bin/llc-19 selects bin/opt-19.
+            i32 name=linker-1;
+            while (name>compiler && io_read(name-1)!=47) { name=name-1; }
+            if (!llvmSibling(linker-1) || !sameRange(compiler,name,p)) { return -1; }
+            /* opt */
+            p=scheduleText(p+name-compiler,1914991);
+            if (p<0 || !sameRange(name+3,linker,p)) { return -1; }
+            p=p+linker-name-3;
+        }
+    }
+    while (count>0) {
+        i32 next=limit(base);
+        if (p<0 || next<0 || !sameRange(base,next+1,p)) { return -1; }
+        p=entryStamp(p+next+1-base,false,false);
+        base=next+1;
+        count=count-1;
+    }
+    if (p<0 || io_read(p)!=43) { return -1; }
+    return p+1;
+}
+
+// IB creates a canonical key prefix. IF compares that complete prefix
+// against fresh raw facts before execution or cache publication.
+i32 cacheIdentity() {
+    bool final=io_read(1)==70;
+    if (!final && io_read(1)!=66) { return 2; }
+    i32 start=2;
+    if (final) { start=cacheHeader(start,true); }
+    if (start<0) { return 2; }
+    i32 stop=cacheSnapshot(start);
+    if (stop<0) { return 2; }
+    if (final) {
+        if (!sameRange(start,stop,stop) || io_read(stop+stop-start)!= -1) { return 2; }
+        /* ok */ lit(13807);
+    } else {
+        if (io_read(stop)!= -1) { return 2; }
+        i32 emitted=cacheHeader(0,false);
+        copyRange(start,stop);
+    }
+    return io_finish();
 }
 
 // Each snapshot starts with two flags (locked, existing output), then

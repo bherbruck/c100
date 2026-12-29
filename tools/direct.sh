@@ -1243,14 +1243,17 @@ cache_staging() {
 # The C100 planner chooses a slot and checks the entire binary record.
 # File operations stay under the opened directory. A hit is copied to
 # private destination staging, never hard-linked to editable output.
-build_identity() {
-    printf '%s\000' c100-direct-v1 x86_64-pc-linux-gnu ABI=4 effects=2 "$cache_level" \
-        "$pipeline_json" "$PWD" "$PATH" "${LD_LIBRARY_PATH-}" "${C100_CACHE_TOOLCHAIN-}" \
-        "${SOURCE_DATE_EPOCH-}" "${C100_LLC-}" "${C100_OPT-}" "${C100_LD-}"
+# Supply only raw configuration, resolved paths and file metadata.
+# Keep both snapshots on a binary stream all the way into the planner.
+build_facts() {
+    printf '%s\000' "$cache_level" "$pipeline_json" "$PWD" "$PATH" "${LD_LIBRARY_PATH-}" \
+        "${C100_CACHE_TOOLCHAIN-}" "${SOURCE_DATE_EPOCH-}" "${C100_LLC-}" \
+        "${C100_OPT-}" "${C100_LD-}" || return 2
     set -- "$bin/c100" "$bin/c100-ir" "$bin/c100-plan" "$codegen" "$cache_ld"
     if [ -n "$optimizer" ]; then set -- "$@" "$optimizer"; fi
-    printf '%s\000' "$@"
-    LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$@" || fail 'cannot identify build tool'
+    printf '%s\000' "$@" || return 2
+    LC_ALL=C stat -L --printf='%n\0%d %i %f %h %s %.9Y %.9Z\n' -- "$@" || return 2
+    printf +
 }
 build_request() {
     printf '%s%s\n' "$1" "$key_size" > "$work/request"
@@ -1275,7 +1278,9 @@ build_lookup() {
     done
     cache_directory
     flock -x 7 || fail 'cannot lock build cache'
-    build_identity > "$work/identity"
+    { printf IB && build_facts; } | "$bin/c100-plan" --compiler > "$work/identity" ||
+        fail 'cannot identify build tools'
+    [ -s "$work/identity" ] || fail 'missing native cache identity'
     cat "$work/identity" "$work/module.ll" > "$work/key" || fail 'cannot read build inputs'
     admission=$(cache_admit K "$work/key") || fail 'invalid native cache key'
     case $admission in
@@ -1314,8 +1319,9 @@ build_stage() {
             *) fail 'missing cache publication plan' ;;
         esac
     fi
-    build_identity > "$work/current"
-    cmp -s "$work/current" "$work/identity" || fail 'build tools changed'
+    verified=$({ printf IF && cat "$work/identity" && build_facts; } | "$bin/c100-plan" --compiler) ||
+        fail 'build tools changed'
+    [ "$verified" = ok ] || fail 'missing native cache verification'
     if [ "$project" != 61 ]; then
         [ -f "$cache_source" ] && [ ! -L "$cache_source" ] &&
             cmp -s -- "$cache_source" "$source" || fail 'source changed'
@@ -1799,7 +1805,9 @@ api_inspect() {
     "$bin/c100-plan" --tokens < "$work/image" || fail 'invalid library or ABI symbol set'
 }
 perform_link() {
-    "${C100_LD:-ld}" -static -e _start --build-id=none --fatal-warnings \
+    linker=${C100_LD:-ld}
+    if [ -n "$native_cache" ]; then linker=$cache_ld; fi
+    "$linker" -static -e _start --build-id=none --fatal-warnings \
         -o "$work/product" "$work/module.o" || fail 'link failed'
     [ -f "$work/product" ] && [ -x "$work/product" ] || fail 'missing executable'
 }

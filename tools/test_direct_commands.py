@@ -4215,6 +4215,48 @@ def cache_admission(planner):
         check(b"NR"+detail+b"\n\0+")
 
 
+    # IB creates a binary cache identity. IF compares it with a fresh
+    # tool report. Empty fields and newlines in paths must survive.
+    header = b"c100-direct-v2 x86_64-pc-linux-gnu ABI=4 effects=2\n"
+    stamp = b"1 456 81ed 1 700 1.123456789 2.123456789\n"
+    def identity(level=b"0", opt=b"", explicit=False):
+        pipeline = b"codegen-O0"
+        env = [b"/cwd",b"/a\nb:/tools",b"",b"",b"",b"llc-19",opt,b"/tools/ld"]
+        paths = [b"/bin/c100", b"/bin/c100-ir", b"/bin/c100-plan", b"/a\nb/llc-19", b"/tools/ld"]
+        if level==b"2":
+            if opt==b"off":
+                pipeline = b'{"schema":1,"pipeline":"codegen","llc":"19.1.7","opt":null,"level":2}'
+            else:
+                pipeline = b'{"schema":1,"pipeline":"default<O2>","llc":"19.1.7","opt":"19.1.7","level":2}'
+                paths.append(b"/tools/optimizer" if explicit else b"/a\nb/opt-19")
+        args = [b"-O="+level,pipeline,*env,*paths]
+        reports = b"".join(path+b"\0"+stamp for path in paths)
+        return b"\0".join(args)+b"\0"+reports+b"+"
+    debug = identity()
+    full = identity(b"2")
+    disabled = identity(b"2",b"off")
+    for facts in (debug,full,disabled,identity(b"2",b"/tools/optimizer",True),
+                  identity(b"2",b"optimizer",True)):
+        check(b"IB"+facts,header+facts)
+        check(b"IF"+header+facts+facts,b"ok")
+        for bad in (facts[:-1], facts+b"+",facts[:-1]+b"-",facts[:-1]+stamp+b"+",
+                    facts.replace(stamp,b"",1),facts.replace(b" 700 ",b" 0 ",1),
+                    facts.replace(b" 81ed ",b" 41ed ",1),facts.replace(b".123",b".12\0",1),
+                    facts.replace(b"/bin/c100-ir",b"/other/c100-ir"),
+                    facts.replace(b"/bin/c100\0"+stamp,b"/bin/c100-ir\0"+stamp),
+                    facts.replace(b"/tools/ld\0",b"/tools/wrong\0",1),
+                    facts.replace(b"llc-19\0",b"wrong\0",1)):
+            check(b"IB"+bad)
+            check(b"IF"+header+facts+bad)
+        check(b"IF"+header+facts+facts.replace(b" 700 ",b" 701 ",1))
+        check(b"IF"+header.replace(b"v2",b"v1")+facts+facts)
+    for bad in (debug.replace(b"-O=0",b"-O=2"),disabled.replace(b"off",b""),
+                full.replace(b"19.1.7",b"19.1.8",1),full.replace(b"opt-19",b"opt-18"),
+                full.replace(b"/a\nb/opt",b"/alt/opt"),full.replace(b"19.1.7",b"bad")):
+        check(b"IB"+bad)
+    check(b"IF"+header+debug+full)
+
+
 def native_cache(folder):
     from concurrent.futures import ThreadPoolExecutor
     import json
@@ -4283,7 +4325,19 @@ if [ "$2" = '%u:%a' ]; then
         nul) printf '%s:7\00000\n' "$(id -u)" ;;
         failed) printf '%s:700\n' "$(id -u)"; exit 1 ;;
     esac
-    exit 0
+    case "$MODE" in nul|failed) exit 0 ;; esac
+fi
+if [ "$#" -ge 8 ]; then
+    case "$MODE" in
+        empty_tools) exit 0 ;;
+        partial_tools) exec "$REAL_STAT" "$1" "$2" -- "$4" ;;
+        swapped_tools) exec "$REAL_STAT" "$1" "$2" -- "$5" "$4" "$6" "$7" "$8" ;;
+        nul_tools) printf '\000' ;;
+        failed_tools) "$REAL_STAT" "$@"; exit 1 ;;
+        late_tools)
+            if [ -f "$SEEN" ]; then exit 0; fi
+            : > "$SEEN" ;;
+    esac
 fi
 exec "$REAL_STAT" "$@"
 """)
@@ -4294,6 +4348,13 @@ exec "$REAL_STAT" "$@"
                    MODE=mode, status=2)
         assert b"expected a private cache" in p.stderr and not p.stdout
         assert out.read_bytes() == original and record.read_bytes() == saved
+    inject = dict(PATH=str(root)+os.pathsep+os.environ["PATH"], REAL_STAT=shutil.which("stat"))
+    for mode in ("empty_tools", "partial_tools", "swapped_tools", "nul_tools", "failed_tools"):
+        p = invoke("build", "--project", root, "--cache", cache, "-o", out,
+                   **inject, MODE=mode, status=2)
+        assert b"cannot identify build tools" in p.stderr and not p.stdout
+        assert out.read_bytes()==original and list(cache.iterdir())==[record]
+        assert record.read_bytes()==saved and not list(root.glob(".c100.*"))
     link = root/"second link"
     os.link(record, link)
     invoke("build", src, "--cache", cache, "-o", out, status=2)
@@ -4362,6 +4423,22 @@ dd if=/dev/zero bs=512001 count=1 status=none >> "$2"
         invoke("build", src, "--cache", cache, "-o", out, *extra, status=2)
     invoke("run", src, "--cache", cache, status=2)
     assert out.read_bytes() == original
+
+    # Losing the final probe must cancel both a cache hit and a miss.
+    build("miss", entry=("--project", root), **inject, MODE="normal", C100_CACHE_TOOLCHAIN="")
+    snapshot = {p:p.read_bytes() for p in cache.iterdir()}
+    assert b"c100-direct-v2 " in saved
+    for label in ("", "fresh"):
+        seen = root/"seen"
+        before = log.read_bytes()
+        out.write_bytes(b"unchanged")
+        p = invoke("build", "--project", root, "--cache", cache, "-o", out,
+                   **inject, MODE="late_tools", SEEN=str(seen), C100_CACHE_TOOLCHAIN=label, status=2)
+        assert b"build tools changed" in p.stderr and not p.stdout and seen.exists()
+        assert log.read_bytes()==before+(b"compile\n" if label else b"")
+        assert out.read_bytes()==b"unchanged" and {p:p.read_bytes() for p in cache.iterdir()}==snapshot
+        assert not list(root.glob(".c100.*"))
+        seen.unlink()
 
     # Independent processes serialize the first compilation. No outputs
     # share an inode, including after user edits and failed cache reads.
