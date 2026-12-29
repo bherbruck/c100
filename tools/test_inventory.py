@@ -57,7 +57,7 @@ def check_graph(data):
         n = fact["previous"]
         if n is not None:
             assert 0 < n < i and facts[n-1]["functionId"] == owner
-        if fact["role"] in ("guard", "division-bound"):
+        if fact["role"] in ("guard", "division-bound", "induction"):
             assert fact["source"] is None and fact["basis"]["module"] in data["dependencies"]
         else:
             assert fact["source"]["module"] in data["dependencies"]

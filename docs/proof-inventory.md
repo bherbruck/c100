@@ -199,10 +199,21 @@ analysis for multiple invariant clauses, a recorded variant, more than
 control nesting depth above 384. The same product bounds the addition
 of parameters.
 
-A successful overflow check for an ordered integer sum or product can
+For a signed loop counter on the left of an ordered comparison, the
+standalone checker can retain a one-sided bound at the loop header.
+The initial value must be an exact small constant. Every direct write
+to the tracked local must add a nonnegative integer literal to that
+same local, or every write must subtract one. The scan checks nested
+branches and loops, declines bodies beyond 1,024 events and excludes
+exclusive loans. A completed update preserves the bound. Overflow
+traps before a new iteration. This rule proves neither progress nor a
+particular trip count. If the header comparison contradicts the bound,
+the checker retains the original interval from source conditions.
+
+A successful overflow check for a sum, signed difference or product can
 justify a later check with the same endpoints on the same path.
 The pass searches up to 32 prior facts and compares at most three
-layers of sums and products. Variable leaves must refer to the same
+layers of ordered sums, differences and products. Variable leaves must refer to the same
 immutable term. Independent reads and different integer widths do
 not share checks. An unsigned widening of an opaque integer operand
 such as a byte from a pattern match preserves the operand's type bounds
@@ -752,6 +763,10 @@ For example, the addition in `midpoint` checks that `a + (b - a) / 2` lies betwe
 * `add`, `sub`, `mul`, `div`, `rem`, `lt`, `le`, `eq`, `and` and `or` take two ordered term IDs in `args`. `not` takes one. The verifier works in mathematical integers, with division toward zero and remainder signed like the dividend. Separate guards cover invalid divisor and overflow cases. Casts retain the mathematical value and generate range checks. Comparisons can swap operands or use negation. The terms retain the generated form after substitution and constant folding. Use the source site to recover the original syntax and operation type.
 
 ### Fact origins and special roots
+
+The standalone report uses `induction` for the derived counter bound.
+Its `source` is null and its `basis` points to the `while` keyword.
+The original condition remains a separate source fact.
 
 A `source` fact points to a branch, contract, assertion or other source premise. `guard` and `division-bound` have null `source` and a `basis` span for the operation that generated the assumption. The first records normal continuation through a runtime guard. The second records an internally derived quotient or remainder bound. `callee-requires` and `callee-ensures` locate the call or completion in `source` and the clause in `basis`, even across modules. A later conclusion relying on a guard supplies no justification for removing that guard.
 
