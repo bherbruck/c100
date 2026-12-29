@@ -43,6 +43,122 @@ def report(tool, *args, status=0, **options):
     return data
 
 
+def finite_domains(cli, zero, trace):
+    """Exact checked VM decisions. Exhaustive is a function proof, not an inventory."""
+    app = work / 'finite "root".c100'
+    modules = work / "finite dependencies"
+    modules.mkdir()
+    leaf = modules / "leaf.c100"
+    leaf.write_text("module leaf;\npub #pure u8 bounded(u8 x) #requires(x < 128) { return x; }\n")
+    app.write_text("""module finite;
+import leaf;
+#pure u8 product(u8 a,u8 b) #requires(a<=15 && b<=15){return a*b;}
+pub #pure u8 test(u8 x) #requires(x>0) { return leaf.bounded(x); }
+#pure u8 zero(){return 0;}
+#pure i8 signed(i8 x){return 0 - x;}
+#pure u8 last(u8 x){return x+1;}
+#pure void boolean(bool x){#check(x);}
+#pure bool flag(bool x) #requires(x) {return x;}
+#pure bool none(bool x) #requires(false){return x;}
+#pure u8 rec(u8 x) #requires(x!=1){if(x>0){return rec(x-1);}return x;}
+#pure void spin(){while(true){}}
+#pure void deep(){deep();}
+#pure void slow(u16 x){u8 i=0;while(i<64){i=i+1;}}
+u8 impure(u8 a){return a;}
+#pure u32 wide(u32 x){return x;}
+""")
+    pin = work / "finite.lock"
+    run(cli, "lock", app, "--root", modules, "-o", pin, offline=False)
+    base = ("prove", app, "--root", modules)
+    lock = ("--locked", pin)
+
+    def compare(name, expected, *flags, strict=True):
+        args = (*base, "--exhaustive", name, *flags, *(["--strict"] if strict else []))
+        rc = int(strict and expected != "proved")
+        a, b = (report(tool, *args, "--json", status=rc, offline=False, quiet=True)
+                for tool in (cli, zero))
+        assert a["status"] == expected and a["backend"] == "exhaustive", a
+        actual, reference = a.pop("witness"), b.pop("witness")
+        assert a == b, (a, b)
+        if reference:
+            assert actual["vm"] == "direct-vm-1" and actual["revision"] == a["revision"]
+            for field in ("trap", "args", "origin", "function", "fuel"):
+                assert actual[field] == reference[field], (actual, reference)
+            # Instruction budgets use each interpreter's own event stream.
+            if not a["limit"]:
+                assert (actual["start"], actual["end"]) == (reference["start"], reference["end"])
+        else:
+            assert actual is None
+        return a, actual
+
+    good, _ = compare("product", "proved")
+    assert (good["domain"], good["accepted"], good["rejected"]) == (65536, 256, 65280)
+    assert compare("zero", "proved", "--timeout", "5000")[0]["accepted"] == 1
+    assert compare("flag", "proved", *lock)[0]["rejected"] == 1
+    assert compare("none", "infeasible", *lock)[0]["rejected"] == 2
+    assert compare("signed", "refuted")[1]["args"] == [-128]
+    assert compare("boolean", "refuted")[1]["args"] == [False]
+    last, trap = compare("last", "refuted")
+    assert last["accepted"] == last["domain"] == 256 and trap["args"] == [255]
+    assert compare("test", "refuted", *lock)[1]["origin"] == "leaf"
+    assert compare("rec", "refuted")[1]["args"] == [2]
+    for name in ("spin", "deep"):
+        row, witness = compare(name, "unknown")
+        assert row["limit"] and not row["timeout"] and witness["trap"] in ("T0010", "T0011")
+    for name, verdict in (("none", "infeasible"), ("test", "refuted"), ("spin", "unknown")):
+        nonstrict, _ = compare(name, verdict, strict=False)
+        assert nonstrict["ok"] and not nonstrict["diagnostics"]
+    immediate, _ = compare("test", "unknown", "--timeout", "0")
+    assert immediate["timeout"] and immediate["accepted"] == immediate["rejected"] == 0
+
+    # A partial run proves nothing even if all attempted calls succeeded.
+    limited = report(cli, *base, "--timeout", "1", "--strict", "--json",
+                     "--exhaustive", "slow", status=1, offline=False)
+    assert limited["timeout"] and limited["accepted"] < limited["domain"]
+    assert limited["status"] == limited["termination"] == "unknown" and not limited["limit"]
+    assert limited["witness"] is None and limited["diagnostics"][0]["code"] == "E0700"
+    if trace:
+        for when in ("1", "3"):
+            r = subprocess.run([shutil.which("strace"), "-f", "-e", "trace=clock_gettime",
+                                "-e", f"inject=clock_gettime:error=EIO:when={when}", cli,
+                                *base, "--strict", "--exhaustive", "product", "--json"],
+                               capture_output=True, timeout=15)
+            assert r.returncode == 1 and b"CLOCK_PROCESS_CPUTIME_ID" in r.stderr, r
+            expired = json.loads(r.stdout)
+            assert expired["timeout"] and expired["status"] == "unknown" and not expired["witness"]
+
+    # Offline text mode keeps the witness on stdout and diagnostics on stderr.
+    for name, rc in (("zero", 0), ("test", 1), ("none", 1)):
+        args = (*base, "--strict", "--exhaustive", name, *lock)
+        a, b = (subprocess.run([tool, *args], env=OFFLINE, capture_output=True, timeout=15)
+                for tool in (cli, zero))
+        assert a.returncode == b.returncode == rc and a.stderr == b.stderr, (a, b)
+        assert a.stdout.splitlines()[0] == b.stdout.splitlines()[0]
+        if name == "test":
+            assert json.loads(a.stdout.splitlines()[1])["args"] == [128]
+
+    for name in ("absent", "wide", "impure"):
+        assert not run(cli, *base, "--exhaustive", name, "--json", status=2, offline=False)
+    for flags in (("--timeout", "-1"), ("--timeout", "9223372036854775808"),
+                  ("--timeout", "0", "--timeout", "1"), ("--exhaustive", "zero"),
+                  ("--certificate-coverage",), ("--certify", "product", "-o", pin),
+                  ("--proof-cache", work), ("--strict", "--strict")):
+        assert not run(cli, *base, "--exhaustive", "product", "--json", *flags, status=2)
+    # An installed standard module must retain its identity through JSON snapshots.
+    lib = cli.parent.parent / "std/json.c100"
+    standard = report(cli, "prove", lib, "--exhaustive", "space", "--json", "--strict",
+                      offline=False, quiet=True)
+    assert standard["status"] == "proved" and standard["accepted"] == 256
+    # Earlier source failures must still gate finite verification.
+    leaf.write_text(leaf.read_text() + "\n")
+    stale = report(cli, *base, "--exhaustive", "zero", *lock, "--json", status=1, offline=False)
+    assert "backend" not in stale and stale["diagnostics"][0]["code"] == "E0304"
+    app.write_text(app.read_text() + "void invalid(){#prove(false);}\n")
+    bad = report(cli, *base, "--exhaustive", "zero", "--timeout", "0", "--json",
+                 status=1, offline=False)
+    assert "backend" not in bad and bad["diagnostics"][0]["code"] == "E0701"
+
+
 def entry_inputs(cli, zero):
     # A validated entry request can fail before a source graph exists.
     # Preserve a machine-readable failure with no proof, certificate or
@@ -447,6 +563,7 @@ if __name__ == "__main__":
     opts = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="proof paths ") as folder:
         work = Path(folder)
+        finite_domains(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry_inputs(opts.cli.resolve(), opts.zero.resolve())
         entry_diagnostics(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)

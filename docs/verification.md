@@ -199,6 +199,11 @@ frames. A resource limit or an incomplete enumeration gives `unknown`.
 The default CPU deadline is five seconds. Set `--timeout MS` to change it.
 Strict mode requires a completed, nonvacuous proof.
 
+The [installed command](direct-dist.md#prove-one-finite-input-domain)
+supports the same function selection, verdicts and CPU deadline in
+the standalone interpreter. Its resource limits and witness format
+belong to that VM. The 128 MiB figure above applies to stage zero.
+
 ## Fuzzing and replay
 
 ```sh
