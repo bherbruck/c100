@@ -923,8 +923,10 @@ The bootstrap spelling `c100 llvm FILE` selects the same standalone backend
 and options as `c100 emit-llvm FILE`. The two compilers can produce
 different LLVM modules for the same program.
 
-For a single file without graph options, plain LLVM inspection also accepts
-a library without `main`. The raw stream spelling is `c100-ir --emit-llvm`.
+Plain LLVM inspection accepts libraries without `main`, including imported
+modules. Graph inspection checks any supplied lock before emitting output.
+The raw stream modes are `--emit-llvm`, `--project-emit-llvm` and
+`--project-locked-emit-llvm`.
 The compiler checks the module and omits the process entry for a library.
 Use `--c-api` for exported C symbols. The default raw stream, executable
 builds, runs and `--print-result` still require an entry.

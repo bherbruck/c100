@@ -1934,8 +1934,8 @@ perform() {
                 else compile --interpret-project
                 fi ;;
             196)
-                if [ -n "$pin" ]; then compile --project-locked
-                else compile --project
+                if [ -n "$pin" ]; then compile --project-locked-emit-llvm
+                else compile --project-emit-llvm
                 fi ;;
             197)
                 if [ -n "$pin" ]; then compile --project-locked-print-result
