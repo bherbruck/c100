@@ -179,7 +179,8 @@ With `--cli`, each accepted input also goes through
 does the same for every accepted graph with `--verify-llvm`. The job compares
 revision, executor, target and runtime ABI with stage zero, then
 compares complete rows for templates, named declarations, generic
-specializations, call sites and task events. The comparison checks the
+specializations, call sites, parallel maps and task events.
+The comparison checks the
 hosted `firstUse.file` against the input path. It maps the root to
 the CLI's null marker, project paths to names relative to the staged
 root and standard paths to the corresponding installed modules. It compares all other API fields directly,

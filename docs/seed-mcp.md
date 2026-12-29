@@ -332,6 +332,27 @@ task body. The `creation` range identifies the original constructor
 through an intermediate local, spawn, cancellation and join. Joining
 does not charge the task body's effects again.
 
+Use `parallelMaps` to inspect a checked batch. For example,
+`c100 index examples/parallel/batch.c100 --bindings` reports
+`batch.add_five` as the worker and `slice<u32>` and `slice_mut<u32>`
+as the input and output. Changing the call to
+`parallel_map(input, output, add_five)` reports two `u32[5]` operands
+and `defaultWorkers` equal to 1.
+
+- `caller`, `callerTypeArguments`, `start` and `end` identify the
+  instance and the half-open byte range of the operation. The range
+  starts at the intrinsic name even for a parenthesized callee.
+- `operation` is `parallel_map` or `parallel_try_map`. `operationEffects`
+  describes the batch. `worker` gives the qualified function name
+  and `workerTypeArguments` describes its specialization.
+- `input`, `output` and `result` are the checked types before any
+  implicit array borrow. An explicit count sets `defaultWorkers` to
+  null. The index never evaluates the count or predicts actual
+  thread creation.
+
+An ordinary user function with the same name appears in `calls`.
+A failed ownership check rejects the entire report.
+
 Each root specialization contributes a function declaration, parameter
 and local declarations, and uses to `symbols`. Their byte ranges refer
 to the template source. Multiple rows may share the same span. Check

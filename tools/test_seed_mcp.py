@@ -145,6 +145,7 @@ def check_sites(actual, reference):
 
     assert sorted_rows(actual["calls"]) == sorted_rows(reference["calls"])
     assert sorted_rows(actual["taskEvents"]) == sorted_rows(reference["taskEvents"])
+    assert sorted_rows(actual["parallelMaps"]) == sorted_rows(reference["parallelMaps"])
 
 
 def dispatch_sites(args, root, zero):
@@ -201,6 +202,49 @@ async i32 invoke(Worker f){
         reference = query([zero.resolve(), "mcp", root], [
             call("index", i, file=f) for i, f in enumerate(files)])
         for current, hosted in zip(tables, reference, strict=True):
+            check_sites(current, report(hosted))
+
+
+def parallel_sites(args, root, zero):
+    """Checked maps stay distinct from task events, including generic bodies."""
+    batch = (ROOT / "examples/parallel/batch.c100").read_text()
+    whole = batch.replace("view(input, 0, 5), view_mut(output, 0, 5), add_five, 3",
+                          "input, output, add_five").replace("parallel_map(", "/*🌙*/(parallel_map)(")
+    attempts = (ROOT / "examples/parallel/try_map.c100").read_text()
+    generic = """module jobs;
+#pure #terminates u32 identity(u32 x){return x;}
+void apply<T>(T x){u32[1] v=[1]; u32[1] out=[0]; parallel_map(v,out,identity);}
+i32 main(){apply::<u32>(2); apply::<i32>(2); return 0;}"""
+    shadow = "module s;i32 parallel_map(i32 x){return x;}i32 f(){return parallel_map(1);}"
+    dynamic = batch.replace("i32 main()", "usize width(){return 2;} i32 main()").replace(
+        "add_five, 3", "add_five, width()")
+    sources = [whole, attempts, generic, shadow, dynamic, whole.replace("input, output,", "input, input,")]
+    files = [f"job{i}.c100" for i in range(len(sources))]
+    for file, source in zip(files, sources, strict=True):
+        (root / file).write_text(source)
+    tables = list(map(report, query(args, [
+        call("index", i, file=f, scope="bindings") for i, f in enumerate(files)])))
+    assert all(t["ok"] and not t["taskEvents"] for t in tables[:-1])
+    assert not tables[-1]["ok"] and "parallelMaps" not in tables[-1]
+    row, = tables[0]["parallelMaps"]
+    assert whole.encode()[row["start"]:row["end"]] == b"parallel_map)(input, output, add_five)"
+    assert row["worker"] == "batch.add_five" and row["workerTypeArguments"] == []
+    assert row["input"] == row["output"] == "u32[5]" and row["defaultWorkers"] == 1
+    assert row["result"] == "void" and row["operation"] == "parallel_map"
+    assert row["operationEffects"] == ["alloc", "external", "block", "spawn"]
+    assert len(tables[1]["parallelMaps"]) == 2
+    for site in tables[1]["parallelMaps"]:
+        assert site["operation"] == "parallel_try_map" and site["defaultWorkers"] is None
+        assert site["result"] == "Result<usize,usize>" and site["worker"] == "try_map.normalize"
+        assert (site["input"], site["output"]) == ("slice<i32>", "slice_mut<i32>")
+    assert sorted(s["callerTypeArguments"] for s in tables[2]["parallelMaps"]) == [["i32"], ["u32"]]
+    assert not tables[3]["parallelMaps"] and tables[3]["calls"][0]["target"] == "s.parallel_map"
+    assert tables[4]["parallelMaps"][0]["defaultWorkers"] is None
+    assert tables[4]["calls"][0]["target"] == "batch.width"
+    if zero:
+        reference = query([zero.resolve(), "mcp", root], [
+            call("index", i, file=f) for i, f in enumerate(files[:-1])])
+        for current, hosted in zip(tables[:-1], reference, strict=True):
             check_sites(current, report(hosted))
 
 
@@ -1106,6 +1150,7 @@ def main():
             reports(launch)
             bindings(launch, root, args.zero)
             dispatch_sites(launch, root, args.zero)
+            parallel_sites(launch, root, args.zero)
             denied(launch, outside)
             for invalid in ([stream, outside], [outside, root], [stream, root / "link"], [stream]):
                 proc = subprocess.run([exe, "--mcp", *invalid], stdin=subprocess.DEVNULL,

@@ -332,6 +332,8 @@ The report includes the checked graph revision, target, runtime ABI,
 executor settings, generic declarations and a table of concrete root
 functions. Use `calls` to inspect dispatch, effects and capture layout.
 Use `taskEvents` to trace a join or cancellation to the original task.
+Use `parallelMaps` to inspect the resolved worker, operand types and
+default worker count for each batch.
 The [MCP binding reference](seed-mcp.md#call-sites-and-tasks) describes
 the fields and the treatment of generic instances.
 

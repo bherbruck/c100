@@ -5581,6 +5581,7 @@ i32 parallelBatch(i32 t) {
         if (cancellable) { tag=NAV_TRY_MAP; }
         navDeclaration(t,tag,t,t);
     }
+    if (bindingIndex()) { bindingSite(t,true); }
     set(KIND,t,BATCH);
     set(VALUE,t,ty);
     // alloc | external_write | block | spawn. A worker is checked
@@ -33256,7 +33257,7 @@ void bindingApi(u64 revision) {
 // the point of dispatch before outer groups change expression spans.
 // VM_FRAME holds only a token per call after the specialization table.
 // Calls need two tokens. A task event needs another keyword and
-// an operand. Negative entries mark task operations.
+// an operand. Negative entries mark task operations and checked maps.
 const i32 NAV_CALLS=1027;
 void bindingSite(i32 t,bool task) {
     if (reg(MODULE_ID)!=1) { return; }
@@ -33376,6 +33377,38 @@ void bindingTaskRecord(i32 t) {
     irByte(125);
 }
 
+// Index the checked call, retaining the argument types before implicit
+// borrowing. A dynamic count is never evaluated by the index.
+void bindingMapType(i32 t) {
+    set(VM_SIZE,0,4096);
+    irByte(34); docType(valueType(t)); irByte(34);
+}
+
+void bindingMapRecord(i32 t) {
+    i32 caller=io_get(VM_LOW,t);
+    i32 input=io_get(RIGHT,t);
+    i32 output=io_get(NEXT,input);
+    i32 worker=io_get(NEXT,output);
+    i32 s= -valueType(worker);
+    /* {"caller": */ irText2(64624237435474299,7458); bindingCallName(caller);
+    /* ,"start": */ irText2(19654415105184044,58); irNum(start(t));
+    /* ,"end": */ irText(256282004640044); irNum(finish(t));
+    /* ,"operation": */ irText2(65732749467308332,15642376169);
+    if (valueType(t)==VOID) { /* "parallel_map" */ irText2(57336671449413666,1198501097452); }
+    else { /* "parallel_try_map" */ irText3(57336671449413666,55088829448400876,4464); }
+    /* ,"callerTypeArguments": */ irText3(64624237435474220,66322078013078740,256286043910893); bindingCallArgs(caller);
+    /* ,"worker": */ irText2(64624204716036396,7458); bindingCallName(s);
+    /* ,"workerTypeArguments": */ irText3(64624204716036396,66322078013078740,256286043910893); bindingCallArgs(s);
+    /* ,"input": */ irText2(19654522198184236,58); bindingMapType(input);
+    /* ,"output": */ irText2(65820645715071276,7458); bindingMapType(output);
+    /* ,"result": */ irText2(65781234793222444,7458); bindingMapType(t);
+    /* ,"defaultWorkers": */ irText3(61316526899794220,65244121242790900,7458);
+    if (io_get(NEXT,worker)==0) { irByte(49); }
+    else { /* null */ irText(228276974); }
+    /* ,"operationEffects": */ irText3(65732749467308332,56179780306581481,122206708); bindingApiEffects(23);
+    irByte(125);
+}
+
 void bindingCalls() {
     /* ,"calls":[ */ irText2(19649813812924716,11706);
     i32 i=0;
@@ -33394,9 +33427,20 @@ void bindingCalls() {
     while (i<io_get(VM_FRAME,NAV_CALLS)) {
         i=i+1;
         i32 t=io_get(VM_FRAME,NAV_CALLS+i);
-        if (t>0) { continue; }
+        if (t>0 || kind(-t)==BATCH) { continue; }
         if (comma) { irByte(44); }
         bindingTaskRecord(-t);
+        comma=true;
+    }
+    /* ],"parallelMaps":[ */ irText3(61229148764935773,19649948257301228,11706);
+    i=0;
+    comma=false;
+    while (i<io_get(VM_FRAME,NAV_CALLS)) {
+        i=i+1;
+        i32 t=io_get(VM_FRAME,NAV_CALLS+i);
+        if (t>0 || kind(-t)!=BATCH) { continue; }
+        if (comma) { irByte(44); }
+        bindingMapRecord(-t);
         comma=true;
     }
     irByte(93);

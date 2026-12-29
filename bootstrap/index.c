@@ -413,11 +413,38 @@ static void task_event(Node *n, Node *caller, bool *first) {
     putchar('}');
 }
 
-typedef enum { SYMBOLS, CALLS, TASK_EVENTS, REFERENCES, EDITOR } Stream;
+/* Preserve the original array or slice types. A user function with
+ * the same name remains a regular call. */
+static void parallel_site(Node *n, Node *caller) {
+    Node *in = n->args, *out = in->next, *worker = out->next;
+    Node *fn = worker->binding;
+    printf("{\"caller\":\"%s.%s\",\"start\":%zu,\"end\":%zu,\"operation\":\"%s\","
+           "\"callerTypeArguments\":",caller->module->name,index_name(caller),
+           (size_t)n->span.start,(size_t)n->span.end,n->left->name);
+    arguments(stdout,caller);
+    printf(",\"worker\":\"%s.%s\",\"workerTypeArguments\":",fn->module->name,index_name(fn));
+    arguments(stdout,fn);
+    fputs(",\"input\":",stdout);
+    resolved(stdout,in->type);
+    fputs(",\"output\":",stdout);
+    resolved(stdout,out->type);
+    fputs(",\"result\":",stdout);
+    resolved(stdout,n->type);
+    printf(",\"defaultWorkers\":%s,\"operationEffects\":",worker->next ? "null" : "1");
+    effects(stdout,n->effects);
+    putchar('}');
+}
+
+typedef enum { SYMBOLS, CALLS, TASK_EVENTS, PARALLEL_MAPS, REFERENCES, EDITOR } Stream;
 typedef struct { IndexRef add; void *data; IndexSymbol symbol; } Collector;
 static void visit(Node *n, Node *caller, Stream stream, bool *first, Collector *refs) {
     for (; n; n=n->next) {
         if (n->kind == N_FUNC) caller = n;
+        if (stream == PARALLEL_MAPS && n->kind == N_PARALLEL && caller) {
+            if (!*first) putchar(',');
+            *first = false;
+            parallel_site(n,caller);
+        }
         if (stream == TASK_EVENTS && caller) task_event(n,caller,first);
         if (stream == CALLS && n->kind == N_CALL && n->left->type && caller) {
             if (!*first) putchar(',');
@@ -502,6 +529,9 @@ void index_module(Context *ctx) {
     fputs("],\"taskEvents\":[",stdout);
     first = true;
     visit(ctx->modules->decls,NULL,TASK_EVENTS,&first,NULL);
+    fputs("],\"parallelMaps\":[",stdout);
+    first = true;
+    visit(ctx->modules->decls,NULL,PARALLEL_MAPS,&first,NULL);
     fputs("],\"api\":[",stdout);
     first = true;
     for (Node *fn=ctx->modules->decls; fn; fn=fn->next) if (fn->kind == N_FUNC) {

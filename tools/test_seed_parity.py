@@ -755,7 +755,7 @@ def compare_index(zero, cli, source, origin, totals, flags=()):
     def rows(items):
         return Counter(json.dumps(item, sort_keys=True) for item in items)
 
-    for key in ("api", "calls", "taskEvents", "templates"):
+    for key in ("api", "calls", "taskEvents", "parallelMaps", "templates"):
         wanted = expected[key]
         if key == "api":
             # The CLI indexes a byte snapshot with no root filename.
