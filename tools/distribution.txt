@@ -229,6 +229,9 @@
 - bench/pipeline-0.156.json
 - bench/pipeline-0.164.json
 - bench/pipeline-0.164.md
+- bench/pipeline-0.175.json
+- bench/pipeline-0.176.json
+- bench/pipeline-0.176.md
 - bench/pipeline-0.94.json
 - bench/pipeline-0.96.json
 - bench/pipeline-inline.json
