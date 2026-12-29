@@ -1244,6 +1244,9 @@ int main(void) {
         assert b"c100_demo_mid(" not in header and b"c100_demo_midpoint(" in header
         assert header == (folder/"certified API 0/c100.h").read_bytes()
         assert inspect_export(cli, *args, *gated) == header
+        selection = ("--entry",) if args[0] == "--project" else ()
+        assert not run("check", *args, *selection, *gated, "--c-declarations", dest/"c100.h",
+                       C100_LLC="/missing", C100_OPT="/missing", C100_LD="/missing")
         module = inspect_export(cli, *args, *gated, command="llvm")
         assert b"@c100abi1_demo_midpoint_" in module and b"@c100abi2_demo_6_adjust_" in module
         if i == 0:
@@ -1264,6 +1267,8 @@ int main(void) {
         run(*locked,*repeated,"-o",absent,status=2)
     assert run(*locked,*other_rule,"-o",absent,status=1,C100_LLC="/missing").startswith(b"E0700 ")
     assert inspect_export(cli, *locked[1:], *policy, *second) == (pinned/"c100.h").read_bytes()
+    checked = ("check", *locked[1:], "--entry", "--c-declarations", pinned/"c100.h")
+    assert run(*checked, *other_rule, status=1).startswith(b"E0700 ")
     for command in ("c-header", "llvm"):
         assert inspect_export(cli, *locked[1:], *other_rule, status=1, command=command).startswith(b"E0700 ")
     # Requiring a private function alone leaves the default ABI intact.
@@ -1345,6 +1350,9 @@ exec "$REAL_IR" "$@"
         assert b"missing API proof" in inspect_export(cli, *graph, *gated, status=2,
                                                             REAL_IR=real, EDIT="silent")
         before = public.read_bytes()
+        error = run(*checked, *first, status=2, REAL_IR=real, EDIT=public, **blocked)
+        assert b"certificate changed" in error and public.read_bytes() == before+b"\n"
+        public.write_bytes(before)
         for command in ("c-header", "emit-llvm"):
             error = inspect_export(cli, *graph, *gated, command=command, status=2, REAL_IR=real, EDIT=public)
             assert b"certificate changed" in error and public.read_bytes() == before+b"\n"

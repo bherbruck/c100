@@ -75,6 +75,7 @@ help_text() {
         'c100 ir --project DIR [--locked PINS]' \
         'c100 ir FILE [--root DIR] [--locked PIN]' \
         'c100 tokens FILE [--root DIR]' \
+        'c100 check (FILE [--root DIR] | --project DIR --entry) [--locked PIN_OR_DIR] (--c-imports | --c-api [--export NAME]... [--require-cert NAME[@RULE] CERT]...) [--c-declarations HEADER]' \
         'c100 c-header (FILE [--root DIR] | --project DIR) --c-api [--locked PIN_OR_DIR] [--export NAME]... [--require-cert NAME CERT]...' \
         'c100 c-header --project DIR [--locked DIR]' \
         'c100 lock --project DIR --entry --c-imports (-o NEWDIR | --verify DIR)' \
@@ -1663,6 +1664,11 @@ recheck_declarations() {
     [ -f "$declarations" ] && [ ! -L "$declarations" ] &&
         cmp -s -- "$declarations" "$work/reviewed.h" || fail 'C declarations changed'
 }
+import_header() {
+    compile --c-header-project-locked > "$work/imports.h"
+    [ -s "$work/imports.h" ] || fail 'missing C declarations'
+    check_declarations "$work/imports.h"
+}
 api_snapshot() {
     reserve_directory
     api_source=$source
@@ -2134,7 +2140,10 @@ perform() {
                 check_declarations "$work/api/c100.h"
                 "$bin/c100-plan" --tokens < "$work/api/c100.h" > "$work/map" ||
                     fail 'invalid ABI header' ;;
-            17) api_compile --c-api-project-locked "$@" > "$work/module.ll" ;;
+            17|271)
+                if [ "$action" = 17 ]; then api_compile --c-api-project-locked "$@" > "$work/module.ll"
+                else compile --c-imports-project-locked > "$work/module.ll"; fi
+                [ -s "$work/module.ll" ] || fail 'missing C ABI module' ;;
             18) api_lower -O=0 ;;
             19) api_lower -O=2 ;;
             20)
@@ -2144,10 +2153,8 @@ perform() {
             21) api_inspect ;;
             142) api_validate; api_evidence compare "$@"; recheck_declarations ;;
             269) cat -- "$work/api/c100.h" ;;
-            270)
-                [ -s "$work/module.ll" ] || fail 'missing C ABI module'
-                cat -- "$work/module.ll" ;;
-            271) compile --c-imports-project-locked > "$work/module.ll" ;;
+            270) cat -- "$work/module.ll" ;;
+            276) import_header ;;
             22) publish_directory "$work/api" ;;
             24)
                 if [ -n "$pin" ]; then compile --interpret-project-locked
@@ -2176,8 +2183,7 @@ perform() {
                     # A file header can describe a library. A project
                     # header must also correspond to a runnable entry.
                     compile "$project_lowering" > /dev/null
-                    compile --c-header-project-locked > "$work/imports.h"
-                    [ -s "$work/imports.h" ] || fail 'missing C declarations'
+                    import_header
                     project_current
                     cat -- "$work/imports.h"
                 elif [ -n "$pin" ]; then compile --c-header-project-locked
@@ -2200,8 +2206,7 @@ perform() {
                         lock_writer=--c-imports-lock
                         proof_snapshot
                     fi
-                    compile --c-header-project-locked > "$work/imports.h"
-                    check_declarations "$work/imports.h"
+                    import_header
                 fi
                 if [ -n "$pin" ]; then compile --c-imports-project-locked > "$work/module.ll"
                 else compile --c-imports-project > "$work/module.ll"; fi ;;

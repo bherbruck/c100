@@ -165,7 +165,9 @@ both optimization settings. Keep timing separate from CI correctness.
   in C100 before staging caller data. Check overlap, alignment, size
   and budget failures with unchanged output at both optimization levels.
 - [x] Pin a [reviewed C header](direct-dist.md#pin-a-reviewed-c-header)
-  for installed Linux x86-64 import and export builds. Reject mismatched
+  for installed Linux x86-64 import and export builds. Use
+  `check --c-imports` or `check --c-api` on files and project entries to
+  compare the reviewed declarations without native tools. Reject mismatched
   signatures, layouts, export selections and edits during linking before
   publishing the executable or library.
 - [ ] Check imports and exports against explicit C declarations and

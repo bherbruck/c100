@@ -3068,11 +3068,30 @@ under version control once reviewed. For imports use the exact output
 of `c-header`. For exports use `c-header --c-api` or the built `c100.h`
 for the same selection of `--export` names.
 
-The planner rejects this option without a foreign adapter or an export
-build. The driver accepts a nonempty regular file up to 8 MiB, rejects
+For an independent interface check, select `--c-imports` or `--c-api`
+with `check`. For a project also pass `--entry`. For example, reuse the
+[export project](#build-a-c-library) and its reviewed header.
+
+```sh
+bin/c100 check --project build/exports --entry --locked build/api-pins --c-api --c-declarations build/proposed.h
+```
+
+The command generates declarations and the LLVM module from the same
+locked graph, then rechecks the inputs. It uses filesystem utilities
+for private snapshots. It invokes no native tools and prints nothing
+on success. Omit `--c-declarations` to check that the interface can be
+generated without comparing it to a reviewed file. For an export check,
+use the same `--export` and `--require-cert` options as for the build.
+An import check requires a valid application entry. It takes no adapter
+source or object. Both interface checks use text diagnostics and reject
+`--json`. A source or lock rejection exits 1.
+
+The planner rejects `--c-declarations` outside the C profiles.
+The driver accepts a nonempty regular file up to 8 MiB, rejects
 symlinks and output aliases, and snapshots it privately. It compares
 all bytes with the generated header from the locked translation before
-lowering and checks the reviewed file again after linking. A mismatch
+lowering and checks the reviewed file again after interface validation
+or linking. A mismatch
 returns status 2 before execution or publication. Even a whitespace
 change requires a new review. The reviewed header never becomes a
 compiler or linker input.
@@ -3091,6 +3110,7 @@ source. The compiler emits LLVM for the C100 program in both cases.
 app=examples/c-imports/samples.c100
 bin/c100 lock "$app" --c-imports -o build/app.pin
 bin/c100 c-header "$app" --locked build/app.pin > build/imports.h
+bin/c100 check "$app" --locked build/app.pin --c-imports --c-declarations build/imports.h
 cc -std=c11 -include build/imports.h -c examples/c-imports/adapter.c -o build/adapter.o
 bin/c100 run "$app" --c-object build/adapter.o --locked build/app.pin --c-declarations build/imports.h
 bin/c100 build "$app" --c-imports examples/c-imports/adapter.c --opt 2 -o build/samples
