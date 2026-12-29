@@ -8889,7 +8889,7 @@ void proveTermination() {
         s = io_get(LINK, s + 1);
     }
     if (failed != 0) {
-        if (jsonDiscovery()) { save(TERMS,cycleHead); }
+        if (jsonDiscovery()) { save(TERMS,cycleHelpers(cycleHead)); }
         noteProof(TERM_CYCLE);
         unproved(failed);
     }
@@ -27742,8 +27742,7 @@ void suiteWords(i32 row) {
 // contract. The reference can still inspect one direct return and
 // check its immediate precondition. Only report sites after failure.
 i32 forwardedCycleCall(i32 s) {
-    if (kind(s)!=ID || !terminating(s) || io_get(TYPE_BINDING,s+1)/256%128!=0 ||
-        io_get(OPERAND,s+1)==0 || io_get(ARITY,s)!=1) { return 0; }
+    if (kind(s)!=ID || !terminating(s) || io_get(OPERAND,s+1)==0 || io_get(ARITY,s)!=1) { return 0; }
     i32 event=io_get(SYMBOL,s+1);
     if (kind(event)!=RETURN || io_get(PUBLIC,event)!=0) { return 0; }
     i32 t=io_get(TYPE_BINDING,event);
@@ -27759,10 +27758,47 @@ bool cycleUpperBound(i32 s,i32 test) {
         kind(io_get(RIGHT,test))==INT;
 }
 
-void cycleNote(i32 label,i32 begin,i32 end,AccuracyNotice note) {
-    irByte(44);
+bool forwardedByPromise(i32 edge,i32 s) {
+    i32 caller=io_get(VALUE,edge);
+    return caller!=s && io_get(TYPE_BINDING,edge)==s && io_get(ARITY,edge)!=0 &&
+        io_get(TYPE_BINDING,caller+1)/256%128==0 && forwardedCycleCall(caller)==io_get(ARITY,edge);
+}
+
+// Inferred helpers precede the explicit roots in the discovery list.
+// Only their nested call sites can contribute rows. Insert qualifying
+// helpers in source order, bounded by the 100-report limit.
+i32 cycleHelpers(i32 head) {
+    i32 s=reg(TERMS);
+    while (s!=0 && io_get(TYPE_BINDING,s+1)/256%128!=0) {
+        i32 t=forwardedCycleCall(s);
+        if (t!=0 && io_get(ARITY,-valueType(io_get(LEFT,t))-1)!=0) {
+            i32 edge=io_get(VALUE,s);
+            while (edge!=0 && !forwardedByPromise(edge,s)) { edge=io_get(OPERAND,edge); }
+            if (edge!=0) {
+                i32 nextItem=head;
+                i32 previous=0;
+                i32 n=0;
+                while (nextItem!=0 && nextItem<s && n<100) {
+                    previous=nextItem;
+                    nextItem=io_get(PUBLIC,nextItem+1);
+                    n=n+1;
+                }
+                if (n<100) {
+                    set(PUBLIC,s+1,nextItem);
+                    if (previous==0) { head=s; } else { set(PUBLIC,previous+1,s); }
+                }
+            }
+        }
+        s=io_get(LINK,s+1);
+    }
+    return head;
+}
+
+i32 cycleNote(i32 rows,i32 label,i32 begin,i32 end,AccuracyNotice note) {
+    if (rows!=0) { irByte(44); }
     set(VM_FRAME,jsonTable()+JSON_OBLIGATION,label);
     jsonDiagnostic(700,begin,end,0,0,0,note,0);
+    return rows+1;
 }
 
 i32 cycleCalls(i32 s,i32 rows,AccuracyNotice note) {
@@ -27777,11 +27813,9 @@ i32 cycleCalls(i32 s,i32 rows,AccuracyNotice note) {
     i32 after=0;
     while (edge!=0 && rows<100) {
         i32 caller=io_get(VALUE,edge);
-        if (caller!=s && io_get(TYPE_BINDING,edge)==s && io_get(ARITY,edge)!=0 &&
-            forwardedCycleCall(caller)==io_get(ARITY,edge)) {
+        if (forwardedByPromise(edge,s)) {
             if (caller<s) {
-                cycleNote(TERM_NESTED_CALL,start(t),finish(t),note);
-                rows=rows+1;
+                rows=cycleNote(rows,TERM_NESTED_CALL,start(t),finish(t),note);
             } else { after=after+1; }
         }
         edge=io_get(OPERAND,edge);
@@ -27790,21 +27824,35 @@ i32 cycleCalls(i32 s,i32 rows,AccuracyNotice note) {
     // with no premises or one comparable literal upper bound.
     i32 priorClause=io_get(ARITY,s-1);
     i32 test=io_get(LEFT,clause);
-    if (rows<100 && kind(clause)==REQUIRES && io_get(RIGHT,clause)==0 && cycleUpperBound(target,test) &&
+    if (rows<100 && io_get(TYPE_BINDING,s+1)/256%128==0 &&
+        kind(clause)==REQUIRES && io_get(RIGHT,clause)==0 && cycleUpperBound(target,test) &&
         (priorClause==0 || (kind(priorClause)==REQUIRES && io_get(RIGHT,priorClause)==0 && cycleUpperBound(s,io_get(LEFT,priorClause))))) {
         u64 high=literalLimit(valueType(io_get(RIGHT,t)),0);
         if (priorClause!=0) { high=magnitude(io_get(RIGHT,io_get(LEFT,priorClause)),0); }
         if (high>magnitude(io_get(RIGHT,test),0)) {
-            cycleNote(REQUIRES,start(t),finish(t),note);
-            rows=rows+1;
+            rows=cycleNote(rows,REQUIRES,start(t),finish(t),note);
         }
     }
     while (after>0 && rows<100) {
-        cycleNote(TERM_NESTED_CALL,start(t),finish(t),note);
+        rows=cycleNote(rows,TERM_NESTED_CALL,start(t),finish(t),note);
         after=after-1;
-        rows=rows+1;
     }
     return rows;
+}
+
+void cycleReports(AccuracyNotice note) {
+    i32 s=reg(TERMS);
+    i32 rows=0;
+    while (s!=0 && rows<100) {
+        if (io_get(TYPE_BINDING,s+1)/256%128==0) {
+            i32 first=start(io_get(ARITY,s+1));
+            i32 last=finish(io_get(VALUE,s+1));
+            rows=cycleNote(rows,TERM_CYCLE,first,last,note);
+            if (rows<100) { rows=cycleNote(rows,TERMINATES,first,last,note); }
+        }
+        if (rows<100) { rows=cycleCalls(s,rows,note); }
+        s=io_get(PUBLIC,s+1);
+    }
 }
 
 void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
@@ -27892,7 +27940,11 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
             }
         }
     }
-    if (context!=0) {
+    bool cycle=context==0 && code==700 && id==0 && note.clause==0 && jsonDiscovery() &&
+        io_get(VM_FRAME,jsonTable()+JSON_OBLIGATION)==TERM_CYCLE && reg(TERMS)!=0;
+    if (cycle) {
+        cycleReports(note);
+    } else { if (context!=0) {
         jsonInstanceError(code,begin,end,context);
     } else {
         if (code==700 && id==0 && note.clause==0 && batchNotes(begin,end,note)) {
@@ -27902,7 +27954,8 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
             jsonSyntaxErrors(code,begin,end);
         } else { jsonDiagnostic(code,begin,end,id,limit,requested,note,0); } }
     }
-    if (code==700 && id==0 && note.clause==0 && jsonDiscovery()) {
+    }
+    if (!cycle && code==700 && id==0 && note.clause==0 && jsonDiscovery()) {
         i32 refuted=io_get(VM_FRAME,JSON_REFUTATION);
         if (refuted!=0) {
             irByte(44);
@@ -27910,29 +27963,11 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
         } else {
             i32 base=jsonTable();
             i32 site=io_get(VM_FRAME,base+JSON_PENDING_SITE);
-            if (io_get(VM_FRAME,base+JSON_OBLIGATION)==TERM_CYCLE) {
-                cycleNote(TERMINATES,begin,end,note);
-                i32 cycleItem=reg(TERMS);
-                i32 rows=2;
-                while (cycleItem!=0 && rows<100) {
-                    rows=cycleCalls(cycleItem,rows,note);
-                    cycleItem=io_get(PUBLIC,cycleItem+1);
-                    if (cycleItem!=0 && rows<100) {
-                        i32 first=start(io_get(ARITY,cycleItem+1));
-                        i32 last=finish(io_get(VALUE,cycleItem+1));
-                        cycleNote(TERM_CYCLE,first,last,note);
-                        rows=rows+1;
-                        if (rows<100) {
-                            cycleNote(TERMINATES,first,last,note);
-                            rows=rows+1;
-                        }
-                    }
-                }
-            } else { if (site!=0) {
+            if (site!=0) {
                 irByte(44);
                 set(VM_FRAME,base+JSON_OBLIGATION,io_get(VM_FRAME,base+JSON_PENDING_KIND));
                 jsonDiagnostic(700,start(site),io_get(VM_FRAME,base+JSON_PENDING_END),0,0,0,note,0);
-            } }
+            }
         }
     }
     irByte(93);
