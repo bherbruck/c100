@@ -87,8 +87,15 @@ exceeds 1,023 storage words, its enclosing rows also remain
 declaration-only. For example, given `struct Entry {u64[1024] data;};`,
 an unused `Option<Entry>[2]` row has 2,050 logical cells. Neither
 the inactive `None` branch nor a pointer or slice can be used to
-materialize the row. An element that combines an oversized array
-branch with a pending record layout remains unsupported.
+materialize the row.
+
+A declaration such as `Result<u8[16385],Header>[2]` is too large
+for a value even before the compiler knows the width of `Header`.
+The compiler resolves both alternatives, counts the larger one plus
+a discriminant and checks the product against the target address
+limit. This check runs even for an unused alias. With a one-cell
+header the row needs 32,772 cells. If `Header` contains a single
+`u8[65537]` field, it needs 131,076 cells.
 
 Each byte counts as one logical cell. Against the function's 1,024
 temporary slots the checker charges an identifier and one slot per

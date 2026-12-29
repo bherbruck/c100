@@ -769,6 +769,8 @@ def rejection(folder, env):
                   "own R* p=alloc([None,Some(fn[n](i32 v)->i32{return n+v;})]);free(p);return 42;}"),
         ("E0500", "type R=Option<i32>[2];i32 main(){own R* p=alloc([None,Some(42)]);"
                   "auto v=&*p;free(p);auto row=*v;return 42;}"),
+        ("E0200", "type A=Result<R,u8[16385]>[2];struct R{i32 x;};void f(A a){}i32 main(){return 42;}"),
+        ("E0200", "type A=Result<R,u8[16385]>[2];struct R{i32 x;};i32 main(){Option<A> x=None;return 42;}"),
         ("E0400", "i32 main(){auto a=[None,Some(1)];return 42;}"),
         ("E0400", "i32 main(){Option<i32>[2] a=[None,Some(true)];return 42;}"),
         ("E0500", "type T=Option<own i32*>[2];i32 main(){return 42;}"),

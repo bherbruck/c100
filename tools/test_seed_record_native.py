@@ -171,6 +171,15 @@ i32 main() {
 }
 """
 
+MIXED_DECLARATIONS = """
+struct Archive {Result<A,B>[2] entries; A[1] copies;};
+type A=Result<Large,Header>[2];
+type B=Result<Header,Large>[2];
+type Large=u8[16385];
+struct Header {u8[65537] bytes;};
+"""
+
+
 OPAQUE_RECORD_ROWS = """
 struct Archive {u8 header; Payload segments; Triple plain; u8 tail;};
 type Payload=Result<Option<Entry>[2],Entry>[2];
@@ -1076,6 +1085,7 @@ i32 main(){
 """, 42
     yield "nested_dispatch", DISPATCH, 42
     yield "invalid_index", DISPATCH.replace("ops[1](x)", "ops[2](1/0)"), ("T0006", "ops[2]")
+    yield "mixed_declarations", "module archive;" + MIXED_DECLARATIONS + "i32 main(){return 42;}", 42
     yield "opaque_record_rows", "module archive;" + OPAQUE_RECORD_ROWS + "i32 main(){return 42;}", 42
     yield "opaque_tag_rows", "module tables;" + WIDE_DECLARATIONS + "i32 main(){return 42;}", 42
     yield "allocated_literals", ALLOCATED_LITERALS, 42
