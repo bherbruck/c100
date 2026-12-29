@@ -4366,25 +4366,17 @@ i32 invocation(i32 target) {
 i32 holdIndexedBase(i32 base) {
     while (kind(base) == 46 || kind(base) == INDEX) { base = io_get(LEFT, base); }
     if (kind(base) == DEREF) { base = io_get(LEFT, base); }
-    if (kind(base) == ID && pointer(valueType(base))) {
-        if (ownedPtr(valueType(base))) { return io_get(LEFT, base); }
-        hold(base, KEEP);
-        return 0;
+    // A temporary view has finished checking both bounds. Its
+    // elements still reside in the same fixed array. Follow fields,
+    // inner views and subscripts to the underlying named storage and
+    // apply the same lifetime rules as for a direct subscript.
+    if (sliceType(valueType(base)) && kind(base) != ID) {
+        base = projectedRoot(io_get(LEFT, base), false);
     }
-    if (!sliceType(valueType(base))) { return 0; }
-    if (kind(base) == ID) { hold(base, KEEP); }
-    else {
-        // After checking the bounds, an index call can reborrow
-        // a named array or slice. The address and length are stable
-        // and the call finishes before the element access. A slice
-        // also needs its parent kept live to block competing aliases.
-        i32 place = io_get(LEFT, base);
-        i32 source = projectedRoot(place, false);
-        if (source == place && arrayType(valueType(source))) { return 0; }
-        if (sliceType(valueType(source)) || loan(valueType(source))) { hold(source, KEEP); }
-        if (source == place && sliceType(valueType(source))) { return 0; }
-        if (mutableSlice(valueType(base))) { hold(base, RESERVE); }
-        else { hold(base, SHARE); }
+    if (kind(base) == ID) {
+        i32 ty = valueType(base);
+        if (ownedPtr(ty)) { return io_get(LEFT, base); }
+        if (loan(ty) || sliceType(ty)) { hold(base, KEEP); }
     }
     return 0;
 }

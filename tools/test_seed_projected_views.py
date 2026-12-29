@@ -108,6 +108,39 @@ i32 main(){
 }
 """
 
+INDEX_PATH = """module index_path;
+enum State { Idle, Done };
+type Flags=State[2];
+struct Item { Flags bits; };
+struct Book { Item[2] items; i32 code; };
+Book make(){
+    auto item=Item{bits:[State.Idle,State.Idle]};
+    return Book{items:[item,item],code:42};
+}
+own Book* owned(){return alloc(make());}
+usize mark(mut State* p){*p=State.Done;return 0;}
+usize reset(mut Book* p){*p=make();return 0;}
+i32 main(){
+    auto b=make();
+    #check(view(b.items[0].bits,0,2)[mark(&mut b.items[0].bits[0])]==State.Done);
+    #check(view(b.items[0].bits,0,2)[reset(&mut b)]==State.Idle);
+    auto p=owned();
+    auto slot=&mut view_mut(p.items[0].bits,0,2)[mark(&mut p.items[0].bits[1])];
+    *slot=State.Done;
+    #check(p.items[0].bits[0]==State.Done && p.items[0].bits[1]==State.Done);
+    auto q=&mut *p;
+    #check(view(q.items[0].bits,0,2)[reset(q)]==State.Idle);
+    auto s=view_mut(q.items,0,2);
+    auto cell=&view(view_mut(s,0,2)[1].bits,0,2)[mark(&mut s[1].bits[0])];
+    auto read=fn[cell]()->State{return *cell;};
+    auto copy=read;
+    #check(copy()==State.Done);
+    auto answer=p.code;
+    free(p);
+    return answer;
+}
+"""
+
 PREFIX = """module roots;
 type Row=u8[2];
 struct Item {Row data;usize n;};
@@ -162,6 +195,10 @@ CASES = {
         HEAP+"auto q=&mut view_mut(p.data,0,2)[1];free(p);*q=0;",
         HEAP+"auto q=&view(p.data,0,2)[1];auto f=fn[q]()->u8{return *q;};free(p);auto x=f();",
         HEAP+"auto v=view(p.data,drop(move p),2);",
+        HEAP+"auto x=view(p.data,0,2)[drop(move p)];",
+        HEAP+"auto x=&mut view_mut(p.data,0,2)[drop(move p)];",
+        HEAP+"auto q=&view(p.data,0,2)[change(&mut *p)];"
+             "auto f=fn[q]()->u8{return *q;};auto g=f;free(p);auto x=g();",
         HEAP+"auto v=view_mut(p.data,0,drop(move p));",
         HEAP+"use(view(p.data,0,1),drop(move p));",
         HEAP+"view_mut(p.data,0,2)[1]=cast<u8>(drop(move p));",
@@ -199,7 +236,7 @@ TRAPS = [
 def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="projected views ") as tmp:
         src, out = Path(tmp)/"demo.c100", Path(tmp)/"app"
-        for program in (RECORDS, POINTERS, ORDER):
+        for program in (RECORDS, POINTERS, ORDER, INDEX_PATH):
             compare(src, out, program)
         for statement, trap in TRAPS:
             compare(src, out, PREFIX+"i32 main(){"+statement+"return 0;}", trap)
@@ -216,21 +253,17 @@ def main():
             src.write_text(PREFIX+declaration)
             check(src, code)
 
-        # The seed guards the source while evaluating the bounds and
-        # subscript. Its conflict may be detected earlier than in stage 0.
-        for statement, reference, seed in [
-            ("auto x=view(p.data,0,2)[drop(move p)];",
-             "view(p.data,0,2)[drop(move p)]", "move p"),
-            ("auto q=&mut *p;auto v=view(q.data,0,change(&mut *p));free(p);", "*p", "p"),
-        ]:
-            text = PREFIX+"i32 main(){"+HEAP+statement+"return 0;}"
-            src.write_text(text)
-            for cc in STAGES:
-                reply, _ = run(cc, "check", src, "--json", env=NO_TOOLS, status=1)
-                found = json.loads(reply)["diagnostics"][0]
-                assert found["code"] == "E0500"
-                span = reference if cc == STAGES[0] else seed
-                assert text[found["start"]:found["end"]] == span, (cc, text, found)
+        # A conflicting reborrow during a bound still fails immediately.
+        # The seed detects the earlier read of the owner.
+        statement = "auto q=&mut *p;auto v=view(q.data,0,change(&mut *p));free(p);"
+        text = PREFIX+"i32 main(){"+HEAP+statement+"return 0;}"
+        src.write_text(text)
+        for cc in STAGES:
+            reply, _ = run(cc, "check", src, "--json", env=NO_TOOLS, status=1)
+            found = json.loads(reply)["diagnostics"][0]
+            assert found["code"] == "E0500"
+            span = "*p" if cc == STAGES[0] else "p"
+            assert text[found["start"]:found["end"]] == span, (cc, text, found)
         src.write_text(PREFIX+"i32 main(){"+HEAP+"auto v=view_mut(p.data,0,drop(move p));return 0;}")
         out.write_bytes(b"old")
         for cc in STAGES:
