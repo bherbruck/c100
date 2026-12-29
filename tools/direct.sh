@@ -1116,33 +1116,30 @@ proof_snapshot() {
 # private copies. Imports may change while diagnosing an unlocked graph:
 # never substitute a passing check or a different failure for the original.
 proof_recheck() {
+    detail_kind=$1
+    detail_name=
     if [ "$1" = 7 ]; then
-        if [ -n "$cache_path" ]; then set -- 9; fi
-        compile --check-json "$1" "$proof_source" "$root" "$bin/.." "$proof_target"
+        if [ -n "$cache_path" ]; then detail_kind=9; fi
+        detail_name=$proof_target
+        set -- "$proof_target"
     else
-        compile --check-json "$1" "$proof_source" "$root" "$bin/.."
+        set --
     fi
+    printf '\000O%s%s\000' "$detail_kind" "$detail_name" &&
+        cat "$work/proof.err" && printf '\000' || return 2
+    result=0
+    compile --check-json "$detail_kind" "$proof_source" "$root" "$bin/.." "$@" || result=$?
+    printf '\000%s\000+' "$result"
 }
 proof_failure() {
     if [ "$1" = 1 ] && [ -s "$work/proof.err" ]; then
-        if IFS= read -r initial < "$work/proof.err"; then
-            result=0
-            proof_recheck "$2" > "$work/proof.json" || result=$?
-            {
-                if [ "$result" != 0 ] && read -r code begin end &&
-                   [ "$initial" = "$(printf 'E%04d at [%s,%s)' "$code" "$begin" "$end")" ]; then
-                    cat
-                    # The raw issuer returns E0700 at its byte ceiling.
-                    # Only a matching measured failure can refine that
-                    # to the hosted JSON artifact-size status.
-                    if [ "$2" = 7 ] && [ "$result" = 2 ]; then exit 2; fi
-                    exit 1
-                fi
-            } < "$work/proof.json"
-        fi
-        if [ "$2" = 4 ] || [ "$2" = 7 ] || [ -n "$strict_certificate" ]; then
-            printf '%s\n' '{"schema":1,"revision":null,"ok":false,"diagnostics":[]}'
-        fi
+        receipt=0
+        proof_recheck "$2" | "$bin/c100-plan" --interpret || receipt=$?
+        case $receipt in
+            0) exit 1 ;;
+            3) exit 2 ;; # Matched artifact-size failure.
+            *) fail 'cannot validate proof diagnostics' ;;
+        esac
     fi
     if [ "$2" = 5 ] && [ -z "$strict_certificate" ]; then cat "$work/inventory"; fi
     if [ "$1" != 1 ]; then cat "$work/proof.err" >&2; fi
