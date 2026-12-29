@@ -1701,7 +1701,11 @@ def parallel_batches(cli, zero):
             case(views + ",worker." + imported + ",1", decl="import worker; type V=u16;")
             # Arity precedes lookup, view shape precedes worker, and worker
             # precedes width. A later syntax error still wins over all three.
-            case(views + ",missing", "E0400")
+            case("a,missing", "E0400")
+            case(views + ",missing", "E0301", "missing")
+            case("a,b,go")
+            case("a,b,go,1")
+            case("a,b,missing", "E0301", "missing")
             case(views + ",go,1,missing", "E0400")
             case("view_mut(a,0,2),view_mut(b,0,2),missing,1", "E0500")
             case("dst,dst,go,1", "E0500", setup="auto dst=view_mut(b,0,2);")
