@@ -471,10 +471,13 @@ def cell_bounds(folder, module, level, tools):
     # Exercise the emitted accessors with coordinates that a well-formed
     # program never supplies. Isolate them from normal compiler startup.
     assert module.count(b"call void @init(ptr %stack)\ncall void @select_banks()\n") == 1
-    # Keep the startup shim through exit, excluding the C100 output
-    # policy and its dependencies between exit and write.
-    end = module.index(b"\n}", module.index(b"define internal void @exit("))
-    probe = module[:end+3]
+    probe = adapter_probe(module, (b"exit", b"bound140"))
+    probe += b"""
+define internal void @guard(i1 %ok, i32 %code, i32 %a, i32 %b) {
+  call void @exit(i32 99)
+  unreachable
+}
+"""
     for line in module.splitlines(keepends=True):
         if line.startswith((b"@cells =", b"@live_table =", b"@interface =",
                             b"@recording =", b"@touched =")):
@@ -519,7 +522,7 @@ bad:
 """
     _, exe = compile_module(folder, "cell-bounds", probe, level, tools)
     expanded = {*range(50, 57), 85, 86, 89, 90, 91, 95, 96, 97, 100, 127, 128, 131, 145, 147}
-    for mode in [-1, *range(150), 2**31 - 1]:
+    for mode in [-(2**31), -1, *range(156), 2**31 - 1]:
         limit = 23 if mode in expanded else 13
         command([exe], struct.pack("<iii", mode, limit - 1, 524287))
         command([exe], struct.pack("<iii", mode, limit, 0), 2)
