@@ -663,6 +663,45 @@ conversions and one each in `liveInsertHelpers`, `liveLine`,
 checks `oldRoots + added` on a path whose preceding comparisons depend
 on both old and current module counts.
 
+### Failed conversions and repeated branches
+
+A failed literal cast cannot justify an unrelated assertion. For example,
+both compilers reject `u8 d=cast<u8>(-1); #prove(t==0);` for arbitrary
+`i32 t` with E0700. Previously stage zero used the impossible guard
+as a premise and accepted the theorem. The inventory now records the
+failed conversion and continues without that premise. The result in
+stage zero is a fresh destination-typed value. Standalone leaves the
+value opaque. A conditional cast still supplies its guard after successful
+evaluation. Runtime conversion failures retain T0009 and their source span.
+
+For a fixed input, save `git show 5585acfd:compiler/seed.c100` to a
+regular file and run `prove FILE --json` on each build. All four runs
+select 8,899 sites. Counts below include separate caller occurrences.
+
+| Checker | Generated sites | Obligations | Proved | Refuted | Unknown |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stage zero before | 7,234 | 9,952 | 4,826 | 5 | 5,121 |
+| Standalone before | 7,243 | 9,961 | 4,588 | 5 | 5,368 |
+| Stage zero after | 7,239 | 9,957 | 4,822 | 5 | 5,130 |
+| Standalone after | 7,239 | 9,957 | 4,586 | 5 | 5,366 |
+
+Stage zero restored five visits after impossible digit casts in
+`magnitude` and `ratioDigits`. It gained three proofs and withdrew
+seven. Standalone skipped four unreachable visits, including two
+previously proved. It tracks assignments to unborrowed Boolean locals
+in spare snapshot slots and checks up to eight preceding path facts
+for repeated Boolean inputs, repeated equalities and equal signed
+differences. On the false path of `p<=q || a-p!=b-q` both subtractions
+completed successfully. Their equality and `p>q` imply `a!=b` without
+evaluating another subtraction. Timeouts disable this pruning.
+
+The two checkers agree on every visit and all five refutations for
+this input. Proof differences remain. Stage-zero-only proofs fell from
+369 to 362 and standalone-only proofs from 131 to 126. Unproved
+checks remain guarded in ordinary mode and block strict verification.
+
+### Running the inventory comparisons
+
 Pass `--tools` to the inventory test to compare every C100 tool and
 `compiler/build.c100` with the independent bootstrap. The check requires
 identical selected sites and reports differences in how often the two
