@@ -849,11 +849,11 @@ i32 main(){return tick(41);}
                 assert denied["revision"] == 1 and denied["diagnostics"][0]["code"] == "E0200", denied
                 assert ask("call main")["value"] == 42
 
-    # Two 511-cell children leave one cell for a stored flag. Wider
-    # declarations consume no frame slots. Build a shared DAG reaching
-    # 2**33 cells to catch narrowing or recursive revalidation.
+    # Two 511-word children leave one storage word, enough for up
+    # to eight packed bytes. Wider declarations consume no frame slots.
+    # Build a shared DAG to catch narrowing or recursive revalidation.
     reader = "i32 read(Pair p){return p.a.lo[0];}"
-    for flag in ("u8", "u8[2]"):
+    for flag in ("u8", "u8[2]", "u8[8]", "u8[9]", "i32[2]"):
         decl = ("module layouts;struct Pair { Block a; Block b; "+flag+" extra; };"
                 "struct Block {i32[256] lo; i32[255] hi; };")
         if flag == "u8":
@@ -868,9 +868,12 @@ i32 main(){return tick(41);}
             assert batch(args, "call main\nquit\n")[1]["value"] == 42
         if flag == "u8":
             continue
-        # A declaration-only record still cannot be used as a parameter.
+        # The parameter must fit the separate logical and packed limits.
         source.write_text(text+reader)
         for args in (vm, compiled):
+            if flag in ("u8[2]", "u8[8]"):
+                assert batch(args, "call main\nquit\n")[1]["value"] == 42
+                continue
             diag = batch(args, "", 1)[0]["diagnostics"][0]
             start = len(text)+reader.index("Pair")
             assert (diag["code"], diag["start"], diag["end"]) == ("E0200", start, start+4), diag
