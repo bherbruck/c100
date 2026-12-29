@@ -185,6 +185,10 @@ case $(cat answer) in *'"revision":2,"ok":true'*'"value":42'*) ;; *) exit 1 ;; e
 PATH='' "$cli" fuzz "$1/examples/midpoint.c100" midpoint --seed 84 --runs 1000 > answer
 case $(cat answer) in *'"accepted":492,"rejected":508'*'"status":"passed"'*) ;; *) exit 1 ;; esac
 
+printf 'module finite; #pure u8 next(u8 x) #requires(x<255){return x+1;}\n' > finite.c100
+PATH='' "$cli" exhaustive finite.c100 next > answer
+case $(cat answer) in *'"domain":256'*'"accepted":255,"rejected":1'*'"status":"proved"'*) ;; *) exit 1 ;; esac
+
 printf 'module sample; #pure i32 divide(i32 x){return 1/x;} i32 main(){return 0;}\n' > main.c100
 rc=0
 "$cli" fuzz --project . divide --save case.json > answer || rc=$?

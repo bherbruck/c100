@@ -68,6 +68,8 @@ def campaigns(cli, zero):
         assert test(scalars, "--fuel", "1", cmd="exhaustive", status=1)["status"] == "unknown"
         assert test("#pure i32 target(){return 1;}", cmd="exhaustive")["domain"] == 1
         assert test("#pure bool target(i64 x,u64 y){return x>=0 && y>1;}")["accepted"] == 1000
+        pair = test("#pure void target(bool x,i8 y){#check(!x || y>=0);}", status=1, cmd="exhaustive")
+        assert pair["witness"]["args"] == [True, -128] and pair["accepted"] == 258
         for flags in (("--fuel","0"), ("--runs","0001"), ("--runs","1000001"),
                       ("--seed","18446744073709551616"), ("--runs","1","--runs","2"),
                       ("--json","--json"), ("--seed","-1"), ("--fuel","100000001")):
@@ -345,11 +347,66 @@ exec "$REAL" "$@"
                 assert rejected.returncode == 2 and not rejected.stdout, rejected
                 assert saved.read_bytes() == raw and not prior.exists()
 
+        # No output before both graph observations and the terminal marker.
+        packet = b"\0".join((b"", b"f1target", b"1000", b"84", b"100000", graph, b"0",
+                             raw+direct, b"10", graph, b"0", b"+"))
+        for frame in (packet, packet[:-1], packet+b"x", packet.replace(graph, b"{}\n"),
+                      packet.replace(graph, b"", 1), packet.replace(b"\00010\0", b"\00011\0"),
+                      packet.replace(b"\0000\0+", b"\0001\0+"), packet.replace(raw, encoded(stale_row))):
+            p = subprocess.run([cli.with_name("c100-plan"), "--interpret"], input=frame,
+                               env={"PATH":""}, capture_output=True, timeout=10)
+            assert p.returncode == (1 if frame == packet else 2) and not p.stderr, p
+            assert p.stdout == (direct if frame == packet else b""), p
+
+        # Plain commands have no scratch directory and no file tools.
+        # Feed exact worker replies and mutations to the real adapter.
+        adapter.write_text("""#!/bin/sh
+case "$1" in
+    --eval-project|--eval-project-locked)
+        "$PRINT" "$BROKEN"
+        if [ -n "$NOISE" ]; then printf 'unexpected\\n' >&2; fi
+        exit "$RESULT" ;;
+esac
+exec "$REAL" "$@"
+""")
+        adapter.chmod(0o700)
+
+        def deliver(options, body, rc, expected=None, *, noise="", project=False):
+            stream.write_bytes(body)
+            settings = dict(env, NOISE=noise, RESULT=str(rc), PRINT=shutil.which("cat"))
+            if not project:
+                settings.update(PATH="", TMPDIR="/unavailable")
+            p = subprocess.run([front/"c100", *options], capture_output=True, env=settings, timeout=30)
+            assert p.returncode == (rc if expected else 2) and p.stdout == (expected or b""), p
+
+        plain = ("fuzz", entry, "target", "--seed", "84")
+        all_inputs = ("exhaustive", entry, "probe")
+        deliver(plain, raw+direct, 1, direct)
+        deliver(all_inputs, failure, 1, failure)
+        deliver(probe, failure, 1, failure, project=True)
+        for options, worker in ((plain, raw+direct), (all_inputs, failure)):
+            deliver(options, worker, 0)
+            deliver(options, worker, 1, noise="error")
+            for broken in (b"", b"{}\n", worker[:-1], worker+b"\0", worker*2):
+                deliver(options, broken, 1)
+        deliver(plain, encoded(stale_row)+direct, 1)
+        deliver(plain, direct, 1)
+        deliver(probe, failure+b"\0", 1, project=True)
+        for field, bad in (("domain", 3), ("fuel", 1), ("ok", True), ("function", "other"),
+                           ("accepted", 257), ("rejected", 1), ("status", "unknown"),
+                           ("reductions", 1), ("coverage", 2**64), ("witness", None)):
+            deliver(all_inputs, encoded(dict(json.loads(failure), **{field: bad})), 1)
+        for field, bad in (("trap", "T0011"), ("args", [1]), ("args", []),
+                           ("origin", "bad..module"), ("end", 0)):
+            edited = json.loads(failure)
+            edited["witness"][field] = bad
+            deliver(all_inputs, encoded(edited), 1)
+
         # Simulate a dependency changing just after successful evaluation.
         adapter.write_text("""#!/bin/sh
 "$REAL" "$@"
 rc=$?
-if [ "$1" = --eval-project-locked ]; then printf ' ' >> "$CHANGE"; fi
+case "$1" in --eval-project|--eval-project-locked) printf ' ' >> "$CHANGE" ;; esac
 exit "$rc"
 """)
         adapter.chmod(0o700)
@@ -362,6 +419,14 @@ exit "$rc"
             assert stale.returncode == 2 and not stale.stdout, stale
             src.write_bytes(data)
 
+        changed_during_run(imported, plain)
+        changed_during_run(imported, all_inputs)
+        # A successful campaign has no witness to bind to a revision.
+        # A mutation must still block output.
+        safe = folder/"unchanged.c100"
+        safe.write_text("module m; #pure bool pass(bool x){return x;}")
+        for command in ("fuzz", "exhaustive"):
+            changed_during_run(safe, (command, safe, "pass"))
         changed_during_run(saved, replay)
         changed_during_run(saved, (*single,"--save",prior))
         assert not prior.exists()

@@ -3451,17 +3451,25 @@ revision against a fresh check of the locked graph. The replay result
 must be a single complete VM report with a Boolean `reproduced` value
 matching the exit status.
 
+The C100 planner reads both VM output lines for every fuzz command,
+including runs without `--save`. It checks the requested target, seed,
+fuel, trial counts, exit status and complete report shape. A failure case
+must match the checked revision and agree with the reported trap, span
+length and arguments. The planner allows the graph span to include a
+module offset and signed values to use any supported integer width.
+
 Project fuzz runs and file fuzz runs with `--save`, `--from` or
-`--require-cert` use private snapshots. The C100 planner reads both VM
-output lines before the launcher splits them, even when no case will
-be saved. It checks the requested target, seed, fuel, trial counts,
-exit status and complete report shape. A failure case must match the
-checked revision and agree with the reported trap, span length and
-arguments. The planner allows the graph span to include a module offset
-and signed values to use any supported integer width. The VM owns
-signature, execution and trap comparison. A malformed or inconsistent
-report exits 2 without printing a result or publishing a case. Plain
-file fuzzing without these options streams the VM report directly.
+`--require-cert` use private snapshots. Plain file fuzzing and all
+`exhaustive` commands check graph revisions before and after the trial
+sequence, even for a pass with no witness. These checks add two graph
+passes without repeating any trial. Enumeration also checks the reported
+domain, verdict, resource trap classification and witness arguments
+against the last attempted bit pattern. The VM owns signature checks,
+execution and trap comparison. A malformed report or a detected graph
+change exits 2 without printing a result or publishing a case. Plain file
+commands still work with an empty `PATH` and no temporary files. Keep
+inputs stable throughout. A change reverted between checks can escape
+detection.
 
 A standalone case is a canonical single-line JSON array ending in LF
 and smaller than 64 KiB. It contains the engine string `direct-vm-1`,
