@@ -1036,6 +1036,61 @@ standalone checker proves 5,224, refutes five and leaves 4,788 open.
 The remaining differences are 43 stage-zero-only and 68
 standalone-only proofs.
 
+### Bounds after a checked operation
+
+The standalone checker can intersect the range of an earlier checked
+signed operation with its result type and selected comparisons.
+Suppose `offset=x-262144` succeeds in `i32` and `offset<32768`.
+Then `327680+offset` fits. This follows from the earlier guard on the
+subtraction. The checker never clips the result of the pending operation
+to the type it is trying to prove. A failed endpoint calculation or
+empty intersection gives no new result.
+
+The extra search has its own bounded walk. In particular, consider
+a counter starting at zero, increased by one after each iteration,
+with a loop test `i<limit()` and a placeholder returning zero.
+The entered body's source-only upper bound would be −1. Combining
+that with a successful product guard could make `2+i*2` look safe
+on a path that cannot execute. The retry rejects contradictory
+induction bounds. The `checked_children` tests keep both this sum
+and its product unresolved.
+
+A nonempty signed range can also exclude zero or a signed division
+endpoint, or give a strict array bound after a checked index cast.
+The cast still has its own obligation. When a signed divisor is
+converted to unsigned, a defined unsigned remainder is smaller than
+the original signed maximum. A nonnegative signed dividend yields
+a nonnegative remainder. These results leave both division guards
+and the original trap locations intact.
+
+The following measurements compare the three groups of changes with
+the standalone checker at `624dc6c1`. Each row uses identical input
+bytes for the two runs. The compiler input is ordinary source in both
+cases. For the second row, use `compiler/seed.c100` from the commit
+introducing `ivAfterShift`.
+
+| Input | Visits | Proved before | Proved after | Stage-zero-only after | Standalone-only after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Frozen compiler at `8ba14685` | 10,017 | 5,176 | 5,242 | 28 | 71 |
+| Compiler with these rules | 10,124 | 5,202 | 5,270 | 31 | 73 |
+| 25 tools and coordinator inputs | 7,264 | 3,721 | 3,749 | 123 | 158 |
+| Six ordinary benchmark reports | 771 | 617 | 617 | 0 | 20 |
+
+All 66, 68 and 28 new results in the first three rows respectively
+passed both independent Z3 queries. No earlier standalone proof or
+visit was lost. All 69 ordinary example reports and all six ordinary
+benchmark reports including `bench/combined.c100` kept their previous
+proof counts. Eight example and two benchmark inputs still require
+explicit foreign adapters and retained their expected refusals.
+
+Of the original 75 stage-zero-only decisions, 47 now agree.
+The remainder still includes the five counterexamples to standalone
+implications, three inconsistent paths and two missing predicates.
+The other 18 need additional reasoning, for example to relate the
+relocated suffix length to the earlier range test in `liveRestoreSuffix`.
+The standalone checker also proves 19 additional checks beyond stage
+zero. These ordinary decisions provide no replay certificates.
+
 ### Running the inventory comparisons
 
 Pass `--tools` to the inventory test to compare every C100 tool and

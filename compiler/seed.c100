@@ -29773,7 +29773,7 @@ bool ivFits(i32 t,i32 predicate) {
         ivEarlierGuard(ty,ivTerm(ref,1))) { return true; }
     if (op==43 && (ivSpace(ty,ref,0) || ivUnsignedRemainderSpace(ty,ref))) { return true; }
     if (op==CAST && integerWidth(ty)==64 && ivLower(ref,0)) { return true; }
-    if (op==CAST && ivNarrow(ref,ty)) { return true; }
+    if (op==CAST && (ivNarrow(ref,ty) || ivRemainderCast(ty,ref))) { return true; }
     i64 hi=ivSmallUpper(ref,0);
     if (hi>=0 && cast<u64>(hi)<=literalLimit(ty,0)) { return true; }
     // An exact nonnegative bound can justify a narrower destination
@@ -30171,6 +30171,10 @@ IvRange ivSignedFact(i32 test,bool yes,i32 ref,IvRange r,i32 depth,bool link) {
 }
 
 IvRange ivInputBounds(i32 ref,i32 ty,bool link) {
+    return ivSnapshotBounds(ref,ty,link,false);
+}
+
+IvRange ivSnapshotBounds(i32 ref,i32 ty,bool link,bool strict) {
     IvRange r=IvRange{lo:ivSignedMin(ty),hi:cast<i64>(literalLimit(ty,0))};
     i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
     while (f!=0 && iv(IV_RELATIONS)>0 && r.lo<=r.hi) {
@@ -30181,7 +30185,9 @@ IvRange ivInputBounds(i32 ref,i32 ty,bool link) {
             i32 test=ivFact(f,1);
             if (ivTerm(test,1)==ref || ivTerm(test,2)==ref) {
                 IvRange tight=ivSignedFact(test,true,ref,r,0,false);
-                if (tight.lo<=tight.hi) { r=tight; }
+                // A retry using the checked child's range cannot rely
+                // on a loop header with conflicting induction bounds.
+                if (tight.lo<=tight.hi || strict) { r=tight; }
             }
         } else {
             ivSet(IV_RELATIONS,iv(IV_RELATIONS)-1);
@@ -30372,7 +30378,7 @@ i64 ivRangeDivisor(i32 op,i32 ref) {
     return n;
 }
 
-IvRange ivLimits(i32 ref,i32 depth,bool link) {
+IvRange ivLimitsFor(i32 ref,i32 depth,bool link,bool strict) {
     IvRange missing=IvRange{lo:1,hi:0};
     if (ref==0 || depth>6) { return missing; }
     ivTick();
@@ -30381,7 +30387,7 @@ IvRange ivLimits(i32 ref,i32 depth,bool link) {
     i32 op=ivTerm(ref,0);
     if (op==IV_VAR && (ivTerm(ref,1)>=0 || ivTerm(ref,1)== -7 ||
         ivTerm(ref,1)== -6 || ivTerm(ref,1)== -10) && integerWidth(ivTerm(ref,4))<0) {
-        return ivInputBounds(ref,ivTerm(ref,4),link);
+        return ivSnapshotBounds(ref,ivTerm(ref,4),link,strict);
     }
     if (op==IV_VAR && integerWidth(ivTerm(ref,4))>0) {
         i32 signedType=ivCastRange(ref,true);
@@ -30399,7 +30405,7 @@ IvRange ivLimits(i32 ref,i32 depth,bool link) {
         i64 divisor=ivRangeDivisor(op,ivTerm(ref,2));
         if (divisor<1) { return missing; }
         i32 ty=ivTerm(ref,4);
-        IvRange r=ivInputBounds(ref,ty,false);
+        IvRange r=ivSnapshotBounds(ref,ty,false,strict);
         i64 lo=1-divisor;
         i64 hi=divisor-1;
         if (op==47) {
@@ -30407,7 +30413,7 @@ IvRange ivLimits(i32 ref,i32 depth,bool link) {
             hi=cast<i64>(literalLimit(ty,0))/divisor;
             i32 x=ivTerm(ref,1);
             if (ivTerm(x,0)==IV_VAR && ivTerm(x,4)==ty) {
-                IvRange before=ivInputBounds(x,ty,false);
+                IvRange before=ivSnapshotBounds(x,ty,false,strict);
                 if (before.lo>before.hi) { return missing; }
                 lo=before.lo/divisor;
                 hi=before.hi/divisor;
@@ -30418,7 +30424,7 @@ IvRange ivLimits(i32 ref,i32 depth,bool link) {
         return r;
     }
     if (op==IV_VAR && ivTerm(ref,1)== -5 && integerWidth(ivTerm(ref,4))<0) {
-        IvRange bounds=ivInputBounds(ref,ivTerm(ref,4),link);
+        IvRange bounds=ivSnapshotBounds(ref,ivTerm(ref,4),link,strict);
         i32 f=iv(IV_CHAIN);
         while (f!=0) {
             ivTick();
@@ -30448,11 +30454,11 @@ IvRange ivLimits(i32 ref,i32 depth,bool link) {
     // (x+y)-x equals y. Match the exact term, never the source name,
     // and leave all intermediate guards and formula nodes intact.
     if (link && op==45 && ivTerm(a,0)==43 && integerWidth(ivTerm(a,5))<0) {
-        if (ivTerm(a,1)==b) { return ivLimits(ivTerm(a,2),depth+1,true); }
-        if (ivTerm(a,2)==b) { return ivLimits(ivTerm(a,1),depth+1,true); }
+        if (ivTerm(a,1)==b) { return ivLimitsFor(ivTerm(a,2),depth+1,true,strict); }
+        if (ivTerm(a,2)==b) { return ivLimitsFor(ivTerm(a,1),depth+1,true,strict); }
     }
-    IvRange left=ivLimits(a,depth+1,link);
-    IvRange right=ivLimits(b,depth+1,link);
+    IvRange left=ivLimitsFor(a,depth+1,link,strict);
+    IvRange right=ivLimitsFor(b,depth+1,link,strict);
     if (left.lo>left.hi || right.lo>right.hi) { return missing; }
     if (op==42) { return ivProductRange(left,right); }
     if (op==43) {
@@ -30461,6 +30467,30 @@ IvRange ivLimits(i32 ref,i32 depth,bool link) {
     }
     if (!ivShiftFits(left.lo,right.hi,true) || !ivShiftFits(left.hi,right.lo,true)) { return missing; }
     return IvRange{lo:left.lo-right.hi,hi:left.hi-right.lo};
+}
+
+IvRange ivLimits(i32 ref,i32 depth,bool link) {
+    return ivLimitsFor(ref,depth,link,false);
+}
+
+// An unsigned dividend and a converted signed divisor bound a
+// defined remainder by the divisor's original maximum minus one.
+// A nonnegative signed dividend also has a nonnegative remainder.
+// Neither fact discharges the independent checks on the division.
+bool ivRemainderCast(i32 ty,i32 ref) {
+    if (ivTerm(ref,0)!=37) { return false; }
+    i32 y=ivTerm(ref,2);
+    if (integerWidth(ivTerm(ref,4))>0) {
+        return ivTerm(y,0)==IV_VAR && integerWidth(ivTerm(y,4))<0 &&
+            ivCastRange(y,false)==ivTerm(ref,4) &&
+            literalLimit(ivTerm(y,4),0)-1<=literalLimit(ty,0);
+    }
+    if (integerWidth(ivTerm(ref,4))>=0 || integerWidth(ty)<=0) { return false; }
+    i64 d=ivRangeDivisor(37,y);
+    if (d<1 || cast<u64>(d-1)>literalLimit(ty,0)) { return false; }
+    ivSet(IV_RELATIONS,96);
+    IvRange dividend=ivLimitsFor(ivTerm(ref,1),0,false,true);
+    return dividend.lo<=dividend.hi && dividend.lo>=0;
 }
 
 bool ivSumBound(i32 x,i32 y) {
@@ -30532,6 +30562,37 @@ bool ivScaledOffset(i32 ty,i32 ref) {
     return false;
 }
 
+// Only a completed arithmetic child carries a signed result type.
+// Intersect its mathematical enclosure with the bounds that hold after
+// its own check. Never clamp the pending operation by its result type.
+bool ivAfterShift(i32 ty,i32 ref) {
+    i32 op=ivTerm(ref,0);
+    if ((op!=43 && op!=45) || integerWidth(ty)>=0) { return false; }
+    i32 x=ivTerm(ref,1);
+    i64 k=ivSmallSigned(ivTerm(ref,2));
+    bool reverse=false;
+    if (k==IV_ABSENT) {
+        k=ivSmallSigned(x);
+        x=ivTerm(ref,2);
+        reverse=op==45;
+    } else { if (op==45) { k= -k; } }
+    i32 child=ivTerm(x,0);
+    if (k==IV_ABSENT || (child!=43 && child!=45 && child!=42) || ivTerm(x,5)!=ty) { return false; }
+    ivSet(IV_RELATIONS,96);
+    IvRange r=ivLimitsFor(x,0,true,true);
+    if (r.lo>r.hi) { return false; }
+    IvRange cap=ivSnapshotBounds(x,ty,false,true);
+    if (cap.lo>r.lo) { r.lo=cap.lo; }
+    if (cap.hi<r.hi) { r.hi=cap.hi; }
+    if (r.lo>r.hi) { return false; }
+    if (reverse) {
+        return ivShiftFits(k,r.hi,true) && ivShiftFits(k,r.lo,true) &&
+            ivFitsRange(ty,IvRange{lo:k-r.hi,hi:k-r.lo});
+    }
+    return ivShiftFits(r.lo,k,false) && ivShiftFits(r.hi,k,false) &&
+        ivFitsRange(ty,IvRange{lo:r.lo+k,hi:r.hi+k});
+}
+
 // Keep the original direct bound when it suffices. The optional
 // one-hop retry shares a bounded relation budget across both operands.
 bool ivRangeFits(i32 ty,i32 ref) {
@@ -30540,7 +30601,8 @@ bool ivRangeFits(i32 ty,i32 ref) {
     i32 op=ivTerm(ref,0);
     if (integerWidth(ty)>=0 || (op!=43 && op!=45 && op!=42)) { return false; }
     ivSet(IV_RELATIONS,96);
-    return ivFitsRange(ty,ivLimits(ref,0,true)) || (op!=42 && ivScaledOffset(ty,ref));
+    return ivFitsRange(ty,ivLimits(ref,0,true)) ||
+        (op!=42 && (ivScaledOffset(ty,ref) || ivAfterShift(ty,ref)));
 }
 
 // Prove a nonnegative signed input or result on the continuing path,
@@ -30827,12 +30889,20 @@ bool ivEarlierDivision(i32 x,i32 y,i32 ty) {
     return false;
 }
 
+// Keep exclusions for arithmetic guards separate from branch pruning.
+// An unresolved or empty enclosure never excludes a forbidden operand.
+bool ivOutside(i32 ref,i64 forbidden) {
+    ivSet(IV_RELATIONS,96);
+    IvRange r=ivLimitsFor(ref,0,true,true);
+    return r.lo<=r.hi && (forbidden<r.lo || forbidden>r.hi);
+}
+
 bool ivDivisor(i32 predicate) {
     if (ivTerm(predicate,0)!=33) { return false; }
     i32 eq=ivTerm(predicate,1);
     i32 y=ivTerm(eq,1);
     return ivTerm(eq,0)==EQ && ivLiteral(ivTerm(eq,2))==0 &&
-        (ivLower(y,1) || ivExcludes(y,0) || ivEarlierDivision(0,y,0));
+        (ivLower(y,1) || ivExcludes(y,0) || ivEarlierDivision(0,y,0) || ivOutside(y,0));
 }
 
 // The nonzero check is a separate obligation for both / and %.
@@ -30856,7 +30926,8 @@ bool ivDivisionSafe(i32 t,i32 predicate) {
     if (ivTerm(left,0)!=EQ || ivTerm(right,0)!=EQ || ivTerm(low,0)!=IV_LOW ||
         ivTerm(low,4)!=ty || ivSmallConstant(ivTerm(right,2))!= -1) { return false; }
     return ivExcludes(ivTerm(left,1),ivSignedMin(ty)) || ivExcludes(ivTerm(right,1),-1) ||
-        ivEarlierDivision(ivTerm(left,1),ivTerm(right,1),ty);
+        ivEarlierDivision(ivTerm(left,1),ivTerm(right,1),ty) ||
+        ivOutside(ivTerm(left,1),ivSignedMin(ty)) || ivOutside(ivTerm(right,1),-1);
 }
 
 // x+y fits if both are nonnegative and the checked continuation
@@ -31080,6 +31151,16 @@ bool ivArithmetic(i32 t,i32 test) {
 bool ivMemory(i32 op,i32 test) {
     if (op==IV_INDEX && ivTerm(test,0)==60) {
         if (ivOrdered(test)) { return true; }
+        // The cast still checks for negative indices. A strict link
+        // to a bounded signed length can establish the array bound.
+        i32 x=ivTerm(test,1);
+        i64 extent=ivKnown(ivTerm(test,2));
+        if (extent>0 && ivTerm(x,0)==IV_VAR && integerWidth(ivTerm(x,4))<0 &&
+            ivCastRange(x,false)==USIZE) {
+            ivSet(IV_RELATIONS,96);
+            IvRange r=ivSnapshotBounds(x,ivTerm(x,4),true,true);
+            if (r.lo<=r.hi && r.lo>=0 && r.hi<extent) { return true; }
+        }
         i64 offset=ivSmallUpper(ivTerm(test,1),0);
         if (offset>=0) { return ivExtentFits(ivTerm(test,2),offset+1); }
         return ivWindow(ivTerm(test,1),ivTerm(test,2)) || ivInside(ivTerm(test,1),ivTerm(test,2));
