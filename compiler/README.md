@@ -828,7 +828,8 @@ Freestanding programs can include an unused async template when its
 source meets the target profile. A concrete async implementation still
 requires the hosted task runtime. The installed compiler can report
 this target restriction before type errors in the specialization.
-Live sessions still exclude async templates.
+Interpreted live sessions support async templates through concrete
+roots. Native live still rejects them, including unused declarations.
 [C API builds](../docs/seed-exports.md) allow unused templates alongside
 selected concrete exports. Some inline callback types remain outside
 the unused-template parser. A template can wrap a thin

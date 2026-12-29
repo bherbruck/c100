@@ -108,6 +108,7 @@ i32 main(){return read();}
     live_captures(folder)
     live_maps(folder)
     live_generics(folder)
+    live_async_generics(folder)
     live_generic_trivia(folder)
     live_source_words(folder)
     live_token_edits(folder)
@@ -1097,6 +1098,97 @@ async i32 task(){await yield_now();return main();}
             row = ask("reload 2")
             assert row["semantic_checked"] == 2 and not row["syntax_reused"], row
             assert ask("call main")["value"] == 42
+
+
+def live_async_generics(folder):
+    """Specialize task bodies without making instances addressable by handle."""
+    from test_seed_generics import UNUSED_ASYNC
+
+    cli = folder / "bin/c100"
+    base = """module jobs;
+async T pause<T>(T x){
+    await yield_now();
+    return x;
+}
+async i32 answer(){
+    scope {
+        auto child=spawn pause::<i32>(40);
+        u8 extra=await pause::<u8>(2);
+        return await child+cast<i32>(extra);
+    }
+}
+i32 sync(){return 21;}
+"""
+    changed = base.replace("return x;", "return x+1;")
+    fault = base.replace("return x;", "return x/(x-x);")
+    with tempfile.TemporaryDirectory(dir=folder) as work:
+        root = Path(work)
+        src = root / "main.c100"
+        src.write_text(UNUSED_ASYNC)
+        with live_session(cli, src) as ask:
+            assert ask("status")["semantic_checked"] == 1
+            assert ask("start dormant", False)["error"] == "unknown function"
+            assert ask("call main")["value"] == 42
+            src.write_text(UNUSED_ASYNC.replace("return await child;", "return await child+;"))
+            assert ask("reload 1", False)["diagnostics"][0]["code"] == "E0100"
+            assert ask("call main")["value"] == 42
+
+        src.write_text(base)
+        with live_session(cli, src) as ask:
+            assert ask("status")["semantic_checked"] == 4
+            for cmd in ("handle pause", "start pause", "start @3", "call @4"):
+                assert ask(cmd, False)["error"] == "unknown function"
+            assert ask("start @1")["pending"]
+            assert ask("poll")["slot"] == 1
+            src.write_text(changed)
+            assert ask("reload 1", False)["error"] == "busy"
+            assert ask("call sync")["value"] == 21
+            # Both instances run under the same pinned root. Each has a
+            # distinct private trace ordinal after the two ordinary bodies.
+            for task, slot in ((2, 3), (3, 4), (2, 3), (3, 4)):
+                row = ask("poll")
+                assert (row["task"], row["slot"], row["function_id"]) == (task, slot, 1), row
+            assert ask("drain")["value"] == 42
+            assert ask("reload 1")["semantic_checked"] == 4
+            assert ask("start answer")["generation"] == 2
+            assert ask("drain")["value"] == 44
+            for bad, code in (("false", "E0400"), ("missing", "E0301")):
+                src.write_text(base.replace("return x;", f"return {bad};"))
+                error = ask("reload 2", False)["diagnostics"][0]
+                assert error["code"] == code and src.read_bytes()[error["start"]:error["end"]] == bad.encode()
+                assert ask("start @1")["generation"] == 2
+                assert ask("drain")["value"] == 44
+            src.write_text(base.replace("async T", "T").replace("await yield_now();", "")
+                           .replace("spawn pause::<i32>(40)", "spawn answer()")
+                           .replace("await pause::<u8>(2)", "pause::<u8>(2)"))
+            assert ask("reload 2", False)["error"] == "incompatible interface"
+            for rev, text in ((2, fault), (3, "/* moved π */\n" + fault)):
+                src.write_text(text)
+                report = ask(f"reload {rev}")
+                assert report["semantic_reused"] == (4 if rev == 3 else 0), report
+                assert ask("start @1")["generation"] == rev + 1
+                err = ask("drain", False)
+                assert (err["trap"], err["slot"], err["pending"]) == ("T0002", 3, False), err
+                assert src.read_bytes()[err["start"]:err["end"]] == b"x/(x-x)"
+            src.write_text(base.replace("await pause::<u8>(2)", "2"))
+            assert ask("reload 4")["semantic_checked"] == 3
+            assert ask("start @1")["generation"] == 5
+            assert ask("drain")["value"] == 42
+
+        # Source positions for a private task are relative to its definition.
+        src.write_text("module app;import lib;async i32 run(){return await lib.pause::<i32>(42);}")
+        dep = root / "lib.c100"
+        dep.write_text("module lib;pub async T pause<T>(T x){await yield_now();return x;}")
+        with live_session(cli, "--project", root) as ask:
+            assert ask("start @1")["pending"]
+            assert ask("drain")["value"] == 42
+            dep.write_text("// π\n" + dep.read_text().replace("return x;", "return x/(x-x);"))
+            assert ask("reload 1")["semantic_checked"] == 2
+            assert ask("start @1")["generation"] == 2
+            err = ask("drain", False)
+            assert (err["trap"], err["slot"], err["origin"]) == ("T0002", 2, "lib"), err
+            assert dep.read_bytes()[err["start"]:err["end"]] == b"x/(x-x)"
+    print("Interpreted async templates passed private slots, rollback, pinned polls and imported traps")
 
 
 def live_generics(folder, backend=()):
@@ -3182,6 +3274,22 @@ i32 bad(i32 n){return n/0;}
             candidate = path.with_suffix(".new")
             candidate.write_text(value)
             candidate.replace(path)
+
+        generic = ("module job;async T pause<T>(T n){await yield_now();return n;}"
+                   "async i32 run(){return await pause::<i32>(42);}")
+        save(src, generic)
+        with serve(*args, "--watch"):
+            update("active", 1, 1)
+            assert request("start", "@1")["generation"] == 1
+            assert request("poll")["pending"]
+            assert request("poll")["slot"] == 2
+            save(src, generic.replace("return n;", "return n+1;"))
+            assert update("queued", 1, 1)["slot"] == 2
+            assert request("drain")["value"] == 42
+            update("active", 2, 2)
+            assert request("start", "@2")["error"] == "unknown function"
+            assert request("start", "@1")["generation"] == 2
+            assert request("drain")["value"] == 43
 
         save(src, data)
         with serve(*args, "--watch") as proc:

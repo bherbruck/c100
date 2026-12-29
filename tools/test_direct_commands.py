@@ -6097,6 +6097,34 @@ i32 main(){{return 0;}}
                                          input=f"call 1 0\ncall {handle}\n".encode(),
                                          capture_output=True, timeout=10)
                     assert raw.returncode == 2 and not raw.stdout, raw
+            # A concrete root can spawn a private specialization. The
+            # benchmark drains the task while instance handles stay hidden.
+            generic = "async T pause<T>(T x){await yield_now();return x;}"
+            if project:
+                dep.write_text("module workers;pub " + generic)
+                header = "import workers;"
+            else:
+                header = generic
+            src.write_text("module edits;" + header + f"""
+async i32 answer(){{
+    scope {{
+        auto child=spawn {prefix}pause::<i32>(40);
+        u8 n=await {prefix}pause::<u8>(2);
+        return await child+cast<i32>(n);
+    }}
+}}
+i32 main(){{return 0;}}
+""")
+            if project:
+                pin.write_bytes(subprocess.check_output(
+                    ["/bin/sh", "-c", 'exec "$1" --lock-project < "$2/main.c100" 3< "$2" 4< "$3"',
+                     "lock", stream, root, folder], env=env, timeout=10))
+            else:
+                run("return x;", "return x+1;", expected=44)
+                run("return x;", "return x/(x-x);")
+            run("i32>(40)", "i32>(41)", expected=43, locked=project)
+            run("i32>(40)", "i32>(41)", target=("pause",), locked=project)
+            run("i32>(40)", "i32>(41)", target=("main",), native=True, locked=project)
     print("Async callback edits passed files, locked projects, traps and handle restrictions")
 
 
