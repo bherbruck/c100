@@ -1419,7 +1419,52 @@ isize noError(isize fd){#check(fd==4);return 0;}
 isize optionError(isize fd){return -4;}
 isize refusedError(isize fd){return 111;}
 isize invalidError(isize fd){return 4096;}
+usize noField(usize slot,usize field){#check(false);return 0;}
+usize fieldAt(usize slot,usize field){
+    if(field==0){
+        if(slot==1){return 2;}
+        if(slot==2){return 4295032834;}
+        if(slot==3){return 65537;}
+        if(slot<10){return 65538;}
+        return 4294901770;
+    }
+    if(slot==4 || slot==5){
+        #check(field==1);
+        if(slot==4){return 33554559;}
+        return 16777343;
+    }
+    #check(slot>=10 && field>=2 && field<=4);
+    if(field==2){
+        if(slot==11){return 1;}
+        return 0;
+    }
+    if(field==3){
+        #check(slot!=11);
+        if(slot==12){return 0;}
+        return 72057594037927936;
+    }
+    #check(slot!=11 && slot!=12);
+    if(slot==13){return 1;}
+    return 0;
+}
+void identityPolicy(){
+    #check(endpointIdentity(0,16,noField)==0);
+    #check(endpointIdentity(5,15,noField)==0);
+    #check(endpointIdentity(10,29,noField)==0);
+    #check(endpointIdentity(1,16,fieldAt)==0);
+    #check(endpointIdentity(2,16,fieldAt)==0);
+    #check(endpointIdentity(3,16,fieldAt)==0);
+    #check(endpointIdentity(4,16,fieldAt)==0);
+    #check(endpointIdentity(5,16,fieldAt)==65538);
+    #check(endpointIdentity(5,28,fieldAt)==0);
+    #check(endpointIdentity(10,16,fieldAt)==0);
+    #check(endpointIdentity(10,28,fieldAt)==4294901770);
+    #check(endpointIdentity(11,28,fieldAt)==0);
+    #check(endpointIdentity(12,28,fieldAt)==0);
+    #check(endpointIdentity(13,28,fieldAt)==0);
+}
 void streamPolicy(){
+    identityPolicy();
     #check(dialStream(1,0,noLookup,noName,forbidden,noDial)==-22);
     #check(dialStream(2,10,streamKey,noName,forbidden,noDial)==-9);
     #check(dialStream(1,10,streamKey,missingName,forbidden,noDial)==-4);
@@ -1781,7 +1826,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 66
+    assert len(definitions) >= 67
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "reaps", "stops", "works", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -1818,7 +1863,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -1874,11 +1919,11 @@ def checked_policy(folder, stream, tools):
                        (52, b"255"), (53, b"2147483647"), (54, b" 0\n"),
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
-                       (64, b"65536"), (65, b"4095")):
+                       (64, b"65536"), (65, b"4095"), (66, b"16777343")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -1961,7 +2006,7 @@ def checked_policy(folder, stream, tools):
     for i, group in ((45, b"isol"), (46, b"send"), (48, b"time"), (49, b"pack"), (50, b"peer"), (51, b"data"),
                      (52, b"emit"), (53, b"name"), (54, b"drop"),
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
-                     (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial")):
+                     (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),
