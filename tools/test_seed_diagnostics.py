@@ -842,6 +842,27 @@ def mixed_intrinsic_errors(compare):
         compare(base + f"void f(){{#check(fma({expr},A,0.0)==A);}}", "A")
     compare(base + "Option<i32> f(){f64 x=abs(A+abs(B)+Some(true)?);return Some(1);}", "A")
 
+    # A later malformed operand can hide an earlier disagreement with
+    # a destination or a typed peer. Keep the first scalar's exact span.
+    for body, site in (
+        ("void f(){f64 x=I*cast<f32>(I*A);}", "I"),
+        ("void f(){auto x=abs(-1)+(I+A);}", "I"),
+        ("void f(){auto x=A+fma(abs(0),B,(I+A));}", "B"),
+        ("void f(){f32 x=abs(abs((I+-0.0)-cast<f64>(1)));}", "I"),
+        ("void f(){f32 x=-(cast<i32>(A))+(A-B);}", "cast<i32>(A)"),
+        ("void f(){#check(A==fma(A,I,I)*(B-I));}", "I"),
+        ("void f(){#check(A==(fma(1,2,abs(-0.0))+B)*(A-cast<i32>(1)));}", "B"),
+        ("void f(){f64 x=cast<f64>(A+(1.0e50*I));}", "I"),
+        ("void f(){f64 x=(abs(-0)+A)*(B+I);}", "A"),
+        ("const bool F=false&&(A==((A+I)*fma(A,A,A)));", "I"),
+        ("const bool F=false&&(A==(A*fma(A,A,A)));", "fma(A,A,A)"),
+        ("const bool F=false&&(A==(I*abs(missing)));", "I"),
+    ):
+        compare(base + body, site)
+    compare(base + "const bool F=false&&(A==(I*abs(1+)));", ")", "E0100")
+    compare(base + "void f(){f32 x=(abs(0.0)+A)*cast<f32>(B+1.0);"
+            "i32 y=cast<i32>(f32_bits(abs(0.0)+A));}")
+
     # A cast's untyped integer input is checked before a mismatched
     # destination in a call, an array initializer or a comparison.
     for body in ("f32 g(f32 x){return x;}void f(){auto v=g((((cast<i32>(2147483648)/"

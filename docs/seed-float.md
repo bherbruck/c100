@@ -87,6 +87,13 @@ preserve NaN payloads. Unary minus toggles the sign bit, and `abs` clears
 it. Arithmetic NaNs have the canonical quiet encoding. Comparisons with
 a NaN are unordered. `finite` excludes NaNs and infinities.
 
+After bootstrap, run `python3 tools/test_seed_numeric_contexts.py` to compare
+the installed checker with the independent C99 implementation. This
+replays 275 nested call sites, 360 propagation cases and 620 expressions
+from a fixed seed. The two interpreters must also agree on the result
+or trap of every accepted program. The generator pins the mixed input
+digest and the number accepted in each group.
+
 ## Exact product contracts
 
 After bootstrapping, check the [product example](../examples/numerical/accuracy.c100)
