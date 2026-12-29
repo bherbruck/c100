@@ -759,6 +759,15 @@ buffer. A report of 32,768 bytes or more stops the session. The host
 provides the syscall, raw word and byte operations and a single callback
 to publish the lengths after the complete copy.
 
+The compiler-only `//+pull` block refills command input for live
+workers and editors. The host consumes buffered bytes directly after
+checking the cursor and buffer capacity. At the exact end, C100
+requests up to 4,088 bytes, retries `EINTR` and resets both words on
+EOF or a read failure. Each live scheduler shares its window with
+its parent. Editor input uses a private window. The second policy
+checks the byte value and destination index before staging the byte
+and publishing the new command length.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
