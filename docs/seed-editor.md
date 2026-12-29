@@ -277,6 +277,16 @@ errors in the body still take priority. A return with an unexpected
 value highlights the operand. Returning a void call is an error even
 when the containing function returns `void`.
 
+For a direct return or local initializer the expected type distinguishes
+a missing constructor context from the wrong alternative or a missing
+payload. A binding named `Some`, `Ok` or `Err` keeps normal call
+resolution. `view` and `view_mut` require a source and both bounds.
+Ordinary wrong argument counts take priority over an unknown operand.
+When the argument list contains a top-level cast, generic application
+or lambda, the expression parser handles the count to avoid treating
+a type or parameter comma as a separator. In such compound invalid
+expressions, an operand error can still be reported first.
+
 For a bad subscript on a scalar, syntax errors in the index take
 precedence. Otherwise the editor reports that the base requires an
 array or slice before trying to resolve an index name.
