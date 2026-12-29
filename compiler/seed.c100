@@ -819,12 +819,17 @@ i32 lex(i32 base) {
     if (first >= TOKEN_LIMIT) { fail(100, base, base); }
     i32 t = first;
     i32 k = scan(t, trivia(base));
+    i32 arrow=0;
     while (k != 0) {
+        if (k==45062) { arrow=1; }
         set(KIND, t, k);
         if (t >= TOKEN_LIMIT) { fail(100, start(t), finish(t)); }
         t = t + 1;
         k = scan(t, trivia(finish(t - 1)));
     }
+    // EOF has no arity. Remember arrows here so ordinary modules
+    // need no extra token walk, including across incremental edits.
+    set(ARITY,t,arrow);
     save(LEX_NEXT, t + 1);
     return first;
 }
@@ -15892,6 +15897,9 @@ bool liveRestoreSuffix(i32 prior,i32 old,i32 current,i32 delta) {
 // Begin at a complete token boundary, before any changed trivia.
 // If the verified suffix has no common boundary here, finish the scan.
 LiveWindow liveLexEdit(i32 prior,i32 prefix,i32 suffix,i32 delta) {
+    // A restored prefix or suffix may still contain any previous
+    // arrow. Removal of the last arrow costs one final syntax scan.
+    i32 arrow=liveOld(ARITY,prior);
     i32 t=liveLexPrefix(prior,prefix);
     i32 first=t;
     if (first==0) { first=1; }
@@ -15901,15 +15909,18 @@ LiveWindow liveLexEdit(i32 prior,i32 prefix,i32 suffix,i32 delta) {
         t=t+1;
         i32 k=scan(t,trivia(pos));
         if (k==0) {
+            set(ARITY,t,arrow);
             save(LEX_NEXT,t+1);
             return LiveWindow{first:first,stop:t};
         }
+        if (k==45062) { arrow=1; }
         set(KIND,t,k);
         if (t>=TOKEN_LIMIT) { fail(100,start(t),finish(t)); }
         pos=finish(t);
         if (pos>=suffix) {
             i32 old=liveSuffixToken(prior,pos-delta);
             if (liveRestoreSuffix(prior,old,t,delta)) {
+                set(ARITY,reg(LEX_NEXT)-1,arrow);
                 return LiveWindow{first:first,stop:t+2};
             }
             suffix=4194305;
@@ -32959,11 +32970,27 @@ void declarationPrefix() {
     }
 }
 
-// Before opening a dependency, verify a suspicious body against the
-// syntax grammar only. An effect flag may belong to a callback type.
-// Bound the walk to one declaration and discard speculative details
-// unless the offending token itself is a directive or misplaced pub.
-void bodyDirectives(i32 first,i32 limit) {
+// A callback result or slice element is a base type. An inline
+// signature, pointer or array suffix here can be ambiguous with a
+// lambda, whose result accepts a full type. Ask the enclosing grammar
+// which delimiter is due before treating fn_ref or async as a name.
+bool reviewCallbackResult(i32 t) {
+    i32 k=kind(t);
+    if (inlineTagSlot(t) || sliceKeyword(k) || k==MUT || k==OWN) { return true; }
+    if (!syntaxPrimitive(k) && !syntaxName(k)) { return false; }
+    t=t+1;
+    if (kind(t)==46 && syntaxName(kind(t+1))) { t=t+2; }
+    while (kind(t)==PURE || kind(t)==NOBLOCK || kind(t)==NOALLOC || kind(t)==TERMINATES) {
+        t=t+1;
+    }
+    return kind(t)==91 || kind(t)==42;
+}
+
+// Before opening a dependency, check a suspicious declaration against
+// the syntax grammar only. An effect flag may belong to a callback
+// type. A callback tail needs the complete enclosing grammar, including
+// the distinction between optional and required parameter names.
+void reviewDeclaration(i32 first,i32 limit,bool callback) {
     i32 cursor=at();
     i32 polling=reg(POLLING);
     i32 retry=reg(RETRY_SYNTAX);
@@ -32978,7 +33005,9 @@ void bodyDirectives(i32 first,i32 limit) {
     set(KIND,limit,saved);
     save(CURSOR,cursor); save(POLLING,polling);
     save(RETRY_SYNTAX,retry); save(DIAGNOSTIC_SITE,0);
-    if (site>0 && site<limit && (kind(site)==PUB || io_read(start(site))==35)) { reject(code,site); }
+    if (site>0 && site<limit && (callback || kind(site)==PUB || io_read(start(site))==35)) {
+        reject(code,site);
+    }
     if (site!=0 && sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_TOKEN,0); }
     if (site!=0 && editorDetails()) { set(CERT_STATE,EDITOR_TOKEN,0); }
 }
@@ -33011,12 +33040,17 @@ void checkModuleEnd(i32 m,i32 base) {
     i32 groups=0;
     bool initializer=false;
     bool review=false;
+    bool callback=false;
+    bool arrow=false;
+    bool anyArrow=false;
     while (t<eof) {
         i32 k=kind(t);
         if (opened==0) {
             if (t==head) {
                 initializer=k==CONST || (k==PUB && kind(t+1)==CONST);
                 review=false;
+                callback=false;
+                arrow=false;
                 if (!syntaxPrimitive(k) || kind(t+1)!=ID) {
                     save(CURSOR,t);
                     declarationPrefix();
@@ -33033,8 +33067,20 @@ void checkModuleEnd(i32 m,i32 base) {
             }
             if (k==40) { groups=groups+1; }
             if (k==41 && groups>0) { groups=groups-1; }
-            if (k==59 && groups==0) { head=t+1; }
+            if (k==59 && groups==0) {
+                if (callback) { reviewDeclaration(head,t+1,true); }
+                head=t+1;
+            }
         }
+        if (k==45062) {
+            arrow=true;
+            anyArrow=true;
+            if (reviewCallbackResult(t+1)) { callback=true; }
+        }
+        if (k==60 && sliceKeyword(kind(t-1)) && inlineTagSlot(t+1)) { callback=true; }
+        // A callback contract or a tagged result can precede an
+        // illegal array suffix. Keep the scan linear in source tokens.
+        if (arrow && k==91 && (kind(t-1)==41 || kind(t-1)==62)) { callback=true; }
         if (opened>0 && !review && k>=CHECK && (k==PUB || io_read(start(t))==35)) {
             i32 prev=kind(t-1);
             review=(k!=PROVE && k!=CHECK) || (prev!=123 && prev!=125 && prev!=59);
@@ -33048,7 +33094,10 @@ void checkModuleEnd(i32 m,i32 base) {
             if (opened==0) { invalidModuleEnd(t); }
             opened=opened-1;
             if (opened==0 && groups==0 && !initializer) {
-                if (review) { bodyDirectives(head,t+1); }
+                if (review || callback) {
+                    reviewDeclaration(head,t+1,callback);
+                    callback=false;
+                }
                 if (kind(t+1)!=59) { head=t+1; }
             }
         }
@@ -33061,6 +33110,7 @@ void checkModuleEnd(i32 m,i32 base) {
         }
         t=t+1;
     }
+    if (!anyArrow) { set(ARITY,eof,0); }
     // A complete declaration ends with a semicolon or closing brace.
     // An unfinished signature can have balanced braces. Diagnose it
     // against this EOF before an import can change the graph revision.
@@ -33081,7 +33131,9 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
     ModulePath self = moduleName();
     expect(59);
     i32 eof=reg(LEX_NEXT)-1;
-    if (peek()==IMPORT || kind(eof-1)==PUB || kind(eof-1)==123) { checkModuleEnd(m,base); }
+    if (io_get(ARITY,eof)==1 || peek()==IMPORT || kind(eof-1)==PUB || kind(eof-1)==123) {
+        checkModuleEnd(m,base);
+    }
     if (depth == 0 && self.first != self.last && word(self.first, /* std */ 115116100, 0) == 1) {
         i32 status = loadPath(self, true);
         if (status < 0) { diagnosticPath(self); fail(-status, 0, 0); }

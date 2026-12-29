@@ -513,6 +513,8 @@ def installed_diagnostics(driver, project):
             "struct Item{i32 x;};async bool f(Item x){return f(x)==x;}i32 main(){return 0;}",
             "async Result<i32,u64> f(){return Err(f()+1);}i32 main(){return 0;}",
             "i32 main(){u64 x=1+true;return 0;}",
+            "void f(fn(i32)->async fn(i32)->i32 x){}i32 main(){return 0;}",
+            "type A=fn(i32)->fn_ref(i32)->i32;i32 main(){return 0;}",
             "async i32 f(){return await read_byte()?;}i32 main(){return 0;}",
             "async i32 f(){return await 42;}i32 main(){return 0;}",
             "i32 main(){(free)();return 0;}",
