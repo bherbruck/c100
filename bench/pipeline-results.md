@@ -1,5 +1,7 @@
 # Installed O2 benchmarks for the six integer workloads
 
+See the [0.175 and 0.176 rerun](pipeline-0.176.md) for the regression check after the floating-point changes.
+
 **Full LLVM O2 brought all 18 medians within 1.39× of optimized C17**
 on this host, by both thread CPU time and elapsed time. Codegen alone
 met the 2× goal in 12 cases. Sieve and insertion sort missed it in
