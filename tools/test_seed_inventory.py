@@ -1314,12 +1314,12 @@ def library_inventory(folder, cli, zero):
         assert proc.returncode==0,(compiler,proc.stderr[:200],proc.stdout[:300])
         d=json.loads(proc.stdout)
         assert d["ok"] and d["strict"] and not d["timeout"]
-        assert d["proved"]==len(d["obligations"])==1916
+        assert d["proved"]==len(d["obligations"])==1919
         for helper, count in (("continuation", 2), ("ascii_end", 10), ("punctuation", 1)):
             assert sum(o["function"]==helper for o in d["obligations"])==count
         assert sum(o["function"]=="with_connection" for o in d["obligations"])==8
         assert sum(o["function"]=="with_datagrams" for o in d["obligations"])==6
-        for helper, count in (("file_key", 2), ("read_file", 2), ("fill", 6),
+        for helper, count in (("serve", 3), ("next_peer", 1), ("file_key", 2), ("read_file", 2), ("fill", 6),
                               ("tls_budget", 3), ("tls_read_exact", 8), ("tls_write_all", 8),
                               ("tls_step", 1), ("tls_pair_wait", 4)):
             assert sum(o["module"]=="std.net" and o["function"]==helper for o in d["obligations"])==count

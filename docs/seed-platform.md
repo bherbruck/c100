@@ -313,6 +313,43 @@ keys in reverse order. It preserves the first failure, including a
 cleanup failure when the exchange succeeded. A trap terminates the
 program without resuming C100 callbacks. Linux reclaims open descriptors.
 
+### Serving a bounded batch
+
+Use `net.serve(server, listener, limit, budget)` to accept clients
+independently of the connector. The application retains the listener.
+The library accepts at most `limit` peers, one at a time. The caller
+can resume with another batch after handling a timeout or cancellation.
+
+```c100
+auto server=net.Server{clock:linux_clock,wait:linux_wait,accept:linux_accept,
+                       close:linux_close,handle:respond};
+auto batch=net.serve(server,listener,2,net.deadline_with(linux_clock,2000,timer));
+```
+
+The handler has signature `i64 respond(i64 peer, i64 until, i64 timer)`.
+It borrows the peer until return. For transfers, reconstruct
+`net.Budget{until:until,timer:timer}` using these arguments. The library
+cannot preempt a synchronous handler. The deadline covers the whole
+batch, including retries after interrupted or temporarily unavailable
+accepts. A zero limit performs no I/O. A nonpositive listener returns
+`-9` and a negative deadline propagates the original error.
+
+`net.Served.count` counts handlers and closes that both succeeded.
+`error` is zero on completion. The first failed wait, accept, handler
+or close stops the loop. Each acquired peer receives one close on
+ordinary return, even after a handler error. A handler error takes
+precedence over a close error. Zero keys, a repeated listener key or
+positive completion statuses give `-5`. Drivers must supply fresh
+keys and handlers must leave closure to the loop. The listener grants
+no peer authentication. The Linux adapter still binds only to loopback.
+
+The [platform test](../tools/test_seed_platform.py) queues two clients,
+cancels an empty wait, reuses the listener and checks a partial batch
+when a client sends EOF before its first byte. It injects `EINTR` and
+`EAGAIN` on the second accept and checks descriptor lifetimes on both
+address families. The [scripted tests](../examples/partial.c100)
+cover descriptor exhaustion, invalid keys, timeout and cleanup errors.
+
 ### Matching the accepted stream
 
 In the plaintext and TLS profiles, declare the following operation.
