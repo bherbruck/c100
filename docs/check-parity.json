@@ -46,11 +46,11 @@
   },
   "bindings": {
     "accuracyNames": 10,
-    "api": 5449,
+    "api": 5493,
     "arenaNames": 44,
-    "calls": 48021,
-    "modules": 963,
-    "symbols": 162883,
+    "calls": 48571,
+    "modules": 973,
+    "symbols": 164970,
     "taskEvents": 304,
     "templateNames": 110,
     "templates": 110
@@ -59,10 +59,10 @@
     "callers": 12,
     "inputs": 3
   },
-  "corpusSHA256": "8d3922864e119febbba0a32d0a55c5da88773027d05aade574028d07a8fae387",
+  "corpusSHA256": "c27160f0d9be4f574d39e5c627679e416a9313a3354cb13c13728d281a7a5b9e",
   "counts": {
-    "accepted": 963,
-    "rejected": 172
+    "accepted": 973,
+    "rejected": 174
   },
   "gaps": [],
   "groups": {
@@ -76,8 +76,8 @@
       "accepted": 32
     },
     "literal": {
-      "accepted": 883,
-      "rejected": 165
+      "accepted": 893,
+      "rejected": 167
     },
     "test": {
       "accepted": 22,
@@ -87,30 +87,30 @@
       "accepted": 19
     }
   },
-  "inputs": 1135,
+  "inputs": 1147,
   "installedCLI": true,
   "libraryLLVM": {
     "explicitAdapter": 6,
-    "verified": 521
+    "verified": 528
   },
   "llvm": {
     "explicitAdapter": 15,
-    "verified": 421
+    "verified": 424
   },
   "messageDifferences": [],
   "nativeO0": {
-    "matchedResult": 352,
-    "matchedTrap": 68,
+    "matchedResult": 353,
+    "matchedTrap": 70,
     "unboundedLoopExcluded": 1
   },
   "nativeO2": {
-    "matchedResult": 352,
-    "matchedTrap": 68,
+    "matchedResult": 353,
+    "matchedTrap": 70,
     "unboundedLoopExcluded": 1
   },
   "primaryMessages": {
     "E0001": 2,
-    "E0100": 70,
+    "E0100": 72,
     "E0301": 30,
     "E0302": 1,
     "E0400": 25,
@@ -122,14 +122,14 @@
   },
   "schema": 1,
   "tokens": {
-    "accepted": 1133,
+    "accepted": 1145,
     "rejected": 2,
-    "spans": 761367
+    "spans": 770891
   },
   "vm": {
     "infiniteLoopDirectOnly": 1,
-    "matchedResult": 351,
+    "matchedResult": 352,
     "matchedResultWithExplicitFuel": 1,
-    "matchedTrap": 68
+    "matchedTrap": 70
   }
 }
