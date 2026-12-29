@@ -1265,6 +1265,35 @@ typedef slots and the order and meaning of generated C. The
 [array regression](../tools/test_seed_arrays.py) forces two names
 and a matrix wrapper into the same bucket.
 
+Five alternating pairs on Linux x86-64 measured a 5.52× median
+within-pair CPU speedup for this cold bootstrap step. Every run
+emitted 5,497,563 identical bytes of C with SHA-256
+`87a55ad4cabff9ebb43c3ad9096d1c15d54c139c37f032cdebcd80f75ad77fac`.
+Both stage 1 executables were 7,541,760 bytes. The host was running
+other builds, so wall time includes substantial contention.
+
+| Pair | First | CPU seconds, before → after | Wall seconds, before → after |
+| ---: | --- | ---: | ---: |
+| 1 | Before | 31.538 → 5.634 | 119.960 → 16.658 |
+| 2 | After | 30.911 → 5.899 | 86.449 → 16.845 |
+| 3 | Before | 19.923 → 3.606 | 67.748 → 12.371 |
+| 4 | After | 32.159 → 3.604 | 115.657 → 11.769 |
+| 5 | Before | 18.427 → 3.416 | 50.697 → 11.363 |
+
+To repeat, use the 0.157 stage-zero binary and host objects with Clang
+19.1.7. In a checkout at `14e1d7da`, build both with the same `--opt 2`
+flags. Alternate command order for the following four pairs. Sum user
+and system CPU per command and check all outputs against the first.
+
+```sh
+git show f69f176d:compiler/seed.c100 >build/before.c100
+build/c100 build build/before.c100 --host bootstrap/host.c --opt 2 -o build/old
+build/c100 build compiler/seed.c100 --host bootstrap/host.c --opt 2 -o build/fast
+time build/old emit-c build/before.c100 --host bootstrap/host.c >build/reference.c
+time build/fast emit-c build/before.c100 --host bootstrap/host.c >build/indexed.c
+cmp build/reference.c build/indexed.c
+```
+
 ## Host boundary
 
 The [host bridge](../bootstrap/host.c) supplies checked buffer indices, source bytes, output, process arguments and Clang invocation through the [host ABI](../docs/ffi.md). Its i32 functions replace matching stubs only for an explicit host build. Stages 1–3 require the exact path bootstrap/host.c and literal-return stubs. Ordinary builds never substitute host implementations. Avoid enabling host mode for untrusted inputs.
