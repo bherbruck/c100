@@ -216,8 +216,8 @@ def distribution(folder, install, archive, env):
     real = shutil.which("ln")
     link.symlink_to(real)
 
-    def dist(*args, status=2):
-        p = subprocess.run([cli, "dist", *args], env=env, cwd=folder,
+    def dist(*args, status=2, **overrides):
+        p = subprocess.run([cli, "dist", *args], env={**env, **overrides}, cwd=folder,
                            capture_output=True, timeout=300)
         assert p.returncode == status, (args, p)
         if status:
@@ -236,7 +236,9 @@ def distribution(folder, install, archive, env):
     # decoy bootstrap programs. No output or fallback is allowed.
     dist("--from", source, "-o", target)
     assert not target.exists() and not (source / "called").exists()
-    dist("-o", target.name, status=0)
+    trace, check_codegen = codegen_trace(folder, env["C100_LLC"])
+    dist("-o", target.name, status=0, **trace)
+    check_codegen()
     saved = target.read_bytes()
     assert gzip.decompress(saved) == archive.read_bytes()
     dist("-o", target)
@@ -349,6 +351,32 @@ def installed_ci(folder, install, env):
     for name in (b"channels", b"clock"):
         assert b"/examples/" + name + b".c100 --async example" in p.stderr, p.stderr[-500:]
     print("Installed CI passed lock, examples, trials, replay, O0, O2, tasks, core targets and self-verification")
+
+
+def codegen_trace(folder, llc):
+    # Observe the actual backend calls without changing their inputs.
+    trace = folder / "code generation"
+    wrapper = folder / "llc"
+    wrapper.write_text(r"""#!/bin/sh
+set -eu
+if [ "$#" = 5 ] && [ "$1" = -filetype=obj ] && [ "$3" = -o ]; then
+    case "$4" in
+        /proc/self/fd/9/rebuild/*.o) printf '%s %s\n' "${4##*/}" "$2" >> "$LLC_TRACE" ;;
+    esac
+fi
+exec "$REAL_LLC" "$@"
+""")
+    wrapper.chmod(0o700)
+
+    def check():
+        calls = [row.split() for row in trace.read_text().splitlines()]
+        assert [name for name, _ in calls if name.startswith("stage")] == [
+            "stage1.o", "stage2.o", "stage3.o"], calls
+        assert all(level == ("-O=0" if name == "stage1.o" else "-O=2")
+                   for name, level in calls), calls
+        trace.unlink()
+
+    return dict(C100_LLC=str(wrapper), REAL_LLC=llc, LLC_TRACE=str(trace)), check
 
 
 def exercise(folder, archive):
@@ -483,7 +511,9 @@ esac
     stale.write_bytes(stale.read_bytes() + b"stale")
     assert b"installed executable mismatch bin/c100-lsp" in rebuild("--verify")
     log.write_text("")
-    rebuild("-o", dest.name, status=0, ALTER="stage1", **linker)
+    trace, check_codegen = codegen_trace(folder, env["C100_LLC"])
+    rebuild("-o", dest.name, status=0, ALTER="stage1", **linker, **trace)
+    check_codegen()
     assert stale.read_bytes().endswith(b"stale")
     linked = log.read_text().splitlines()
     assert linked[:4] == ["stage1", "stage2", "compare-pack", "stage3"], linked
@@ -512,7 +542,8 @@ exit 1
         reason = rebuild("--opt", "2", "-o", full, source=dest, C100_OPT=str(broken), REAL=opt)
         assert b"compiler optimization failed" in reason and not full.exists()
         assert inventory(dest) == original
-        rebuild("--opt", "2", "-o", full, source=dest, status=0, C100_OPT=opt)
+        rebuild("--opt", "2", "-o", full, source=dest, status=0, C100_OPT=opt, **trace)
+        check_codegen()
         optimized = inventory(full)
         changed = {file for file in original if original[file] != optimized.get(file)}
         assert optimized.keys() == original.keys() and changed == {Path("bin/c100-ir")}, changed

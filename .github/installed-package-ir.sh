@@ -324,7 +324,9 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             backends++
             module=$12
             if (!sub(/[.]o$/, "", module) || assembled[module]++) reject()
-            if (NF!=15 || $4!=$2 || $6!="-filetype=obj" || $8!="-O=2" || $10!="-o" ||
+            # Only the disposable first stage of a three-stage rebuild uses O0.
+            level=(self && module=="/proc/self/fd/9/rebuild/stage1" ? "-O=0" : "-O=2")
+            if (NF!=15 || $4!=$2 || $6!="-filetype=obj" || $8!=level || $10!="-o" ||
                 !(allowed(module) || (self && module ~ /^\/proc\/self\/fd\/9\/rebuild\/catalog-stage[23]$/)) ||
                 $14!="-") reject()
             next
@@ -464,7 +466,8 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         for (path in linked) if (!assembled[path]) bad=1
         if (trials!=2 || ieee!=2 || proofReads!=2) bad=1
         if (planChecks!=(self ? 3 : 2) || publicationPlans!=4 || fixtures!=26 || verdicts!=28 || suite!=26) bad=1
-        if (self && (commands!=1 || plans!=1 || one!=1 || two!=7 || regenerated!=1)) bad=1
+        if (self && (commands!=1 || plans!=1 || one!=1 || two!=7 || regenerated!=1 ||
+                     !linked["/proc/self/fd/9/rebuild/stage1"])) bad=1
         if (self) for (stage=2;stage<=3;stage++) {
             if (replay[stage,"--test-interpret"]!=26 || replay[stage,"--test-print-result"]!=26 ||
                 replay[stage,"--inventory-strict-locked"]!=1 || replay[stage,"--project-locked-emit-llvm"]!=1 ||

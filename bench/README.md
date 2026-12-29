@@ -55,6 +55,9 @@ for the installed VM and C99 interpreter on the same lexer change.
 
 The [compiler edit phase measurements](scan-reuse.md) separate verification, semantic checking and other work using a real seed change.
 
+The [temporary compiler comparison](stage1.md) includes stage 1 code
+generation and the cost of using that compiler to emit stage 2 IR.
+
 For native execution costs see the [small-copy benchmarks](kernel-results.md), [paired combined and split workloads](combined.md) and [transform staging](staging.md).
 
 Generate 100, 1,000 and 10,000 function modules with a fixed seed. Include a long call chain, broad fan-out and disconnected groups. Measure cold process start separately from warm daemon requests. After 20 warm-ups collect 200 samples per edit class. Report median, p95, peak RSS, reused queries, rechecked functions, emitted bytes, target, CPU, flags and tool versions.
