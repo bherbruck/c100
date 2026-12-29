@@ -479,10 +479,20 @@ def verify_emission(zero, stream, opt, source, data, origin, flags=(), cli=None,
     return "verified"
 
 
+def timed_case(origin, digest, argv, **kwargs):
+    """Keep the fixture identity when a temporary input path disappears."""
+    try:
+        return subprocess.run(argv, **kwargs)
+    except subprocess.TimeoutExpired as error:
+        raise AssertionError(
+            f"Parity timeout after {error.timeout}s for {origin} (sha256 {digest}) "
+            f"running {error.cmd!r}") from error
+
+
 def compare_vm(zero, stream, source, data, origin, digest, cli=None, flags=()):
     """Run only verified, synchronous modules requiring no foreign adapter."""
     def execute(argv, stdin):
-        result = subprocess.run(argv, input=stdin, env={"PATH": "", "LC_ALL": "C"},
+        result = timed_case(origin, digest, argv, input=stdin, env={"PATH": "", "LC_ALL": "C"},
                                 capture_output=True, timeout=30)
         return result.returncode, result.stdout, result.stderr
 
@@ -520,7 +530,7 @@ def compare_vm(zero, stream, source, data, origin, digest, cli=None, flags=()):
 def compare_tasks(zero, stream, cli, opt, source, data, origin, digest, native, tasks, names, graph=()):
     """Exercise zero-argument task entries on an empty input script."""
     def invoke(*args, stdin=b""):
-        return subprocess.run(args, input=stdin, env={"PATH": "", "LC_ALL": "C"},
+        return timed_case(case, digest, args, input=stdin, env={"PATH": "", "LC_ALL": "C"},
                               capture_output=True, timeout=30)
 
     for name in names:
@@ -596,14 +606,20 @@ def compare_native(cli, opt, source, origin, reference, level, flags=(), bound=F
     # The compiler itself has several MiB of source. Give LLVM time to
     # optimize that one program. Execution keeps the ordinary deadline.
     build_timeout = 600 if origin == "compiler/seed.c100" else 30
-    compiled = subprocess.run([cli, "build", source, *flags, "--print-result", "--opt", level, "-o", exe],
-                              input=b"", env=dict(os.environ, C100_OPT=str(opt), LC_ALL="C"),
-                              capture_output=True, timeout=build_timeout)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    compiled = timed_case(
+        f"{origin} O{level} build", digest,
+        [cli, "build", source, *flags, "--print-result", "--opt", level, "-o", exe],
+        input=b"", env=dict(os.environ, C100_OPT=str(opt), LC_ALL="C"),
+        capture_output=True, timeout=build_timeout)
     assert compiled.returncode == 0 and exe.is_file(), (origin, level, compiled.stderr[:500])
-    native = subprocess.run([exe], input=b"", preexec_fn=bound_task_mappings if bound else None,
-                            env={"PATH": "", "LC_ALL": "C"},
-                            capture_output=True, timeout=30)
-    exe.unlink()
+    try:
+        native = timed_case(
+            f"{origin} O{level} run", digest, [exe], input=b"",
+            preexec_fn=bound_task_mappings if bound else None,
+            env={"PATH": "", "LC_ALL": "C"}, capture_output=True, timeout=30)
+    finally:
+        exe.unlink()
     observed = native.returncode, native.stdout, native.stderr
     assert observed == reference, (origin, level, reference, observed)
     return "matchedTrap" if native.returncode else "matchedResult"
