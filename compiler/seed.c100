@@ -2990,11 +2990,20 @@ const i32 LOAN_EXITS = LOAN_SITES + TEMP_SLOTS;
 const i32 LOAN_ROWS = LOAN_EXITS + 129;
 const i32 LOAN_ROW = 1 + TEMP_SLOTS + 128;
 
+// These three arrays follow the branch snapshots (end 413059).
+// They track reads across sibling arms, so branch restores leave them
+// intact. The exclusive end is 416131, still below TOKEN_CELLS.
+const i32 LOAN_READ = LOAN_ROWS + LOAN_ROW * 129;
+const i32 LOAN_RESTART = LOAN_READ + TEMP_SLOTS;
+const i32 LOAN_TRIGGER = LOAN_RESTART + TEMP_SLOTS;
+
 void rememberLoan(i32 local) {
     i32 n = reg(LOAN_COUNT);
     if (n < TEMP_SLOTS) {
         save(LOAN_NAMES + n, local);
         save(LOAN_SITES + n, 0);
+        save(LOAN_READ + n, 0);
+        save(LOAN_RESTART + n, 0);
         save(LOAN_COUNT, n + 1);
     }
 }
@@ -3010,7 +3019,11 @@ i32 loanSlot(i32 local) {
 
 void readLoan(i32 local) {
     i32 pending = loanSlot(local);
-    if (pending != 0 && reg(pending) != 0) { reject(500, reg(pending)); }
+    if (pending == 0) { return; }
+    if (reg(pending) != 0) { reject(500, reg(pending)); }
+    i32 index = pending - LOAN_SITES;
+    if (reg(LOAN_RESTART + index) != 0) { reject(500, reg(LOAN_TRIGGER + index)); }
+    if (reg(LOOP_TOKEN) != 0) { save(LOAN_READ + index, at() - 1); }
 }
 
 // A later occurrence may be in an unreachable sibling. Keep checking
@@ -3027,16 +3040,39 @@ void checkLoanPath(i32 local, i32 node, i32 from, i32 pending) {
         if (pending == 0 || last < at()) { reject(500, node); return; }
         if (reg(pending) == 0) { save(pending, node); }
     }
+    // An earlier read in the loop can recur. A later occurrence
+    // might be outside this loop altogether, on a disjoint path.
     i32 loop = reg(LOOP_TOKEN);
     while (loop > local) {
-        if (last >= loop && io_get(SYMBOL, loop) == 0) { set(SYMBOL, loop, node); }
+        if (last >= loop && io_get(SYMBOL, loop) == 0 &&
+            (pending == 0 || last < at() || reg(LOAN_READ + pending - LOAN_SITES) >= loop)) {
+            set(SYMBOL, loop, node);
+        }
         loop = io_get(LINK, loop);
     }
 }
 
-void checkLoanBackedge(i32 loop) {
+// A continue can revisit a read in a sibling arm that has not been
+// parsed yet. Carry its conflict until the end of this loop. The
+// outermost such continue covers every nested read. Normal exits
+// still merge pending sites into the path after the loop.
+void loopLoans(i32 loop, bool repeat, bool closing) {
     i32 node = io_get(SYMBOL, loop);
-    if (node != 0) { reject(500, node); }
+    if (repeat && node != 0) { reject(500, node); }
+    i32 i = reg(LOAN_COUNT);
+    while (i > 0) {
+        i = i - 1;
+        i32 target = reg(LOAN_RESTART + i);
+        if (closing && target == loop) { save(LOAN_RESTART + i, 0); }
+        i32 site = reg(LOAN_SITES + i);
+        if (repeat && site != 0 && reg(LOAN_NAMES + i) < loop) {
+            if (reg(LOAN_READ + i) >= loop) { reject(500, site); }
+            if (!closing && target == 0) {
+                save(LOAN_RESTART + i, loop);
+                save(LOAN_TRIGGER + i, site);
+            }
+        }
+    }
 }
 
 // Conversions occupy bank zero below 262144. Use one row per parser
@@ -9361,7 +9397,7 @@ i32 loopStatement(i32 t) {
         ivSet(IV_LOOP,outerClauses);
         ivNote(-2,t,test,0);
     }
-    if (ignored == 0) { checkLoanBackedge(t); }
+    loopLoans(t, ignored == 0, true);
     restoreLoans(outerToken, exits, ignored == 0);
     set(LINK, t, 0);
     set(SYMBOL, t, 0);
@@ -9474,7 +9510,7 @@ i32 statement() {
             if (k == BREAK) { save(LOOP_HEADER, -1); }
             else { backedge(); }
         }
-        if (k == CONTINUE) { checkLoanBackedge(reg(LOOP_TOKEN)); }
+        if (k == CONTINUE) { loopLoans(reg(LOOP_TOKEN), true, false); }
         saveLoans(io_get(LINK, reg(LOOP_TOKEN)), exitLoans(), true);
         if (inventoryMode() && k==CONTINUE) { ivRepeat(t); }
         if (inventoryMode() && k==BREAK) { set(VM_OP,reg(LOOP_TOKEN),-1); }

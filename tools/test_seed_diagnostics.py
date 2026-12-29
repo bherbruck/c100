@@ -791,6 +791,52 @@ def loop_ownership(cli, zero):
         assert run(zero, "run", src, "--async", "answer", "--input-hex", "2a",
                    "--print-result") == run(cli, "eval", src, "answer", "--input-hex", "2a") == b"42\n"
 
+        # A read in a sibling after the loop is unreachable from a
+        # backedge in the returning arm. A sibling *inside* the loop
+        # can run next time, independent of source order.
+        for access, conflict in (("*p", "x=3;"), ("*p", "await yield_now();"),
+                                 ("g()", "await yield_now();")):
+            prefix = "async i32 task(bool b){i32 x=1;auto p=&x;"
+            if access == "g()":
+                prefix += "auto f=fn[p]()->i32{return *p;};auto g=f;"
+            read_arm = "return " + access + ";"
+            for edge in ("", "continue;", "break;", "return 0;"):
+                body = conflict + edge
+                inner = "while(b){" + body + "}"
+                check(prefix + "if(b){" + inner + "return 0;}" + read_arm + "}")
+                check(prefix + inner + read_arm + "}", reject=edge != "return 0;")
+                for left, right in ((body, read_arm), (read_arm, body)):
+                    fork = "if(b){" + left + "}else{" + right + "}"
+                    check(prefix + "while(b){" + fork + "}return 1;}",
+                          reject=edge in ("", "continue;"))
+                # An inner continue ends at the inner loop. The outer
+                # backedge can still revisit its own sibling's read.
+                outer = prefix + "while(b){if(b){" + inner
+                check(outer + "return 0;}" + read_arm + "}return 1;}")
+                check(outer + "continue;}" + read_arm + "}return 1;}", reject=edge != "return 0;")
+        src.write_text("""module guard;
+async i32 choose(bool work) {
+    i32 x=41;
+    auto p=&x;
+    if(work) {
+        i32 n=2;
+        while(n>0) {
+            await yield_now();
+            n=n-1;
+            continue;
+        }
+        return 1;
+    }
+    return *p;
+}
+async i32 answer(){
+    auto a=await choose(true);
+    return a+await choose(false);
+}
+""")
+        assert run(zero, "run", src, "--async", "answer", "--print-result") == run(
+            cli, "eval", src, "answer") == b"42\n"
+
         # Both branches of a loop are checked, even for while(true).
         # A return leaking the handle on the false edge can be visited
         # before the jump reaches its incompatible join. A read in the
