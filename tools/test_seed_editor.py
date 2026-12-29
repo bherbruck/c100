@@ -467,7 +467,7 @@ def specialized_types(exe, stream, folder, level, tools):
         header + issue + b"Tvoid slice\n", header + issue + b"Tslice u8\n",
         header + issue + b"Ti32 array\n", header + issue + b"Tusize array!\n",
         header + issue + b"Tvoid void\n", header + issue + b"Tvoidx bool\n",
-        header + issue + b"Ti32 void!\n", header + issue + b"R102\n", header + issue + b"R034\n",
+        header + issue + b"Ti32 void!\n", header + issue + b"R999\n", header + issue + b"R034\n",
         header + b"E0401 at [120,124)\nR2\n", header + b"E0401 at [120,124)\nR01\n",
         b"E0301 at [0,0)\nR1\n", b"E0301 at [0,1)\nR1\n",
         header + b"E0301 at [100,100)\nR1\n",
