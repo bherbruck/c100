@@ -213,6 +213,8 @@
 - bench/seed-llvm.md
 - bench/seed-results.md
 - bench/seed.py
+- bench/shifts.json
+- bench/shifts.md
 - bench/short.md
 - bench/staging-combined.json
 - bench/staging-combined.md
