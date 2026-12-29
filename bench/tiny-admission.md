@@ -1,6 +1,6 @@
 # Experiment with admission checks for tiny matrix calls
 
-**Keep the current compiler.** The [experimental policy](tiny-admission.patch)
+**Keep the current compiler.** The [experimental policy](#experimental-patch)
 saved about one nanosecond on the smallest matrix calls. It also slowed
 two 100,000-byte sums by several microseconds in both runs. The empty
 matrix still took over 3.5× the time of optimized C. The patch is for
@@ -113,7 +113,8 @@ study=build/tiny-admission
 mkdir -p "$study/tools"
 git show ed2ee4c:compiler/seed.c100 >"$study/before.c100"
 git show ed2ee4c:tools/pack-ir.c100 >"$study/tools/pack-ir.c100"
-git apply --directory="$study" bench/tiny-admission.patch
+awk '/^~~~diff$/{copy=1;next} /^~~~$/{copy=0} copy' bench/tiny-admission.md >"$study/admission.patch"
+git apply --directory="$study" "$study/admission.patch"
 compile_study_tool() {
     "$1" --compiler <"$2" >"$study/seed.ll"
     llc -filetype=obj -O="$3" -o "$study/seed.o" - <"$study/seed.ll"
@@ -144,3 +145,61 @@ do
         --json "$study/controls-$rounds.json"
 done
 ```
+
+## Experimental patch
+
+~~~diff
+diff --git a/tools/pack-ir.c100 b/tools/pack-ir.c100
+index 8eba2d4..2225309 100644
+--- a/tools/pack-ir.c100
++++ b/tools/pack-ir.c100
+@@ -889,3 +889,2 @@ isize startEndpoint(usize kind,usize address,usize width,OpenEndpoint create,
+     usize room=cells-n;
+-    if (m>=room) { return 0; }
+     usize bytes=cells*8;
+@@ -893,4 +892,8 @@ isize startEndpoint(usize kind,usize address,usize width,OpenEndpoint create,
+     if (scratch==0 || scratch%8!=0 || scratch>maximum-bytes) { return 0; }
++    // Reuse each checked upper limit in the endpoint calculation.
++    // Under p <= maximum-width, maximum-(maximum-width-p) equals
++    // p+width. Both subtractions fit. LLVM can combine the explicit
++    // check and checked arithmetic without assuming a valid pointer.
++    usize areaEnd=maximum-(maximum-bytes-scratch);
+     if (resultPtr==0 || resultPtr%4!=0 || resultPtr>maximum-4) { return 0; }
+-    usize areaEnd=scratch+bytes;
+     usize resultEnd=resultPtr+4;
+@@ -901,3 +904,3 @@ isize startEndpoint(usize kind,usize address,usize width,OpenEndpoint create,
+         if (src==0 || src>maximum-n) { return 0; }
+-        srcEnd=src+n;
++        srcEnd=maximum-(maximum-n-src);
+         if (src<areaEnd && scratch<srcEnd) { return 0; }
+@@ -905,5 +908,8 @@ isize startEndpoint(usize kind,usize address,usize width,OpenEndpoint create,
+     }
++    // The destination needs no address check or scratch when empty.
+     if (m!=0) {
++        if (m>=room) { return 0; }
++        room=room-m;
+         if (dst==0 || dst>maximum-m) { return 0; }
+-        usize dstEnd=dst+m;
++        usize dstEnd=maximum-(maximum-m-dst);
+         if (dst<areaEnd && scratch<dstEnd) { return 0; }
+@@ -912,3 +918,3 @@ isize startEndpoint(usize kind,usize address,usize width,OpenEndpoint create,
+     }
+-    return room-m;
++    return room;
+ }
+@@ -1851,3 +1857,3 @@ i32 exportGuard(i32 branch,i32 label,i32 call,i32 index,i32 policyIndex) {
+     const i32[10] codes=[11,1,1,1,2,1,1,1,1,9];
+-    const i32[14] admission=[11,1,1,2,1,2,1,1,1,1,1,1,1,1];
++    const i32[20] admission=[11,1,1,2,1,1,1,1,2,1,1,1,1,1,1,1,1,1,1,1];
+     const i32[27] diagnostic=[11,6,6,1,6,2,1,9,2,1,1,6,1,6,1,6,1,6,1,6,1,6,1,1,6,6,1];
+@@ -1857,3 +1863,3 @@ i32 exportGuard(i32 branch,i32 label,i32 call,i32 index,i32 policyIndex) {
+         if (policyIndex==44) {
+-            if (index>=14 || policyNumber(p)!=admission[cast<usize>(index)]) { return 0; }
++            if (index>=20 || policyNumber(p)!=admission[cast<usize>(index)]) { return 0; }
+         } else {
+@@ -2053,3 +2059,3 @@ i32 policyBytes(i32 p,i32 policy) {
+         if (index==37 && (guards!=2 || calls!=6)) { return -1; }
+-        if (index==44 && guards!=14) { return -1; }
++        if (index==44 && guards!=20) { return -1; }
+         if (index==47 && guards!=27) { return -1; }
+~~~

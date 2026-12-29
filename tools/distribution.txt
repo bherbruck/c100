@@ -245,7 +245,6 @@
 - bench/text.rs
 - bench/tiny-admission.json
 - bench/tiny-admission.md
-- bench/tiny-admission.patch
 - bench/tool-rechecks.json
 - bench/tool-sessions.md
 - bench/tool_sessions.py
