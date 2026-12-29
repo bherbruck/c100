@@ -67,6 +67,7 @@ $name/examples/modules.lock
 $name/examples/network/datagrams.c100
 $name/examples/network/frames.c100
 $name/examples/network/loopback.c100
+$name/examples/network/peer.c100
 $name/examples/network/resolver.c100
 $name/examples/network/secure.c100
 $name/examples/packet.c100
@@ -102,7 +103,7 @@ EOF
 cmp "$root/names" "$root/expected"
 tar -C "$root" -xf "$archive"
 install=$root/$name
-for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/parallel/batch.c100 examples/parallel/try_map.c100 std/*.c100 tests/cases/*.c100 tests/manifest.json tools/direct.c100 tools/editor.c100 tools/format.c100 tools/gzip.c100 tools/ieee.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100 tools/rounding.c100; do
+for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/peer.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/parallel/batch.c100 examples/parallel/try_map.c100 std/*.c100 tests/cases/*.c100 tests/manifest.json tools/direct.c100 tools/editor.c100 tools/format.c100 tools/gzip.c100 tools/ieee.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100 tools/rounding.c100; do
     cmp "$path" "$install/$path"
 done
 # Check all shipped standalone samples, including those referenced only by
@@ -332,7 +333,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v manifest="$root/expected" 
             if (path ~ /[.]c100$/) sources++
             if (path ~ /^[^/]+\/examples\/.*[.]c100$/) examples++
         }
-        if (!count || !sources || examples<=4) exit 1
+        if (!count || !sources || examples<=5) exit 1
     }
     # Compare each lock profile with the corresponding LLVM reads.
     # One extra ordinary lowering must see the entire standard catalog.
@@ -574,8 +575,8 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v manifest="$root/expected" 
                 replay[stage,"--test-interpret"]!=26 || replay[stage,"--test-print-result"]!=26 ||
                 replay[stage,"--inventory-strict-locked"]!=1 || completeCatalog[stage]!=1 ||
                 !assembled["/proc/self/fd/9/rebuild/catalog-stage" stage]) bad=1
-            if (!sameInputs(stage,"--lock-project","--project-locked-emit-llvm",examples-4,0,55,1) ||
-                !sameInputs(stage,"--linux-loopback-lock","--linux-loopback-project-locked",3,2,4,0) ||
+            if (!sameInputs(stage,"--lock-project","--project-locked-emit-llvm",examples-5,0,55,1) ||
+                !sameInputs(stage,"--linux-loopback-lock","--linux-loopback-project-locked",4,2,5,0) ||
                 !sameInputs(stage,"--linux-loopback-tls-lock","--linux-loopback-tls-project-locked",1,1,1,0)) bad=1
             for (path in known)
                 if (!sampleReads[stage,path] || sampleProbes[stage,path]!=sampleReads[stage,path] ||
