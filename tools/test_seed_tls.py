@@ -135,7 +135,8 @@ def credentials(folder):
 
 
 def rejection(stream):
-    for sig in ("linux_file()", "linux_datagram()", "linux_datagram6()", "linux_read(i64 key,slice_mut<u8> data)",
+    for sig in ("linux_paired(i64 stream)", "linux_paired(i64 client,u64 peer)",
+                "linux_file()", "linux_datagram()", "linux_datagram6()", "linux_read(i64 key,slice_mut<u8> data)",
                 "linux_write(i64 key,slice<u8> data)", "linux_shutdown(i64 key)",
                 "linux_handshake(u64 key)", "linux_finish(i32 key)",
                 "linux_pull(i64 key,slice<u8> data)", "linux_push(i64 key,slice_mut<u8> data)"):

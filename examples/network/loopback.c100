@@ -11,6 +11,7 @@ import frames;
 #extern_c i64 linux_connect(i64 listener);
 #extern_c i64 linux_connected(i64 stream);
 #extern_c i64 linux_accept(i64 listener);
+#extern_c i64 linux_paired(i64 client,i64 server);
 #extern_c i64 linux_wait(i64 key, i64 timer, i32 direction, i32 timeout);
 #extern_c i64 linux_read(i64 key, slice_mut<u8> buffer);
 #extern_c i64 linux_write(i64 key, slice<u8> buffer);
@@ -95,6 +96,8 @@ i64 close_endpoint(i64 key) {
 }
 
 i64 respond(i64 client,i64 server) {
+    i64 match_status=linux_paired(client,server);
+    if (match_status!=0) { return match_status; }
     auto io=net.Driver{clock:linux_clock,wait:linux_wait,read:linux_read,write:linux_write};
     if (exchange(io,client,server)) { return 0; }
     return -5;

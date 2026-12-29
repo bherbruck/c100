@@ -115,7 +115,7 @@ descriptors on process exit.
 
 ### Ownership and waiting
 
-Both plaintext and TLS programs include eleven checked resource functions from
+Both plaintext and TLS programs include the shared checked resource functions from
 [the C100 runtime source](../tools/pack-ir.c100). The
 [rebuild check](seed-parallel-map.md#checked-scheduling-policy)
 compares these functions with the embedded LLVM on each release.
@@ -134,6 +134,7 @@ for validating requests and committing provider results.
 | `acceptStream` | `@peers50` | Borrow a listener and transfer a verified peer to the plaintext or TLS installer. |
 | `dialStream` | `@dials64` | Resolve the listener and validate its address before starting a connection. |
 | `confirmStream` | `@dials65` | Check the pending error and the connected peer before reporting success. |
+| `pairedStreams` | `@pairs94` | Require two distinct stream descriptors with reciprocal loopback endpoints. |
 | `endpointIdentity` | `@dials66` | Validate a returned TCP or UDP address before using its family and port. |
 | `createSocket` | `@opens68` | Select nonblocking close-on-exec TCP or UDP and require IPv6-only operation on IPv6 sockets. |
 | `shutdownStream` | `@shuts69` | Require a plaintext stream key before closing its write side. |
@@ -225,6 +226,7 @@ with their sign reversed. These include `-9` for a bad key or kind,
 | `linux_connect(listener)` | Start a nonblocking connection to this live listener and return a stream key. |
 | `linux_connected(stream)` | After write readiness, check SO_ERROR and getpeername. Success is 0. |
 | `linux_accept(listener)` | Return a stream key for a loopback peer in the listener’s address family or `-11` when the queue is empty. |
+| `linux_paired(client, server)` | Borrow two live TCP keys and compare both directions. Return 0 for the two ends of the same loopback connection. |
 | `linux_datagram()` | Bind a nonblocking IPv4 UDP socket to 127.0.0.1 on a kernel-selected port and return a datagram key. |
 | `linux_datagram6()` | Bind a nonblocking IPv6 UDP socket to `::1` on a kernel-selected port and return a datagram key. |
 | `linux_send(local, peer, buffer)` | Send one byte view from a UDP key to a live UDP peer key. Return bytes sent. |
@@ -289,6 +291,35 @@ statuses give `-5`. On each ordinary return the helper closes all acquired
 keys in reverse order. It preserves the first failure, including a
 cleanup failure when the exchange succeeded. A trap terminates the
 program without resuming C100 callbacks. Linux reclaims open descriptors.
+
+### Matching the accepted stream
+
+In the plaintext and TLS profiles, declare the following operation.
+
+```c100
+#extern_c i64 linux_paired(i64 client,i64 server);
+```
+
+The examples call it before the first transfer or TLS handshake. A
+second local client could have reached the same listener first. Its
+accepted stream shares the listening address and port. The checked
+policy therefore compares each local endpoint with the opposite peer
+using `getsockname` and `getpeername`. Each address must pass the usual
+IPv4 or IPv6 loopback checks, including a nonzero port. The syscall
+adapter exposes no addresses to application code. The operation does
+not consume pending errors or close either key.
+
+A stale key or wrong resource kind returns `-9`. A duplicate descriptor,
+invalid address or mismatch returns `-13`. A syscall error propagates
+and an unexpected positive completion returns `-5`. The examples close
+all acquired resources on failure. This check associates two sockets.
+It does not authenticate a process or replace TLS certificate checks.
+The platform suite queues two connections to a single listener, crosses
+the pairs in both directions and verifies the original keys still work.
+It also interrupts each of the four address queries separately and
+checks descriptor cleanup.
+
+### Transfer tests
 
 The TCP example first cancels an empty read. It then sends just the
 one-byte frame header and checks that the expired timer still takes

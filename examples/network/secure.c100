@@ -9,6 +9,7 @@ import frames;
 #extern_c i64 linux_connect(i64 listener);
 #extern_c i64 linux_connected(i64 stream);
 #extern_c i64 linux_accept(i64 listener);
+#extern_c i64 linux_paired(i64 client,i64 server);
 #extern_c i64 linux_handshake(i64 stream);
 #extern_c i64 linux_push(i64 stream, slice<u8> bytes);
 #extern_c i64 linux_pull(i64 stream, slice_mut<u8> bytes);
@@ -113,7 +114,7 @@ bool serve(i64 listener, i64 client) {
     auto tcp=net.Tcp{clock:linux_clock,wait:linux_wait,connected:linux_connected,accept:linux_accept};
     i64 server=net.accept_connected(tcp,listener,client,budget);
     if (server<0) { return false; }
-    bool ok=exchange(client,server);
+    bool ok=linux_paired(client,server)==0 && exchange(client,server);
     return linux_close(server)==0 && ok;
 }
 

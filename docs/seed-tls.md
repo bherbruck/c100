@@ -7,6 +7,10 @@ server, sends a framed request in three writes, receives the response
 and exchanges authenticated shutdown alerts. It needs a local OpenSSL 3
 installation. No C compiler, generated C or foreign adapter is involved.
 
+Before the handshake the example [matches both endpoints](seed-platform.md#matching-the-accepted-stream)
+of the accepted stream to its client. The check also works with IPv6.
+It releases both keys on failure and keeps all TLS identity checks.
+
 The ordinary [loopback profile](seed-platform.md) has no provider
 dependency. It rejects TLS operations. Conversely, the TLS profile
 rejects plaintext read, write and shutdown, file grants, datagrams and

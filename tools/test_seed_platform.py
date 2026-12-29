@@ -86,6 +86,33 @@ def declarations(source):
     return b"\n".join(line for line in source.splitlines() if line.startswith(b"#extern_c "))
 
 
+# Queue two clients at the same address and listening port. A check
+# of only the listener endpoint would admit the wrong client.
+PAIRED = b"module paired;\n" + declarations(APP) + b"""
+i32 main(){
+    i64 listener=linux_listen();
+    i64 first=linux_connect(listener);
+    #check(listener>0 && first>0);
+    #check(linux_wait(first,0,1,2000)==0 && linux_connected(first)==0);
+    #check(linux_wait(listener,0,0,2000)==0);
+    i64 next=linux_connect(listener);
+    #check(next>0 && linux_wait(next,0,1,2000)==0 && linux_connected(next)==0);
+    i64 a=linux_accept(listener);
+    #check(a>0 && linux_wait(listener,0,0,2000)==0);
+    i64 b=linux_accept(listener);
+    #check(b>0);
+    #check(linux_paired(first,b)==-13 && linux_paired(a,next)==-13);
+    #check(linux_paired(first,next)==-13 && linux_paired(a,b)==-13);
+    #check(linux_paired(first,first)==-13 && linux_paired(listener,b)==-9);
+    #check(linux_paired(first,a)==0 && linux_paired(b,next)==0);
+    #check(linux_close(b)==0 && linux_paired(next,b)==-9);
+    #check(linux_close(a)==0 && linux_paired(first,a)==-9);
+    #check(linux_close(next)==0 && linux_close(first)==0 && linux_close(listener)==0);
+    return 0;
+}
+"""
+
+
 # Every handle is checked against both identity and operation. Repeat past
 # RLIMIT_NOFILE so leaking a descriptor on a full table also fails the test.
 RESOURCES = b"module limits;\n" + declarations(APP) + b"""
@@ -477,6 +504,8 @@ def refusals(stream):
     for signature in (
         "i64 linux_open()", "i64 linux_listenX()", "i64 xinux_listen()",
         "u64 linux_listen()", "i64 linux_listen(i32 port)",
+        "i64 linux_paired(i64 key)", "i64 linux_paired(i64 a,u64 b)",
+        "i64 linux_paired(u64 a,i64 b)", "u64 linux_paired(i64 a,i64 b)",
         "i64 linux_timer(i64 duration)", "i64 linux_connect(u64 fd)",
         "i64 linux_read(i64 fd,slice<u8> data)",
         "i64 linux_write(i64 fd,slice_mut<u8> data)",
@@ -560,6 +589,10 @@ def trace(folder, app, v6=False):
     # Check real partial progress before the idle timer is armed. Body
     # reads can fragment arbitrarily and must leave room for the header.
     peer, = re.findall(r"\baccept4\(.*\) += (\d+)$", calls, re.M)
+    client, = re.findall(r"\bconnect\((\d+),", calls)
+    observed = re.findall(r"\b(getsockname|getpeername)\((\d+),", calls)
+    assert observed[-4:] == [("getsockname", client), ("getpeername", peer),
+                             ("getsockname", peer), ("getpeername", client)], observed
     timers = list(re.finditer(r"\btimerfd_create\(CLOCK_MONOTONIC", calls))
     reads = list(re.finditer(rf"\bread\({peer}, .*, (\d+)\) += (\d+)$", calls, re.M))
     assert len(timers) == 2 and len(reads) >= 3, calls
@@ -584,6 +617,8 @@ def trace_rollback(folder, app):
     for call, code, count, when in (
             ("socket", "EMFILE", 0, 1), ("bind", "EADDRINUSE", 1, 1),
             ("listen", "EACCES", 1, 1), ("connect", "ECONNREFUSED", 2, 1),
+            ("getsockname", "EIO", 3, 2), ("getpeername", "EIO", 3, 2),
+            ("getsockname", "EIO", 3, 3), ("getpeername", "EIO", 3, 3),
             ("accept4", "EMFILE", 2, 1), ("timerfd_create", "EMFILE", 3, 1),
             ("timerfd_settime", "EINVAL", 4, 1), ("sendto", "EPIPE", 4, 1),
             # Fail after the first byte, including both idle timer paths.
@@ -593,6 +628,8 @@ def trace_rollback(folder, app):
             app, status=1)
         calls = log.read_text()
         assert calls.count("INJECTED") == 1, calls[-600:]
+        if call in ("getsockname", "getpeername"):
+            assert "sendto(" not in calls and "timerfd_create(" not in calls, calls
         opened = re.findall(r"\b(?:socket|accept4|timerfd_create)\(.*\) += (\d+)$", calls, re.M)
         closed = re.findall(r"\bclose\((\d+)\) += 0$", calls, re.M)
         assert len(opened) == count and opened[::-1] == closed, (call, when, opened, closed)
@@ -768,6 +805,7 @@ def main():
     v6 += [command([args.stream, MODE], ipv6(source)) for source in (DATAGRAMS, RESOURCES)]
     pressure = [project(args.stream, MODE+"-project", source)
                 for source in (PRESSURE, ipv6(PRESSURE))]
+    paired = [command([args.stream, MODE], src) for src in (PAIRED, ipv6(PAIRED))]
     mixed = command([args.stream, MODE], MIXED)
     denied = command([args.stream, MODE], V6_FAILURE)
     assert project(args.stream, "--project", ipv6(APP), status=1).startswith(b"E0700")
@@ -797,6 +835,8 @@ def main():
             exe = build("loopback", app)
             exercise(folder, exe)
             run(build("mixed", mixed))
+            for index, ir in enumerate(paired):
+                run(build(f"paired-{index}", ir))
             for index, ir in enumerate(pressure):
                 run(build(f"pressure-{index}", ir))
             tcp6, udp6, dns6, messages6, resources6 = [
