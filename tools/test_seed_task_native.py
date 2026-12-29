@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import resource
 import shutil
+import socket
 import statistics
 import struct
 import subprocess
@@ -516,7 +517,7 @@ def descriptor_faults(folder, env):
 
         app = compile_reader("--input-tcp")
         # Even a prefix naming a valid socket must not reach fcntl
-        # with additional arguments, malformed digits or overflow.
+        # with a malformed pin, excess arguments, bad digits or overflow.
         with test_tcp.connection() as (reader, writer):
             fd = reader.fileno()
             token = str(fd)
@@ -525,6 +526,41 @@ def descriptor_faults(folder, env):
                               (token.encode()+b"\xff",), ("2147483648",), ("9"*1024,)):
                 text = trace(app, *malformed, fds=(fd,), status=2, error=bad_socket)
                 assert "fcntl(" not in text and "mmap(" not in text
+            pin = "4:7f000001:443"
+            for malformed in ("", "4", "4:", "4:7f00001:443", "4:07f000001:443",
+                              "4:7F000001:443", "5:7f000001:443", "6:7f000001:443",
+                              "4:7f000001", "4:7f000001:", "4:7f000001:0443",
+                              "4:7f000001:0", "4:7f000001:65536", "4:7f000001:111111",
+                              "4:7f000001:+443", pin+" ", pin.encode()+b"\xff"):
+                text = trace(app, token, malformed, fds=(fd,), status=2, error=bad_socket)
+                assert "fcntl(" not in text and "mmap(" not in text
+            for args in (("0"+token, pin), (token, pin, "extra")):
+                text = trace(app, *args, fds=(fd,), status=2, error=bad_socket)
+                assert "fcntl(" not in text and "mmap(" not in text
+
+        for ip, address, other in (("127.0.0.1", "4:7f000001", "6:"+"0"*31+"1"),
+                                   ("::1", "6:"+"0"*31+"1", "4:7f000001")):
+            with test_tcp.connection(ip) as (reader, writer):
+                fd = reader.fileno()
+                port = writer.getsockname()[1]
+                pin = f"{address}:{port}"
+                writer.sendall(b"*!")
+                reader.settimeout(5)
+                # A failed pin must consume no bytes and release only the
+                # duplicate, even for a close error. Check both halves of IPv6.
+                for mismatch in (f"{address}:{port % 65535 + 1}", f"{other}:{port}",
+                                 f"{address[:-1]}2:{port}", f"{address[:2]}f{address[3:]}:{port}"):
+                    text = trace(app, str(fd), mismatch, fds=(fd,), status=2, error=bad_socket,
+                                 faults=("close:error=EINTR",))
+                    assert text.count("getpeername(") == 1 and "recvfrom(" not in text and "mmap(" not in text
+                    assert reader.recv(1, socket.MSG_PEEK) == b"*"
+                text = trace(app, str(fd), pin, fds=(fd,), status=2, error=bad_socket,
+                             faults=("getpeername:error=ENOTCONN",))
+                assert "recvfrom(" not in text and "mmap(" not in text
+                text = trace(app, str(fd), pin, fds=(fd,))
+                assert text.count("getpeername(") == 1 and "MSG_DONTWAIT" in text
+                assert reader.recv(1) == b"!"
+
         for faults, status, error in (
             ((), 42, b""),
             (("fcntl:error=EMFILE",), 2, bad_socket),
