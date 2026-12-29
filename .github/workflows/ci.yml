@@ -405,7 +405,6 @@ jobs:
           python3 tools/test_seed_interpret.py
           python3 tools/test_seed_modules_native.py
           python3 tools/test_seed_ownership_native.py
-          python3 tools/test_seed_parallel_native.py
           ld.lld --version
           python3 tools/test_seed_live_native.py
           python3 tools/test_seed_task_native.py
@@ -541,6 +540,14 @@ jobs:
         if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
         run: |
           python3 tools/test_seed_parity.py --imports --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100 --require-parity --compare-vm --compare-native --verify-llvm "$C100_OPT" --baseline docs/import-parity.json --report build/import-parity.json
+
+      # The worker suite alone takes over 12 minutes. Use the parity
+      # checkout's verified stages while the other job runs offline audits.
+      - name: Compare worker policies and native scheduling with stage zero
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        run: |
+          unset C100_OPT
+          python3 tools/test_seed_parallel_native.py
 
   # Preserve the original required check name. A skipped dependency cannot
   # turn this check green, even if another job produced a valid archive.
