@@ -747,6 +747,14 @@ or out-of-range delta returns −1, so none can complete a finite proof.
 The host reads `clock_gettime` and `getrusage`, swaps the two paths,
 stores a timestamp and provides the existing selector callback.
 
+The compiler-only `//+rept` block selects a watched source or evidence
+path for a no-follow metadata probe and bounds reads to the 36 signed
+words in that result. A separate operation replays the last watch
+report, saves the current report or saves it and clears the outgoing
+buffer. A report of 32,768 bytes or more stops the session. The host
+provides the syscall, raw word and byte operations and a single callback
+to publish the lengths after the complete copy.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
