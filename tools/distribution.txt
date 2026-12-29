@@ -188,6 +188,7 @@
 - bench/map_serial.py
 - bench/mesh-edit.json
 - bench/mesh-locals.md
+- bench/mesh-magnitudes.md
 - bench/mesh-phases.json
 - bench/mesh-phases.md
 - bench/mesh-results.json
