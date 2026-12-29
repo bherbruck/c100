@@ -1039,6 +1039,23 @@ open_parent() {
         exec 6<&8 8<&-
     done
 }
+# Stream the original utility output to the planner. Command substitution
+# would discard embedded NULs and strip newlines before validation.
+cache_facts() {
+    printf 'N%s' "$1" || return 2
+    case $1 in
+        D) id -u && printf '\000' && stat -Lc %u:%a -- "$2" ;;
+        P) printf '%s\n\000' "$owner" && stat -c %u:%h -- "$2" ;;
+        K) wc -c < "$2" ;;
+        R) stat -c %h:%s -- "$2" ;;
+        W) stat -c %s -- "$2" ;;
+        *) return 2 ;;
+    esac
+}
+cache_admit() {
+    if cache_facts "$@"; then printf '\000+'; else printf '\000-'; fi |
+        "$bin/c100-plan" --compiler
+}
 # The manifest and each candidate live only in this command's private
 # workspace. Open the cache once and retain its descriptor for all I/O.
 cache_directory() {
@@ -1055,8 +1072,8 @@ cache_directory() {
     cache=/proc/self/fd/7
     [ ! -L "$directory" ] && [ "$directory" -ef "$cache" ] || fail 'cache replaced'
     exec 6<&-
-    owner=$(id -u)
-    [ "$(stat -Lc %u:%a -- "$cache")" = "$owner:700" ] || fail 'expected a private cache'
+    admission=$(cache_admit D "$cache") || fail 'expected a private cache'
+    case $admission in D?*) owner=${admission#D} ;; *) fail 'missing cache owner' ;; esac
     [ ! "$parent" -ef "$cache" ] || fail 'write the output outside the cache'
     if [ -z "$native_cache" ]; then
         cache_staging
@@ -1104,8 +1121,12 @@ build_lookup() {
     flock -x 7 || fail 'cannot lock build cache'
     build_identity > "$work/identity"
     cat "$work/identity" "$work/module.ll" > "$work/key" || fail 'cannot read build inputs'
-    key_size=$(wc -c < "$work/key")
-    if [ "$key_size" -gt 512000 ]; then cache_result=bypass; return 0; fi
+    admission=$(cache_admit K "$work/key") || fail 'invalid native cache key'
+    case $admission in
+        B) cache_result=bypass; return 0 ;;
+        K?*) key_size=${admission#K} ;;
+        *) fail 'missing cache key plan' ;;
+    esac
     build_request K
     number=$("$bin/c100-plan" --compiler < "$work/request") || fail 'invalid native cache key'
     case $number in ''|*[!0-9]*) fail 'invalid native slot' ;; esac
@@ -1113,9 +1134,8 @@ build_lookup() {
     cache_result=miss
     if [ ! -e "$slot" ] && [ ! -L "$slot" ]; then return 0; fi
     [ -f "$slot" ] && [ ! -L "$slot" ] || fail 'unsafe native cache entry'
-    details=$(stat -c '%h:%s' -- "$slot") || fail 'cannot inspect native cache'
-    [ "${details%%:*}" = 1 ] || fail 'unsafe native cache entry'
-    [ "${details#*:}" -le 1536010 ] || return 0
+    admission=$(cache_admit R "$slot") || fail 'unsafe native cache entry'
+    case $admission in M) return 0 ;; R) ;; *) fail 'missing cache record plan' ;; esac
     build_request R "$slot"
     if "$bin/c100-plan" --compiler < "$work/request" > "$work/product"; then
         [ -s "$work/product" ] || fail 'empty native cache result'
@@ -1128,14 +1148,15 @@ build_lookup() {
 }
 build_stage() {
     if [ "$cache_result" = miss ]; then
-        if [ "$(stat -c %s -- "$work/product")" -gt 512000 ]; then
-            cache_result=bypass
-        else
-            cache_staging
-            build_request W "$work/product"
-            "$bin/c100-plan" --compiler < "$work/request" > "$staging/record" ||
-                fail 'invalid native executable'
-        fi
+        admission=$(cache_admit W "$work/product") || fail 'cannot inspect executable'
+        case $admission in
+            B) cache_result=bypass ;;
+            W) cache_staging
+               build_request W "$work/product"
+               "$bin/c100-plan" --compiler < "$work/request" > "$staging/record" ||
+                   fail 'invalid native executable' ;;
+            *) fail 'missing cache publication plan' ;;
+        esac
     fi
     build_identity > "$work/current"
     cmp -s "$work/current" "$work/identity" || fail 'build tools changed'
@@ -1163,7 +1184,7 @@ cache_read() {
     slot=$cache/c100-proof-$1
     [ ! -L "$slot" ] || fail 'symlink proof slot'
     if [ ! -e "$slot" ]; then : > "$2"; return; fi
-    [ -f "$slot" ] && [ "$(stat -c %u:%h -- "$slot")" = "$owner:1" ] ||
+    [ -f "$slot" ] && admission=$(cache_admit P "$slot") && [ "$admission" = P ] ||
         fail 'invalid proof slot'
     for input in "$cache_source" "$cache_pin" "$out"; do
         if [ -n "$input" ] && [ "$slot" -ef "$input" ]; then fail 'proof slot aliases an input or output'; fi
