@@ -1054,7 +1054,31 @@ void noSelection(usize argv,usize name,usize mode,isize source,bool printing){#c
 void selectedScript(usize argv,usize name,usize mode,isize source,bool printing){
     #check(argv==9 && name==3 && mode==18 && source==32768 && printing);
 }
+usize sampleWord(usize argv,usize index){
+    #check(argv==8 && index>=2 && index<=3);
+    return index;
+}
+usize sampleChar(usize text,usize offset){
+    if(text==2){#check(offset==0);return 0;}
+    #check(text==3 && offset<2);
+    if(offset==0){return 255;}
+    return 0;
+}
+usize missingWord(usize argv,usize index){return 0;}
+usize impossibleChar(usize text,usize offset){return 256;}
+void sampleByte(usize index,usize value){
+    #check((index==0 && value==0) || (index==1 && value==255) || (index==2 && value==0));
+}
+void argumentPolicy(){
+    #check(!stageArguments(2,8,noArgument,noArgument,badLink,none));
+    #check(!stageArguments(32771,8,noArgument,noArgument,badLink,none));
+    #check(!stageArguments(3,0,noArgument,noArgument,badLink,none));
+    #check(!stageArguments(3,8,missingWord,noArgument,badLink,none));
+    #check(!stageArguments(3,8,sampleWord,impossibleChar,badLink,none));
+    #check(stageArguments(4,8,sampleWord,sampleChar,sampleByte,checkThree));
+}
 void taskOptionPolicy(){
+    argumentPolicy();
     #check(decodeTaskBytes(0,noArgument,badLink)==-1);
     #check(decodeTaskBytes(8,oddDigits,badLink)==-1);
     #check(decodeTaskBytes(8,mixedDigits,stagedByte)==3);
@@ -2084,6 +2108,7 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("args-commit", POLICY_CASE.replace("sampleChar,sampleByte,checkThree", "sampleChar,sampleByte,none")),
         ("task-options", POLICY_CASE.replace("taskFlag,fullScript,selectedScript", "taskFlag,fullScript,noSelection")),
         ("trap-publish", POLICY_CASE.replace("badInput,idle,taggedTrap", "badInput,idle,rejectTrap")),
         ("packet-duplicate", POLICY_CASE.replace("denyPacketRun,noTransfer,snapshotRelease", "denyPacketRun,noTransfer,forbiddenInput")),
@@ -2214,7 +2239,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 82
+    assert len(definitions) >= 83
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "traps", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -2229,7 +2254,7 @@ def checked_policy(folder, stream, tools):
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
     modules.append((command([stream, "--linux-loopback"], net), {"opens", "dials", "ports", "slots", "waits", "times", "files", "views", "dgram", "peers", "flows", "shuts"}))
     modules.append((command([stream, "--linux-loopback-tls"], net), {"opens", "dials", "ports", "slots", "waits", "times", "views", "steps", "peers", "setup", "grant", "pumps"}))
-    modules.append((pack_ir, {"snaps", "relay", "hexes", "picks"}))
+    modules.append((pack_ir, {"snaps", "relay", "hexes", "picks", "saves"}))
     modules.append((views, {"views", "cells"}))
     # Both declaration orders must retain the staged view's scratch path.
     foreign = b"#extern_c void sink(slice<u8> data);"
@@ -2252,7 +2277,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain", "traps"):
@@ -2280,7 +2305,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -2337,11 +2362,11 @@ def checked_policy(folder, stream, tools):
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
                        (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n"), (74, b"16384"), (75, b"4194305"), (76, b" 772\n"),
-                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768")):
+                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -2436,7 +2461,7 @@ def checked_policy(folder, stream, tools):
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
                      (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial"), (67, b"jobs"),
                      (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth"), (74, b"pump"), (75, b"snap"), (76, b"xchg"),
-                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts")):
+                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),

@@ -470,6 +470,11 @@ The compiler-only `//+hexs` and `//+opts` blocks decode scripted bytes
 and select [async compiler options](seed-async.md#direct-llvm-tasks).
 The packer checks the decoder's text handle and two callbacks, then
 the option parser's count, argument vector and three callbacks.
+The compiler-only `//+save` block stages argument vectors for
+[scalar evaluation](direct-dist.md#evaluate-a-function), editor requests
+and other services. Its four callbacks retrieve one argument, read
+one byte, stage one byte and publish the final size. The C100 policy
+counts each terminating NUL against the shared 32,768-byte budget.
 The compiler-only `//+snap` block implements [bounded snapshot
 reads](direct-dist.md#reading-compiler-snapshots). The packer validates
 four scalar arguments and the kind, read and close callbacks.

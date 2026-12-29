@@ -447,6 +447,10 @@ i32 scalar(i32 n){auto p=box(n);auto x=read(p);drop(move p);return x;}
                  ["guard", "2"] + ["0"]*64):
         command([exe, "--eval", *args], data, 2)
     assert command([exe, "--eval", "guard", "0"*32760+"2"], data) == b"void\n"
+    # Account for all three terminators, including that of the last
+    # word. A one-byte overflow must reject before evaluating source.
+    assert command([exe, "--eval", "sign", "0"*32756+"1", "true"], data) == b"false\n"
+    command([exe, "--eval", "sign", "0"*32757+"1", "true"], b"invalid", 2)
     assert command([exe, "--eval", "guard", "2"], data+b"i32 invalid(){return false;}", 1)
     params = ",".join(f"i32 a{i}" for i in range(64))
     many = f"module many; i32 last({params}){{return a63;}}".encode()
