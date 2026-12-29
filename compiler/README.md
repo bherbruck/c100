@@ -365,7 +365,7 @@ particular, a parameter can describe a buffer too large for the
 compiler's copy, frame or scratch budgets. A declaration-only extent
 is never a usable buffer address.
 
-The [frame reader test](../tools/test_seed_array_native.py) checks a
+The [frame reader test](../tools/test_seed_array_native.py) checks
 callback signatures for 16,384-byte and 32,768-byte frames. The
 [freestanding test](../tools/test_seed_transform_native.py) processes
 both sizes through the public borrowed-view ABI. Each window starts
