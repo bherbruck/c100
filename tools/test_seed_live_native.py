@@ -3428,6 +3428,31 @@ i32 main(){return change(middle())+second();}
                     assert ask("call main")["value"] == expected
 
 
+def record_symbol_collision(exe, source, tools):
+    # SYMBOL also stores token indices. The shift moves the root scope
+    # head or a constant name to token 296, the numeric STRUCT tag.
+    prefix = """module slots;
+struct Box{i32 value;};
+i32 change(){return 1;}
+i32 count(Box b){return b.value;}
+i32 answer(){return count(Box{value:change()});}
+"""
+    padding = "".join(f"const i32 p{i}=0;" for i in range(39))
+    for tail, anchor in (("const i32 last=0;", "main"),
+                         ("type T=i32;const i32 last=0;", "last")):
+        base = prefix + padding + tail + "i32 main(){return answer();}"
+        shifted = base.replace("return 1;", "return (2);")
+        assert re.findall(r"\w+|[^\s\w]", shifted)[295] == anchor
+        for args in ([exe, "--live", source], native(exe, source, tools)):
+            source.write_text(base)
+            with loan_session(args) as ask:
+                for rev, text in enumerate((shifted, base), 1):
+                    source.write_text(text)
+                    row = ask(f"reload {rev}")
+                    assert row["ok"] and row["semantic_reused"] == 3, row
+                    assert ask("call main")["value"] == 3-rev
+
+
 def shifted_records(exe, source, tools):
     # A single edit moves the declarations by different amounts. The
     # first caller stays fixed, calls through a record result survive,
@@ -3661,6 +3686,7 @@ def exercise(exe, folder, tools):
     insert_helpers(exe, source, tools)
     mixed_reload(exe, source, tools)
     shifted_constants(exe, source, tools)
+    record_symbol_collision(exe, source, tools)
     shifted_records(exe, source, tools)
     record_reload(exe, source, tools)
     stable_dispatch(exe, source, tools)
