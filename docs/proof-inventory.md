@@ -1131,6 +1131,40 @@ original trap spans under the interpreter and both native optimization
 levels. These checks give no general guarantee about proof extraction
 or about the soundness of other decisions.
 
+### Arithmetic after a successful comparison or conversion
+
+A selected bound on a completed sum, difference or product can
+justify a subsequent signed shift of the *same mathematical value*.
+For example, suppose `x+d` succeeds and a branch returns when
+`x+d>500`. The expression `x+d+1` fits in an `i32` on continuation.
+Repeated evaluations of a call or a field do not share this bound.
+Similarly, a successful negative shift excludes the signed minimum
+for later negation. A positive shift cannot equal the signed minimum
+in the overflow test for division. Both rules require matching signed
+widths. For integer comparisons after widening, the original operand's
+type still bounds its value.
+
+Unsigned arithmetic can use both the nonnegative bound from an
+earlier conversion and the signed upper bound from a separate
+guard on the same expression. An unsigned difference strictly
+below another value of that width has room for one more unit.
+An unsigned divisor can inherit positivity from a smaller nonzero
+value. An unsigned quotient plus one is positive if both the
+division and addition finish successfully. The zero divisor and
+overflow obligations on these earlier operations stay independent.
+For sums of two snapshots only, a final walk bounded at 256 visits
+can recover a comparison beyond the first 96 visits. It rejects
+inconsistent induction bounds.
+
+The `extra_bounds` cases test these rules with shifted endpoints,
+width changes, stale operands, strict and weak comparisons,
+division failures and exact trap spans. On the same frozen source,
+standalone proofs rise from 5,247 to 5,260. The 13 additions all
+pass both Z3 queries with no earlier proof or visit lost. The two
+drivers now differ by 11 stage-zero-only and 72 standalone-only
+proofs. The standalone inventory still reports five refutations
+and 4,752 unknown results.
+
 ### Running the inventory comparisons
 
 Pass `--tools` to the inventory test to compare every C100 tool and

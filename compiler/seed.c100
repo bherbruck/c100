@@ -29690,6 +29690,15 @@ bool ivShiftEdge(i32 ty,IvLine moved,i32 a,i32 b,bool strict) {
     if (!upper) { need= -need; }
     if (need<=0) { return true; }
     if (strict && need==1 && ivSignedEndpoint(b,ty)) { return true; }
+    // Both sides of the selected comparison are evaluated. The
+    // shifted result has room if the opposite literal leaves at
+    // least the remaining distance to the signed endpoint.
+    i64 n=ivSmallConstant(b);
+    if (n!=IV_ABSENT) {
+        if (strict) { need=need-1; }
+        if (upper) { return n<=cast<i64>(literalLimit(ty,0))-need; }
+        return n>=ivSignedMin(ty)+need;
+    }
     if (upper && ivTerm(b,0)==47 && ivTerm(b,4)==ty) {
         i64 d=ivKnown(ivTerm(b,2));
         if (d<=0) { return false; }
@@ -29747,6 +29756,12 @@ bool ivEarlierGuard(i32 ty,i32 ref) {
                 ivTerm(lo,2)==ivTerm(hi,1)) {
                 i32 prior=ivTerm(hi,1);
                 if (ivSameMath(ref,prior,0)) { return true; }
+                // A completed negative shift of x in this same
+                // signed width rules out MIN. Thus -x is defined.
+                if (integerWidth(ty)<0 && ivTerm(ref,0)==45 && ivKnown(ivTerm(ref,1))==0) {
+                    IvLine earlier=ivSignedShift(ty,prior);
+                    if (earlier.offset<0 && earlier.atom==ivTerm(ref,2)) { return true; }
+                }
                 // If x and x+k both fit, every integral value between
                 // them fits. Match x by its exact captured term.
                 if (moved.atom>0) {
@@ -29815,6 +29830,12 @@ bool ivFits(i32 t,i32 predicate) {
     if (op==43 && ivTerm(ref,0)==43 && ivLiteral(ivTerm(ref,2))==0 &&
         ivEarlierGuard(ty,ivTerm(ref,1))) { return true; }
     if (op==43 && (ivSpace(ty,ref,0) || ivUnsignedRemainderSpace(ty,ref))) { return true; }
+    // The subtraction already succeeded. A strict bound on its
+    // result by a value in this unsigned width leaves room for one.
+    if (op==43 && integerWidth(ty)>0 && ivTerm(ref,0)==43 && ivKnown(ivTerm(ref,2))==1 &&
+        ivTerm(ivTerm(ref,1),0)==45 && ivCeiling(ivTerm(ref,1),literalLimit(ty,0))<literalLimit(ty,0)) {
+        return true;
+    }
     if (op==CAST && integerWidth(ty)==64 && ivLower(ref,0)) { return true; }
     if (op==CAST && (ivNarrow(ref,ty) || ivRemainderCast(ty,ref))) { return true; }
     i64 hi=ivSmallUpper(ref,0);
@@ -30194,6 +30215,13 @@ IvRange ivSignedFact(i32 test,bool yes,i32 ref,IvRange r,i32 depth,bool link) {
         ivTerm(ref,4)==ivTerm(other,4) && integerWidth(ivTerm(ref,4))<0) {
         point=ivInputBounds(other,ivTerm(other,4),false);
     }
+    // Integer widening retains the narrower snapshot. Its type
+    // bounds apply even if its own path facts are unavailable.
+    if (link && ivTerm(ref,0)==IV_VAR && ivTerm(other,0)==IV_VAR &&
+        integerWidth(ivTerm(ref,4))<integerWidth(ivTerm(other,4)) && integerWidth(ivTerm(other,4))<0) {
+        i32 narrow=ivTerm(other,4);
+        point=IvRange{lo:ivSignedMin(narrow),hi:cast<i64>(literalLimit(narrow,0))};
+    }
     if (point.lo>point.hi) { return r; }
     bool strict=op!=EQ && (op==60)==yes;
     if (op==EQ || (a==ref)==yes) {
@@ -30387,12 +30415,16 @@ IvRange ivProductRange(IvRange a,IvRange b) {
 // supplies the destination range. Reuse neither a source spelling
 // nor a guard learned on a conditional path that did not return here.
 i32 ivCastRange(i32 ref,bool intoSigned) {
+    return ivPriorRange(ref,intoSigned,true);
+}
+
+i32 ivPriorRange(i32 ref,bool intoSigned,bool castOnly) {
     i32 fact=iv(IV_CHAIN);
     i32 left=24;
     while (fact!=0 && left>0) {
         ivTick();
         if (ivFact(fact,0)==IV_SAFE && ivFact(fact,7)==1 && ivFact(fact,5)==iv(IV_CONTEXT) &&
-            kind(ivFact(fact,3))==CAST) {
+            (!castOnly || kind(ivFact(fact,3))==CAST)) {
             i32 test=ivFact(fact,1);
             if (ivTerm(test,0)==AND) {
                 i32 lo=ivTerm(test,1);
@@ -30644,8 +30676,13 @@ bool ivRangeFits(i32 ty,i32 ref) {
     i32 op=ivTerm(ref,0);
     if (integerWidth(ty)>=0 || (op!=43 && op!=45 && op!=42)) { return false; }
     ivSet(IV_RELATIONS,96);
-    return ivFitsRange(ty,ivLimits(ref,0,true)) ||
-        (op!=42 && (ivScaledOffset(ty,ref) || ivAfterShift(ty,ref)));
+    if (ivFitsRange(ty,ivLimits(ref,0,true)) ||
+        (op!=42 && (ivScaledOffset(ty,ref) || ivAfterShift(ty,ref)))) { return true; }
+    // Deep selected predicates can exhaust the shared path budget
+    // before reaching an outer bound on the second addend.
+    if (op!=43 || ivTerm(ivTerm(ref,1),0)!=IV_VAR || ivTerm(ivTerm(ref,2),0)!=IV_VAR) { return false; }
+    ivSet(IV_RELATIONS,256);
+    return ivFitsRange(ty,ivLimitsFor(ref,0,true,true));
 }
 
 // Prove a nonnegative signed input or result on the continuing path,
@@ -30722,8 +30759,11 @@ u64 ivUpperFact(i32 test,bool yes,i32 ref,u64 ceiling,i32 depth) {
     else {
         // A checked widening conversion retains its original unsigned
         // snapshot. In i < cast<usize>(byte) the upper bound is 254.
-        if (a==b || ivTerm(a,0)!=IV_VAR || integerWidth(ivTerm(a,4))<=0 ||
-            ivTerm(b,0)!=IV_VAR || integerWidth(ivTerm(b,4))<=0) { return ceiling; }
+        if (a==b || ivTerm(b,0)!=IV_VAR || integerWidth(ivTerm(b,4))==0) { return ceiling; }
+        if (ivTerm(a,0)!=45 && (ivTerm(a,0)!=IV_VAR || integerWidth(ivTerm(a,4))<=0)) { return ceiling; }
+        // A successful signed-to-unsigned conversion leaves the
+        // original signed upper bound in force.
+        if (integerWidth(ivTerm(b,4))<0 && ivCastRange(b,false)==0) { return ceiling; }
         n=literalLimit(ivTerm(b,4),0);
     }
     if (n!=0 && ((op==60)==yes)) { n=n-1; }
@@ -30795,6 +30835,13 @@ IvCap ivUnsignedBound(i32 ref,i32 depth) {
         u64 limit=ivCeiling(ref,literalLimit(ty,0));
         if (ivTerm(ref,1)== -5) { limit=ivChoiceCeiling(ref,limit); }
         return IvCap{known:true,high:limit};
+    }
+    // A successful conversion into an unsigned type gives the
+    // lower bound. The earlier signed guard gives the upper bound
+    // for this exact result. Retain both checks.
+    if ((op==43 || op==45 || op==42) && ivCastRange(ref,false)!=0) {
+        i32 signedType=ivPriorRange(ref,true,false);
+        if (signedType!=0) { return IvCap{known:true,high:literalLimit(signedType,0)}; }
     }
     if (op!=43 && op!=42 && op!=47 && op!=37) { return missing; }
     IvCap a=ivUnsignedBound(ivTerm(ref,1),depth+1);
@@ -30940,12 +30987,37 @@ bool ivOutside(i32 ref,i64 forbidden) {
     return r.lo<=r.hi && (forbidden<r.lo || forbidden>r.hi);
 }
 
+// An unsigned comparison can transfer positivity from a
+// nonzero snapshot to a larger divisor. A defined unsigned
+// quotient plus one is positive even with a variable divisor.
+bool ivPositiveDivisor(i32 y) {
+    if (ivTerm(y,0)==IV_VAR && integerWidth(ivTerm(y,4))>0) {
+        ivSet(IV_RELATIONS,96);
+        return ivOrder(0,1,y,1);
+    }
+    if (ivTerm(y,0)!=43 || ivKnown(ivTerm(y,2))!=1) { return false; }
+    i32 q=ivTerm(y,1);
+    if (ivTerm(q,0)!=47) { return false; }
+    i32 f=iv(IV_CHAIN);
+    i32 left=16;
+    while (f!=0 && left>0) {
+        ivTick();
+        i32 test=ivFact(f,1);
+        if (ivFact(f,0)==IV_BOUND && ivFact(f,7)==1 && ivTerm(test,0)==LE &&
+            ivKnown(ivTerm(test,1))==0 && ivTerm(test,2)==q) { return true; }
+        left=left-1;
+        f=ivFact(f,4);
+    }
+    return false;
+}
+
 bool ivDivisor(i32 predicate) {
     if (ivTerm(predicate,0)!=33) { return false; }
     i32 eq=ivTerm(predicate,1);
     i32 y=ivTerm(eq,1);
     return ivTerm(eq,0)==EQ && ivLiteral(ivTerm(eq,2))==0 &&
-        (ivLower(y,1) || ivExcludes(y,0) || ivEarlierDivision(0,y,0) || ivOutside(y,0));
+        (ivLower(y,1) || ivExcludes(y,0) || ivEarlierDivision(0,y,0) ||
+         ivOutside(y,0) || ivPositiveDivisor(y));
 }
 
 // The nonzero check is a separate obligation for both / and %.
@@ -30968,6 +31040,9 @@ bool ivDivisionSafe(i32 t,i32 predicate) {
     i32 low=ivTerm(left,2);
     if (ivTerm(left,0)!=EQ || ivTerm(right,0)!=EQ || ivTerm(low,0)!=IV_LOW ||
         ivTerm(low,4)!=ty || ivSmallConstant(ivTerm(right,2))!= -1) { return false; }
+    // A positive signed shift starts strictly above MIN. Its
+    // upper overflow check remains independent of this division.
+    if (ivSignedShift(ty,ivTerm(left,1)).offset>0) { return true; }
     return ivExcludes(ivTerm(left,1),ivSignedMin(ty)) || ivExcludes(ivTerm(right,1),-1) ||
         ivEarlierDivision(ivTerm(left,1),ivTerm(right,1),ty) ||
         ivOutside(ivTerm(left,1),ivSignedMin(ty)) || ivOutside(ivTerm(right,1),-1);
