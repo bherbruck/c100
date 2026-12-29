@@ -279,6 +279,31 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
             coverageFailure(code,begin,end,id,limit,requested,note);
         }
     }
+    // Only the terminal path may reuse SPILLS. Editor conversions carry
+    // the expected and actual scalar IDs in the two numeric detail fields.
+    // The syntax retry above can replace the error before any note is sent.
+    if (code==400 || code==401) {
+        save(SPILLS,0);
+        if (editorProject() && limit!=0) {
+            if (limit==VOID) {
+                /* Parameter cannot be void */
+                noteWord(8271937338812969168,true,false); noteWord(7080172631312855456,true,false); noteWord(3464394281061,true,false);
+            } else {
+                if (code==401) {
+                    /* Literal is outside  */
+                    noteWord(7584540125225104588,true,false); noteWord(7334577770812133491,true,false); noteByte(32,true);
+                    noteWord(scalarWord(limit),true,false);
+                    /*  range */ noteWord(3498214717728,true,false);
+                } else {
+                    /* Expected  */ noteWord(2362586219771870277,true,false);
+                    noteWord(scalarWord(limit),true,false);
+                    /* , got  */ noteWord(1130884616236,true,false);
+                    noteWord(scalarWord(cast<i32>(requested)),true,false);
+                }
+            }
+            noteByte(10,true);
+        }
+    }
     if (code==200 && !namedEntry()) {
         save(SPILLS,0);
         // Editor workers also understand this bounded detail line.
@@ -1984,11 +2009,15 @@ bool sequenceConversion(i32 ty,i32 want) {
 }
 
 void rejectConversion(i32 t,i32 want,i32 ty) {
-    if (sourceDetail() && batchScalar(want)) {
+    if ((sourceDetail() || editorProject()) && batchScalar(want)) {
         i32 actual=ty;
         if (actual==INT) { actual=I32; }
         if (floatHint(actual)) { actual=F64; }
         if (batchScalar(actual)) {
+            if (editorProject()) {
+                diagnose(400,start(t),finish(t),0,want,cast<u64>(actual));
+                return;
+            }
             set(VM_FRAME,jsonTable()+JSON_EXPECTED,want);
             set(VM_FRAME,jsonTable()+JSON_ACTUAL,actual);
         }
@@ -2700,6 +2729,10 @@ u64 checkedMagnitude(i32 k, i32 t, i32 negative) {
     u64 n = magnitude(t, negative);
     if (negative != 0 && integerWidth(k) > 0) { fail(400, start(t - 1), finish(t)); }
     if (n > literalLimit(k, negative)) {
+        if (editorProject() && integerWidth(k)!=0) {
+            diagnose(401,start(t-negative),finish(t),0,k,0);
+            return 0;
+        }
         if (sourceDetail() && integerWidth(k)!=0) { set(VM_FRAME,jsonTable()+JSON_EXPECTED,k); }
         fail(401, start(t - negative), finish(t));
     }
@@ -17464,7 +17497,8 @@ void parameter(i32 definition, i32 index) {
     if (k==VOID) {
         expect(ID);
         if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_EXPECTED,VOID); }
-        fail(400,start(first),finish(at()-1));
+        if (editorProject()) { diagnose(400,start(first),finish(at()-1),0,VOID,0); }
+        else { fail(400,start(first),finish(at()-1)); }
     }
     requireStorage(k,first);
     if (!slotType(k)) { reject(200, first); }
@@ -29511,22 +29545,7 @@ void docType(i32 k) {
     scalarSpelling(k);
 }
 
-void scalarSpelling(i32 k) {
-    if (k==I8) { /* i8 */ irText(7273); return; }
-    if (k==I16) { /* i16 */ irText(891113); return; }
-    if (k==I32) { /* i32 */ irText(825833); return; }
-    if (k==I64) { /* i64 */ irText(858985); return; }
-    if (k==U8) { /* u8 */ irText(7285); return; }
-    if (k==U16) { /* u16 */ irText(891125); return; }
-    if (k==U32) { /* u32 */ irText(825845); return; }
-    if (k==U64) { /* u64 */ irText(858997); return; }
-    if (k==ISIZE) { /* isize */ irText(27369568745); return; }
-    if (k==USIZE) { /* usize */ irText(27369568757); return; }
-    if (k==F32) { /* f32 */ irText(825830); return; }
-    if (k==F64) { /* f64 */ irText(858982); return; }
-    if (k==BOOL) { /* bool */ irText(228325346); return; }
-    fail(700,0,0);
-}
+void scalarSpelling(i32 k) { irText(scalarWord(k)); }
 
 void docErrors(i32 k) {
     /* \nError alternatives  */ irText3(7836970986113901194,7344710899218559732,4211);
@@ -60534,7 +60553,10 @@ void irStream15() {
     //|define internal void @diagnostic_note(i32 %status, i32 %code) {
     //|  %source = icmp eq i32 %status, 1
     //|  %limit = icmp eq i32 %code, 200
-    //|  %detail = and i1 %source, %limit
+    //|  %kind = sub i32 %code, 400
+    //|  %typed = icmp ult i32 %kind, 2
+    //|  %supported = or i1 %limit, %typed
+    //|  %detail = and i1 %source, %supported
     //|  br i1 %detail, label %length, label %done
     //|length:
     //|  %count = call i32 @io_get(i32 0, i32 0, i32 4096)
@@ -60558,10 +60580,11 @@ void irStream15() {
     //|  br label %done
     //|done:
     //|  ret void
-    irBlob(7594476314441415363,6873453546838058849,13516851198469893998,2317598366443533173,7165919078639929979,9399986295782238565,11811174277815502839,9788345308613406563,7257420423248330084,12566559678494897054,13647251619697224044,8387849219325323617);
-    irBlob(7467087980417817448,8421572301474064500,13179326291663425216,13991611752856428684,14093601240436518964,16100196746255528056,7268650792577892980,8701964533794124978,8458471528117449090,3596794332881586534,14342379126149625906,17465974970371764066);
-    irBlob(8787195725586144121,14008842948463658913,7526754815958724699,12570899432366375517,11345560364864107107,3783702787433073012,10286330980557338928,2345450606513056144,8402999903650982960,11773499615505188776,18139240404738449507,750381941641094867);
-    irBlob(9730796268178953201,7612038410080145006,11811091174444758914,8421572302125452910,11561755560179582730,11561596187264129892,8416799484285526372,9716833357365470115,11270665402187027210,14224185539651838174,17632547574927435886,3070788360319844);
+    irBlob(7594476314441415363,6873453546838058849,13516851198469893998,2317598366443533173,7165919078639929979,9399986295782238565,11811174277815502839,9788345308613406563,7179690489642522219,8396916632294966127,7756171457355477113,8463256602626122902);
+    irBlob(11432257244321247344,8104637298197227884,7811882494714120882,8247620834968254345,12065267051479852387,7593558687257093276,11198328461878664044,7526754815963345764,10286350051909535649,2345450606513056144,3473614707661876272,17327814617596442169);
+    irBlob(9400383991735083637,13020580383490738167,3567546636272104664,9900729896853452850,4049353897685523851,8026196333265385504,11203252057688663263,9773226748336714596,3484592494680770921,9393779246928784558,17465995596575679835,9904714600006966649);
+    irBlob(4120851393766712474,7606736727583427127,3184080725287001967,9775191210810683586,2333888681255209314,12021228613225075673,15271999261309826402,14874975099418993280,17834933624829020532,14875006842200155783,14342404466310098548,11197250991939180646);
+    irBlob(11629596553734910563,7179710661126614663,10595429340453068655,2368502430749425572,12136855089656800818,12926725881784246457,46856511845,0,0,0,0,0);
     /* }\n */ irChars(125010000);
     //|define internal i32 @io_error(i32 %d, i32 %code, i32 %a, i32 %b) {
     //|%usage = icmp eq i32 %code, 0
@@ -61608,4 +61631,23 @@ i32 main() {
     if (status==0 && (certificateCoverage() || certificateDiagnostic())) { return io_get(CERT_STATE,CERT_SCAN_STATUS); }
     if (status==0 && inventoryMode() && iv(IV_BLOCK)!=0) { return 1; }
     return status;
+}
+
+// Shared by the JSON and private editor diagnostic formats.
+u64 scalarWord(i32 k) {
+    if (k==I8) { /* i8 */ return 7273; }
+    if (k==I16) { /* i16 */ return 891113; }
+    if (k==I32) { /* i32 */ return 825833; }
+    if (k==I64) { /* i64 */ return 858985; }
+    if (k==U8) { /* u8 */ return 7285; }
+    if (k==U16) { /* u16 */ return 891125; }
+    if (k==U32) { /* u32 */ return 825845; }
+    if (k==U64) { /* u64 */ return 858997; }
+    if (k==ISIZE) { /* isize */ return 27369568745; }
+    if (k==USIZE) { /* usize */ return 27369568757; }
+    if (k==F32) { /* f32 */ return 825830; }
+    if (k==F64) { /* f64 */ return 858982; }
+    if (k==BOOL) { /* bool */ return 228325346; }
+    fail(700,0,0);
+    return 0;
 }
