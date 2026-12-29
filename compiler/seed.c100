@@ -7608,6 +7608,16 @@ void proofFailure(i32 s, i32 code) {
             if (code==701 && site==reg(PROOF_EXPR) && (kind(site)==47 || kind(site)==37)) {
                 noteProof(ZERO_DIVISOR);
             }
+            // A failing prefix can block a mandatory theorem before
+            // theorem() has recorded the full statement span. Locate
+            // its delimiter without evaluating the unreachable claim.
+            if (kind(site)==PROVE && site==reg(VARIANT) && site>=at() && kind(site+1)==40) {
+                i32 stop=io_get(VALUE,s+1);
+                i32 close=exactSplit(site+2,stop,41);
+                if (close!=0 && close+1<stop && kind(close+1)==59) {
+                    fail(code,start(site),finish(close+1));
+                }
+            }
             fail(code, start(site), finish(site));
         }
     } else {

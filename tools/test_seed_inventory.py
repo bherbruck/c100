@@ -1804,7 +1804,7 @@ i32 rewritten(i32 p,i32 q,i32 a,i32 b,i32 t){
         data = json.loads(run.stdout)
         diag, = data["diagnostics"]
         assert not data["ok"] and diag["code"] == "E0700"
-        assert diag["start"] == path.read_bytes().index(b"#prove")
+        assert path.read_bytes()[diag["start"]:diag["end"]] == b"#prove(t==0);"
         if "obligations" in data:
             cast, proof = data["obligations"]
             assert cast["status"] == "refuted" and cast["enforcement"] == "guarded"
