@@ -1,5 +1,5 @@
 ; Linux x86-64 private fixture bindings, never linked by c100.
-; One owner task, two jobs, two sockets. No task stack address crosses a park.
+; One owner task, two jobs, two workers. No task stack address crosses a park.
 @received = private global i64 0
 @epoch = private global i64 0
 @retired = private global i64 0
@@ -8,7 +8,7 @@
 @error = private global [4 x i32] zeroinitializer
 @submission = private global %BatchFrame { i32 0, ptr @JOB, ptr @payload, ptr null, i64 2, i64 2, ptr @error, ptr @output, i1 false, i1 true }
 
-; Warm the real process pool before the executor starts. Use the ordinary
+; Warm the real worker pool before the executor starts. Use the ordinary
 ; checked trap and driver exit paths to reap even partially started teams.
 define internal void @prewarm() {
   %addr = call i64 @batchMap(i32 0, i64 1048928)
@@ -23,36 +23,6 @@ checked:
   call void @poolInstall(i32 0, i64 %addr)
   %ok = call i1 @poolGrow(i32 0, i64 0, i64 2)
   call void @guard(i1 %ok, i32 7, i32 0, i32 1)
-  ret void
-}
-
-; The worker already owns one ticket. Signal that claim and wait for the
-; test timer to release it. The owner uses the same exchange to release.
-define internal i64 @gateByte(i64 %fd, i64 %direction) {
-entry:
-  br label %retry
-retry:
-  %n = call i64 @poolTransfer(i32 0, i64 %fd, i64 %direction)
-  %again = icmp eq i64 %n, -4
-  br i1 %again, label %retry, label %done
-done:
-  ret i64 %n
-}
-
-define internal void @claimed() {
-  %link = load i32, ptr @workerLink
-  %fd = sext i32 %link to i64
-  %sent = call i64 @gateByte(i64 %fd, i64 1)
-  %ok = icmp eq i64 %sent, 1
-  br i1 %ok, label %wait, label %bad
-wait:
-  %n = call i64 @gateByte(i64 %fd, i64 0)
-  %valid = icmp eq i64 %n, 1
-  br i1 %valid, label %done, label %bad
-bad:
-  call void @exit(i32 2)
-  unreachable
-done:
   ret void
 }
 
@@ -78,6 +48,15 @@ define internal i64 @fixture(i32 %depth, i64 %op, i64 %a, i64 %b) {
     i64 12, label %slot
     i64 13, label %progress
     i64 14, label %record
+    i64 15, label %platform
+    i64 16, label %platform
+    i64 17, label %slot
+    i64 18, label %slot
+    i64 19, label %platform
+    i64 20, label %platform
+    i64 21, label %platform
+    i64 22, label %platform
+    i64 23, label %lost
   ]
 owner:
   %active = load i64, ptr @epoch
@@ -91,7 +70,7 @@ set:
   br i1 %ending, label %finish, label %done
 finish:
   store i64 %b, ptr @retired
-  store i64 0, ptr @input_fd
+  call void @detachInput()
   br label %done
 done:
   ret i64 %a
@@ -102,6 +81,7 @@ record:
   store i64 %a, ptr @received
   ret i64 %a
 prepare:
+  call void @resetClaims()
   store i32 %depth, ptr @submission
   store i64 0, ptr @received
   store i64 %a, ptr @payload
@@ -114,31 +94,17 @@ slot:
   %safe = icmp ult i64 %a, 2
   br i1 %safe, label %link, label %bad
 link:
-  %cell = getelementptr i32, ptr @poolLinks, i64 %a
-  %fd32 = load i32, ptr %cell
-  %fd = sext i32 %fd32 to i64
-  switch i64 %op, label %bad [
+  switch i64 %op, label %platform [
     i64 4, label %launch
-    i64 5, label %watch
-    i64 6, label %ack
-    i64 7, label %release
     i64 12, label %read
   ]
+platform:
+  %value = call i64 @observe(i64 %op, i64 %a)
+  ret i64 %value
 launch:
   %sent = call i1 @poolSend(i32 0, i64 %a)
   %result = zext i1 %sent to i64
   ret i64 %result
-watch:
-  store i64 %fd, ptr @input_fd
-  ret i64 1
-ack:
-  %state = call ptr @poolState(ptr %base, i64 %a)
-  %handle = ptrtoint ptr %state to i64
-  %phase = call i64 @poolAcquire(i32 0, i64 %handle)
-  ret i64 %phase
-release:
-  %n = call i64 @gateByte(i64 %fd, i64 1)
-  ret i64 %n
 audit:
   %status = call i64 @batchInspect(i32 0, i64 %frame, i64 %addr)
   ret i64 %status
@@ -160,6 +126,9 @@ read:
   %p = getelementptr i64, ptr @output, i64 %a
   %word = load i64, ptr %p
   ret i64 %word
+lost:
+  call void @guard(i1 false, i32 7, i32 0, i32 1)
+  unreachable
 bad:
   call void @require(i1 false)
   unreachable

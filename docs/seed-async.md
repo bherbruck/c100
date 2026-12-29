@@ -165,16 +165,24 @@ The baseline returns 42 through an ordinary one-worker `parallel_try_map`.
 The [test driver](../tools/test_worker_limits.py) compiles the same project
 through the installed compiler. Only the test driver binds the fixture's
 private `adapter` stub to [LLVM callbacks](../tests/parallel/async_jobs.ll).
-Calling that stub directly traps. The binding prewarms two processes
-before entering the FIFO scheduler and uses the generated map worker,
-pool signals, outcome checks, staging, trap reporting and teardown.
-The task executor waits on the pool sockets through its descriptor reader.
-This reserves the one input channel for completions throughout the test.
+Calling that stub directly traps. Both bindings prewarm two workers before
+entering the FIFO scheduler and use the generated map worker, outcome
+checks, staging, trap reporting and teardown.
+
+- The [process binding](../tests/parallel/async_process.ll) waits on pool
+  sockets through the task descriptor reader. This reserves the input
+  channel for worker completions.
+- The [thread binding](../tests/parallel/async_threads.ll) uses the real
+  `--threads-project` runtime with private guarded stacks, shared claims
+  and Linux thread tickets. The test driver selects the task constructor
+  identified by the same project's `--async` build and runs it on the
+  emitted FIFO executor in place of the synchronous entry. This is a
+  test-only binding. Combining the flags on the CLI remains unsupported.
 
 1. The C100 coordinator admits one pair at a time and rejects an invalid
    width, a concurrent submission, an old batch number or premature
-   retirement. It owns the batch until it has checked both completion
-   bytes and acquired both workers' published states.
+   retirement. It owns the batch until it has acquired and checked
+   both workers' published states.
 2. Each worker claims one job and signals a test barrier from inside
    the generated job wrapper. A sibling timer advances seven virtual
    ticks while the waiting task parks on the first outstanding completion.
@@ -183,21 +191,48 @@ This reserves the one input channel for completions throughout the test.
    before starting the timer to exercise cancellation partway through.
 3. Cancellation interrupts a wait before the first or second outstanding
    acknowledgment. A fresh child drains the unconsumed suffix exactly
-   once. Both children must be joined. The coordinator suppresses output
-   and retires the batch before admitting another. Running jobs finish
+   once. A separate case cancels the coordinator itself after admission.
+   The coordinator forwards that request to the waiting child before
+   releasing the workers. All children still join. The coordinator
+   suppresses output and retires the batch before admitting another.
+   Running jobs finish
    normally. A worker returning `None` still competes by job index with
    any worker trap. Two traps preserve the lower index's original span.
-4. At O0 and O2 the test compares the one-worker result, counts launches
-   and reaps, and injects a failed second fork, an interrupted read and a
-   failed claim read. It checks that both compilers reject a lost join,
-   a double join and a borrowed view crossing the wait at identical spans.
+4. Five batches use the same two workers. The successful result must
+   match the one-worker reference after exactly 35 virtual ticks. At O0
+   and O2 the harness traces process launches and reaps, thread creation
+   and release of both mappings. It injects partial launch, read and
+   futex failures, interrupted syscalls and a thread exit without an
+   acknowledgment. Both compilers must reject a lost join, a double
+   join and a borrowed view crossing the wait at identical spans.
 
-This test exercises a fixed pair in one immutable executable. Its batch
-numbers protect admission within that run. Live generation pinning,
-general capture checking, independent descriptor traffic, cancellation of
-the coordinator itself and parity across interpreters and thread backends
-remain open. The barrier tests virtual timer progress with jobs outstanding.
-It gives no wall-clock latency guarantee or throughput measurement.
+#### Waiting for shared-memory work
+
+The C100 `next_turn` policy samples a shared wake counter before checking
+the next gate or completion. It accepts the expected phase transition
+with acquire ordering. While the phase remains pending, a zero TID
+signals a dead worker. If another task is ready the waiter yields. With
+a timer pending it sleeps to the first deadline, behind existing sleepers
+at that tick. Cancellation is checked again on resumption.
+
+Only an idle executor can enter a timed private futex wait on the shared
+counter. The adapter checks that the ready, timer, reader and notified
+queues are empty before the syscall. Either worker can advance the
+counter after claiming a job or publishing completion. A wake racing
+the syscall changes the comparison word. A wake, `EAGAIN`, interruption
+or the existing 20 ms timeout all cause a fresh probe. The counter
+is a hint. Only the acquired worker state authorizes inspection.
+Before aborting, the fixture opens both test gates, including for a
+late claimant. The [ordinary pool shutdown](seed-parallel-map.md#joined-shared-memory-threads)
+then stops every recorded worker and waits for kernel-cleared TIDs
+before releasing the stack arena and shared batch mapping.
+
+This test exercises a fixed pair, one waiter and a single immutable
+executable. Its batch numbers protect admission within that run. Live
+generation pinning, general capture checking, independent descriptor
+traffic, multiple waiters and interpreter parity remain open. The barrier
+tests virtual timer progress with outstanding jobs. It gives no wall-clock
+latency guarantee or throughput measurement.
 
 ### Stack allocation and rollback
 

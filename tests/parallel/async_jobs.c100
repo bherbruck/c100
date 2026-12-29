@@ -16,6 +16,16 @@ const u64 STAGE = 11;
 const u64 RESULT = 12;
 const u64 PROGRESS = 13;
 const u64 RECORD_ACK = 14;
+const u64 THREADS = 15;
+const u64 GENERATION = 16;
+const u64 CLAIM = 17;
+const u64 ALIVE = 18;
+const u64 READY = 19;
+const u64 HAS_TIMER = 20;
+const u64 DEADLINE = 21;
+const u64 IDLE_WAIT = 22;
+const u64 FAILED = 23;
+const u64 DONE = 4294967296;
 
 // Private test binding only. The installed compiler must reject an
 // unbound adapter at execution. The test links it to async_jobs.ll.
@@ -64,6 +74,39 @@ i32 replay() {
 }
 
 async i32 baseline() { return replay(); }
+i32 main() { return replay(); }
+
+// A pending claim has state zero, a running ticket state one. Read
+// the wake sequence before observing either so a concurrent wake makes
+// the bounded wait return immediately. No physical wait can hide a ready
+// task or advance the virtual clock. A deadline uses the ordinary timer
+// queue in registration order. This fixture has one completion waiter.
+u64 next_turn(u64 slot, u32 phase, u64 now) {
+    u64 expected = cast<u64>(phase);
+    #check(slot < 2 && expected <= 1);
+    while (true) {
+        u64 seen = adapter(GENERATION,0,0);
+        u64 state = 0;
+        if (expected == 0) { state = adapter(CLAIM,slot,0); }
+        else { state = adapter(ACK,slot,0); }
+        if (state == expected + 1) { return DONE; }
+        if (state != expected || adapter(ALIVE,slot,0) != 1) {
+            return adapter(FAILED,slot,0);
+        }
+        if (adapter(READY,0,0) != 0) { return 0; }
+        if (adapter(HAS_TIMER,0,0) != 0) {
+            u64 due = adapter(DEADLINE,0,0);
+            #check(due > now && due - now <= 4294967295);
+            return due - now;
+        }
+        // Wake, EINTR, lost race and timeout all require another probe.
+        u64 status = adapter(IDLE_WAIT,seen,0);
+        if (status != 0 && status != 4 && status != 11 && status != 110) {
+            return adapter(FAILED,slot,status);
+        }
+    }
+    return 0;
+}
 
 // One batch, two slots, no nested submission and no admission backlog.
 // The coordinator owns an increasing epoch through the last acknowledgment.
@@ -80,10 +123,18 @@ bool retire(u64 epoch) {
 // Test gate only. The two messages come from inside distinct claimed jobs.
 // At least one worker must still own a job when the virtual timer wakes.
 async void started(u64 slot) {
-    #check(adapter(WATCH,slot,0) == 1);
-    match (await read_byte()) {
-        Some(b) => { #check(b == 1); }
-        None => { #check(false); }
+    if (adapter(THREADS,0,0) == 1) {
+        u64 ticks = next_turn(slot,0,now_ticks());
+        while (ticks != DONE) {
+            await sleep_ticks(cast<u32>(ticks));
+            ticks = next_turn(slot,0,now_ticks());
+        }
+    } else {
+        #check(adapter(WATCH,slot,0) == 1);
+        match (await read_byte()) {
+            Some(b) => { #check(b == 1); }
+            None => { #check(false); }
+        }
     }
 }
 
@@ -102,53 +153,73 @@ async bool drain(u64 epoch, u64 first, u64 limit, bool interruptible) {
     u64 slot = first;
     while (slot < limit) {
         #check(adapter(OWNER,0,0) == epoch);
-        #check(adapter(WATCH,slot,0) == 1);
-        match (await read_byte()) {
-            Some(b) => {
-                #check(b == 1 && adapter(ACK,slot,0) == 2);
-                #check(adapter(PROGRESS,0,0) == slot);
-                #check(adapter(RECORD_ACK,slot+1,0) == slot+1);
+        bool complete = false;
+        if (adapter(THREADS,0,0) == 1) {
+            while (!cancelled() && !complete) {
+                u64 ticks = next_turn(slot,1,now_ticks());
+                if (ticks == DONE) { complete = true; }
+                else { await sleep_ticks(cast<u32>(ticks)); }
             }
-            None => {
-                #check(interruptible && cancelled());
-                bool clean = await drain(epoch,slot,limit,false);
-                #check(clean);
-                return false;
+        } else {
+            #check(adapter(WATCH,slot,0) == 1);
+            match (await read_byte()) {
+                Some(b) => { #check(b == 1); complete = true; }
+                None => {}
             }
         }
+        if (!complete) {
+            #check(interruptible && cancelled());
+            bool clean = await drain(epoch,slot,limit,false);
+            #check(clean);
+            return false;
+        }
+        #check(adapter(ACK,slot,0) == 2 && adapter(PROGRESS,0,0) == slot);
+        #check(adapter(RECORD_ACK,slot+1,0) == slot+1);
         slot = slot + 1;
     }
     return true;
+}
+
+void activate_or_release(u64 op, u64 slot) {
+    #check(op == ACTIVATE || op == RELEASE);
+    if (adapter(op,slot,0) != 1) {
+        u64 ignored = adapter(FAILED,slot,0);
+    }
 }
 
 async u32 run_pair(u64 epoch, u64 first, u64 last, bool stop, u64 consumed) {
     #check(consumed <= 1);
     #check(admit(epoch,2));
     #check(adapter(PREPARE,first,last) == 1);
-    #check(adapter(ACTIVATE,0,0) == 1 && adapter(ACTIVATE,1,0) == 1);
+    activate_or_release(ACTIVATE,0);
+    activate_or_release(ACTIVATE,1);
     await started(0);
     await started(1);
     if (consumed == 1) {
         // Leave just the second acknowledgment pending for cancellation.
-        #check(adapter(RELEASE,0,0) == 1);
+        activate_or_release(RELEASE,0);
         bool delivered = await drain(epoch,0,1,false);
         #check(delivered && adapter(PROGRESS,0,0) == 1);
     }
     u64 start = now_ticks();
     bool deliver = false;
+    bool suppress = stop;
     scope {
         auto replies = spawn drain(epoch,consumed,2,true);
         auto clock = spawn alarm(epoch);
         u64 elapsed = await clock;
         #check(elapsed == start + 7);
-        if (stop) { request_cancel(replies); }
+        if (cancelled()) { suppress = true; }
+        if (suppress) { request_cancel(replies); }
         // Release in reverse order when both slots are pending.
-        #check(adapter(RELEASE,1,0) == 1);
-        if (consumed == 0) { #check(adapter(RELEASE,0,0) == 1); }
+        activate_or_release(RELEASE,1);
+        if (consumed == 0) { activate_or_release(RELEASE,0); }
         bool complete = await replies;
         deliver = complete;
     }
-    #check(stop != deliver);
+    #check(suppress != deliver);
+    // Cancellation during the last join still forbids publication.
+    if (cancelled()) { deliver = false; }
     #check(adapter(OWNER,0,0) == epoch);
     #check(adapter(PROGRESS,0,0) == 2);
     u64 code = adapter(INSPECT,0,0);
@@ -187,8 +258,16 @@ async i32 probe() {
     // Lower cancellation wins even when the other worker traps.
     u32 declined = await run_pair(3,workers.make_job(0,2,84),workers.make_job(1,1,13),false,0);
     #check(declined == 97);
-    u32 accepted = await run_pair(4,x,y,false,0);
-    #check(accepted == 42 && now_ticks() == 28);
+    scope {
+        auto coordinator = spawn run_pair(4,x,y,false,0);
+        await yield_now();
+        #check(adapter(OWNER,0,0) == 4);
+        request_cancel(coordinator);
+        u32 discarded = await coordinator;
+        #check(discarded == 97 && adapter(OWNER,0,0) == 0);
+    }
+    u32 accepted = await run_pair(5,x,y,false,0);
+    #check(accepted == 42 && now_ticks() == 35);
     return cast<i32>(accepted);
 }
 
