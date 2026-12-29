@@ -10,18 +10,18 @@
   },
   "bindings": {
     "accuracyNames": 10,
-    "api": 3049,
+    "api": 3083,
     "arenaNames": 44,
-    "calls": 9210,
-    "modules": 921,
-    "symbols": 53612,
+    "calls": 9307,
+    "modules": 927,
+    "symbols": 54442,
     "taskEvents": 304,
     "templateNames": 105,
     "templates": 105
   },
-  "corpusSHA256": "a290e5eaca99b067a581ba9e3a54e6dd916147b6a773e769e97ddaf622994242",
+  "corpusSHA256": "a35bb65af71d57b9e0004f5ae2217fa9de30047813d9e198efd66825a28f132e",
   "counts": {
-    "accepted": 921,
+    "accepted": 927,
     "rejected": 169
   },
   "gaps": [],
@@ -33,7 +33,7 @@
       "accepted": 32
     },
     "literal": {
-      "accepted": 843,
+      "accepted": 849,
       "rejected": 162
     },
     "test": {
@@ -44,35 +44,58 @@
       "accepted": 19
     }
   },
-  "inputs": 1090,
+  "inputs": 1096,
   "installedCLI": true,
   "libraryLLVM": {
     "explicitAdapter": 5,
-    "verified": 500
+    "verified": 503
   },
   "llvm": {
     "explicitAdapter": 15,
-    "verified": 401
+    "verified": 404
   },
+  "messageDifferences": [
+    {
+      "code": "E0400",
+      "origin": "test_generics.py:100",
+      "reference": "Expanding generic recursion at 'grow' exceeds depth 48",
+      "sha256": "2e7d3d2dfdacb6dbd25efc348a62ec220a1efe6e03d86426ba89d0a5f0e3949b",
+      "standalone": "Expanding generic recursion at 'grow' exceeds tagged type depth 32"
+    },
+    {
+      "code": "E0400",
+      "origin": "test_seed_generics.py:304",
+      "reference": "Expanding generic recursion at 'grow' exceeds depth 48",
+      "sha256": "dc26f1263c25f26be62bed7cf9f5cbb7e888d89ead46c5db7115e6c4b117e241",
+      "standalone": "Expanding generic recursion at 'grow' exceeds tagged type depth 32"
+    }
+  ],
   "nativeO2": {
-    "matchedResult": 335,
-    "matchedTrap": 65,
+    "matchedResult": 337,
+    "matchedTrap": 66,
     "unboundedLoopExcluded": 1
   },
   "primaryMessages": {
     "E0001": 2,
-    "E0100": 69
+    "E0100": 69,
+    "E0301": 30,
+    "E0400": 22,
+    "E0401": 3,
+    "E0500": 14,
+    "E0600": 5,
+    "E0700": 14,
+    "E0701": 8
   },
   "schema": 1,
   "tokens": {
-    "accepted": 1088,
+    "accepted": 1094,
     "rejected": 2,
-    "spans": 251090
+    "spans": 255276
   },
   "vm": {
     "infiniteLoopDirectOnly": 1,
-    "matchedResult": 334,
+    "matchedResult": 336,
     "matchedResultWithExplicitFuel": 1,
-    "matchedTrap": 65
+    "matchedTrap": 66
   }
 }
