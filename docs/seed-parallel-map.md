@@ -588,6 +588,12 @@ up to three arguments from a fixed table. Slot zero ends the arguments.
 Only certification and replay can select the bounded proof name, which
 the child terminates after at most 127 bytes. Requests cannot provide
 a program path, environment or arbitrary command-line flags.
+The compiler-only `//+msrc` block accepts the project directory and
+relative path. Four callbacks open a confined file, inspect its mode
+and size, read bytes and close the descriptor. C100 checks for a
+regular file of at most 4 MiB. The read has one extra byte of capacity
+to detect growth. Its result must equal the observed size and the close
+must succeed before the snapshot length becomes available.
 
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function

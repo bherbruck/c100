@@ -351,6 +351,9 @@ select or replace those descriptors. Requests accept relative regular
 `.`, `..`, backslashes, symlinks and crossing mounts are refused.
 The host uses `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV`
 with no fallback. It reads an entry snapshot of at most 4 MiB.
+For a file request the server checks that a single read returns exactly
+the size recorded by `fstat`. It rejects a short read, growth beyond
+that size or a failed close. A same-size edit can still go undetected.
 The direct compiler resolves imports under those same restrictions and
 rejects cycles, mismatched module names, repeated dependency identities
 and project shadows of separately installed standard modules. The graph
