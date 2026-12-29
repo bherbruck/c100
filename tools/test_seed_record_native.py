@@ -546,14 +546,18 @@ def packed_packets():
     yield "packed_owner", source.replace("auto p=first;", "own Packet* p=alloc(first);").replace(
         "return n;", "free(p);return n;"), 42
 
-    # The record uses both ceilings exactly. One more full word in
-    # place of a byte would make this a declaration-only layout.
-    a = ",".join(map(str, range(876)))
-    b = ",".join(str(i % 256) for i in range(1172))
-    yield "mixed_2048", f"""module mixed;
-struct Mixed {{ u64[876] a; u8[1172] b; }};
+    # Keep the prior boundary and exercise both current ceilings.
+    # Each mixed record needs 1,023 words. Replacing one more byte
+    # with a full word makes storage fail at the same logical width.
+    for cells, words in ((2048, 876), (4096, 584)):
+        length = cells - words
+        assert words + (length + 7) // 8 == 1023
+        a = ",".join(map(str, range(words)))
+        b = ",".join(str(i % 256) for i in range(length))
+        yield f"mixed_{cells}", f"""module mixed;
+struct Mixed {{ u64[{words}] a; u8[{length}] b; }};
 Mixed make() {{ return Mixed{{a:[{a}],b:[{b}]}}; }}
-void inspect(Mixed x) {{ #check(x.a[875]==875 && x.b[1171]==147); }}
+void inspect(Mixed x) {{ #check(x.a[{words-1}]=={words-1} && x.b[{length-1}]=={(length-1)%256}); }}
 void exercise() {{ inspect(make()); }}
 i32 main() {{ exercise(); return 42; }}
 """, 42
@@ -624,7 +628,8 @@ def record_limits():
     yield record_layout(1024) + "i32 main(){return 0;}"
     yield from storage_errors()
     # Both bounds matter, and a tag keeps its full union width.
-    for fields in ("u64[877] a;u8[1171] b;", "u8[4096] a;bool b;", "Option<u8[1023]> v;"):
+    for fields in ("u64[877] a;u8[1171] b;", "u64[585] a;u8[3511] b;",
+                   "u8[4096] a;bool b;", "Option<u8[1023]> v;"):
         yield f"module limits;struct S{{{fields}}};void use(S value){{}}i32 main(){{return 0;}}"
 
     # Legal 1023-cell layout, two independent temporaries need 1025 slots.
@@ -813,7 +818,7 @@ def compare(folder, env):
         assert len(modules) == 1, name
         ir, errors = modules.pop()
         assert not errors and b"#include" not in ir and b"_start" in ir, name
-        if name in ("layout_1023", "packed_1023", "packed_2048", "mixed_2048"):
+        if name in ("layout_1023", "packed_1023", "packed_2048", "mixed_2048", "mixed_4096"):
             # No separate alloca for a field. Copies of the record use
             # its full physical width, including the final partial byte group.
             width = {"packed_1023": b"128", "packed_2048": b"257"}.get(name, b"1023")
