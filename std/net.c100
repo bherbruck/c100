@@ -190,3 +190,20 @@ pub i64 receive_packet(Datagrams io, i64 local, i64 peer, slice_mut<u8> bytes, B
     }
     return -110;
 }
+
+// Each binder grants one local endpoint. The exchange borrows both
+// keys until it returns. Release each fresh key once, client first.
+pub type Bind = fn() -> i64;
+pub struct DatagramPair { Bind bind_server; Bind bind_client; KeyOperation close; Exchange exchange; };
+
+pub i64 with_datagrams(DatagramPair pair) {
+    i64 server=pair.bind_server();
+    if (server<0) { return server; }
+    if (server==0) { return -5; }
+    i64 client=pair.bind_client();
+    if (client==0 || client==server) { client=-5; }
+    if (client<0) { return after_close(client,pair.close(server)); }
+    i64 status=pair.exchange(client,server);
+    status=after_close(status,pair.close(client));
+    return after_close(status,pair.close(server));
+}

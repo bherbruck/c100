@@ -342,7 +342,8 @@ program requires networking.
 
 For TCP replace both the declaration and invocation of `linux_listen()`
 with `linux_listen6()`. The connector uses the live listener's family.
-For UDP use `linux_datagram6()` at both endpoints. The same clock, timer,
+For UDP change the declaration and both `DatagramPair` callbacks
+from `linux_datagram` to `linux_datagram6`. The same clock, timer,
 wait and close operations work on either family. The profile requires
 Linux IPv6 loopback support for these calls. It never retries over IPv4.
 
@@ -352,6 +353,33 @@ Only `::1` with scope ID zero is accepted. Both families check the
 kernel address length and exact loopback address before use.
 
 ## Datagram boundaries
+
+Use `net.with_datagrams(pair)` to let the library own two local UDP
+endpoints for a single exchange. The [datagram](../examples/network/datagrams.c100)
+and [DNS](../examples/network/resolver.c100) examples supply a
+`net.DatagramPair` with four callbacks.
+
+| Callback | Contract |
+| --- | --- |
+| `bind_server()` | Bind the server and return a fresh positive key or a negative error. |
+| `bind_client()` | Bind a client in the same address family and return a distinct positive key or a negative error. |
+| `exchange(client, server)` | Borrow both keys until return. Own any timers and choose the transfer budgets. Return zero or a negative error. |
+| `close(key)` | Retire one key and report success or a negative error. |
+
+Both binders may use the same function. The helper rejects zero or a
+duplicate key with `-5` and skips the exchange on any acquisition
+failure. It closes each acquired key once on ordinary return, client
+first, and preserves the first failure even if a later close fails.
+Positive exchange and close results become `-5`. The callbacks remain
+responsible for choosing compatible families. The helper grants no
+additional network access.
+
+The [platform tests](../tools/test_seed_platform.py) check scripted
+bind, cancellation and cleanup failures without sockets. The Linux
+tests reserve 15 of the 16 resource slots, repeatedly fail the second
+bind, and verify that a fresh endpoint still fits. They inject failures
+during acquisition, exchange and close and check descriptor retirement
+order on both address families.
 
 The plaintext loopback profile adds a checked C100 function,
 `transferPacket` (`@dgram49`). The Linux adapter owns the socket

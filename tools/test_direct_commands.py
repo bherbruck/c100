@@ -2320,7 +2320,8 @@ def loopback_commands(folder):
     for stem in ("loopback", "datagrams", "resolver"):
         source = folder/(stem + "6.c100")
         original = (base/(stem + ".c100")).read_bytes()
-        source.write_bytes(original.replace(b"linux_datagram(", b"linux_datagram6(")
+        # The UDP examples also pass the binder as a thin callback.
+        source.write_bytes(original.replace(b"linux_datagram", b"linux_datagram6")
                            .replace(b"linux_listen(", b"linux_listen6("))
         run("run", "--root", base, "--opt", "2")
     for name in ("wire.c100", "partial.c100"):
