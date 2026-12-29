@@ -82,6 +82,7 @@ void pair(slice_mut<i32> x,slice_mut<i32> y){x[0]=y[0];}
 void mix(slice_mut<i32> x,slice<i32> y){x[0]=y[0];}
 void data(slice_mut<i32> x,i32 v){x[0]=v;}
 usize zero(slice_mut<i32> x){return 0;}
+usize write_index(slice_mut<i32> x){x[0]=42;return 0;}
 usize shared(slice<i32> x){return 0;}
 """
 BORROW = "auto a=[1,2];auto p=view_mut(a,0,2);"
@@ -223,12 +224,25 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed mutable ") as tmp:
         path.write_text("module demo;" + decl + "i32 main(){return 0;}")
         check(path, code)
 
-    # The seed holds temporary reborrows across the entire subscript
-    # and their named parents throughout bound evaluation.
-    for body in ["auto x=view_mut(p,0,a.len);", "auto y=view(p,0,1)[zero(p)];"]:
+    # The original slice is last used to create the local subview.
+    # In an index, a temporary reborrow ends before loading the element.
+    for body, result in [
+        ("auto x=view_mut(p,0,a.len);return 0;", 0),
+        ("auto x=(view_mut(p,0,a.len));x[0]=42;return a[0];", 42),
+        ("auto y=view(p,0,1)[zero(p)];return 0;", 0),
+        ("return view(p,0,1)[write_index(p)];", 42),
+        ("return view_mut(p,0,1)[write_index(p)];", 42),
+    ]:
+        path.write_text("module demo;" + FUNCS + "i32 main(){" + BORROW + body + "}")
+        compare(path, out, result)
+    # A later use of the parent, access via a different path, or a
+    # callee that still needs the slice must remain a conflict.
+    for body in ["auto x=view_mut(p,0,a.len);take(p);",
+                 "auto x=view_mut(p,0,a.len)[0];",
+                 "auto x=view(p,0,1)[zero(view_mut(a,0,1))];",
+                 "take(view_mut(p,0,a.len));"]:
         path.write_text("module demo;" + FUNCS + "i32 main(){" + BORROW + body + "return 0;}")
-        check(path, stages=STAGES[:1])
-        check(path, "E0500", STAGES[1:])
+        check(path, "E0500")
         out.write_bytes(b"previous output")
         run(STAGES[2], "build", path, "-o", out, status=1)
         assert out.read_bytes() == b"previous output"

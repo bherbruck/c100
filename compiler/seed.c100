@@ -3193,6 +3193,19 @@ void borrowArgument(i32 arg, i32 param) {
     hold(arg, mode(ty));
 }
 
+// A view that directly initializes a local needs the root reservation
+// across both bounds. A following index or argument conversion uses
+// the parent again and must keep that named loan live as well.
+bool viewInitializer(i32 t) {
+    i32 first=t;
+    while (first>1 && kind(first-1)==40) { first=first-1; }
+    if (first<=2 || kind(first-1)!=61 || kind(first-2)!=ID || reg(DESTINATION)!=0) { return false; }
+    i32 close=exactSplit(t+2,reg(LEX_NEXT),41);
+    if (close==0) { return false; }
+    while (first<t && kind(close+1)==41) { first=first+1; close=close+1; }
+    return first==t && kind(close+1)==59;
+}
+
 i32 makeView() {
     i32 t = at();
     bool exclusive = peek() == MUT_VIEW;
@@ -3207,8 +3220,8 @@ i32 makeView() {
             if (n == 1) {
                 set(LEFT, t, arg);
                 if (!sequence(valueType(arg))) { reject(400, arg); }
-                // Keep the original lvalue for emission, and hold the
-                // named source live throughout evaluation of both bounds.
+                // Keep the original lvalue for emission and reserve
+                // the entire source while evaluating the bounds.
                 i32 parent = projectedRoot(arg, exclusive);
                 i32 path = borrowPath(parent);
                 if (exclusive) {
@@ -3218,7 +3231,9 @@ i32 makeView() {
                     checkAccess(path, arg, SHARE, at());
                     hold(parent, SHARE);
                 }
-                if (sliceType(valueType(parent)) || loan(valueType(parent))) { hold(t, KEEP); }
+                if (sliceType(valueType(parent)) || loan(valueType(parent))) {
+                    if (parent!=arg || !sliceType(valueType(parent)) || !viewInitializer(t)) { hold(t, KEEP); }
+                }
             }
             if (n == 2) { set(RIGHT, t, arg); }
             if (n == 3) { set(TYPE_BINDING, t, arg); }
@@ -4264,8 +4279,15 @@ i32 holdIndexedBase(i32 base) {
     if (!sliceType(valueType(base))) { return 0; }
     if (kind(base) == ID) { hold(base, KEEP); }
     else {
-        // Reserve a temporary view and keep its named parent live too.
+        // Computing an index can reborrow the named slice through
+        // which the temporary was formed. Its address and length are
+        // fixed, and the subscript call finishes before the access.
+        // Keep the parent live, blocking other paths to the root.
         i32 source = projectedRoot(io_get(LEFT, base), false);
+        if (sliceType(valueType(source)) && source==io_get(LEFT,base)) {
+            hold(source,KEEP);
+            return 0;
+        }
         if (sliceType(valueType(source)) || loan(valueType(source))) { hold(source, KEEP); }
         if (mutableSlice(valueType(base))) { hold(base, RESERVE); }
         else { hold(base, SHARE); }

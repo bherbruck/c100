@@ -576,12 +576,12 @@ for lifetime and bounds rules.
 
 The seed keeps each borrowed argument live through subsequent arguments
 and the call. It reserves the source while evaluating range bounds and
-the destination while evaluating a store. It also keeps a named parent
-live through reborrow bounds and reserves a temporary view during
-index evaluation, including each subsequent index inside a nested field. These checks can reject code accepted by stage zero.
-Prefer `view_mut(parent, 0, parent.len)` to reading the backing array
-while using the parent. Evaluate an index before taking the view if
-computing that index needs another borrow of the same data.
+the destination while evaluating a store. For a local initialized directly
+from a subview, the parent slice's last use can precede evaluation of the
+bounds. An immediate subscript can borrow that same named slice to
+compute the index. The temporary borrow ends before access to the element.
+A conflicting path through the backing array remains invalid. The seed
+still reserves views of deeper projections during index evaluation.
 
 Indexing a mutable slice, including a read, counts as an external effect
 and violates `#pure`. Reading `.len` and creating a view add no effect
