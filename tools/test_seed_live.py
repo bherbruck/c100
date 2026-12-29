@@ -449,6 +449,68 @@ i32 main(){return choose(0)+2;}
                 src.write_text(head+middle+tail)
                 assert ask("reload 2")["revision"] == 3
                 assert ask("call main")["value"] == 42
+            # Match a raw prefix and shifted suffix on both sides of
+            # this mixed module. A second edit in the distant body must
+            # invalidate the suffix, even at the same byte and token width.
+            first = "module intervals; type Num=i32; i32 left(){return 10;}"
+            second = "i32 middle(){return 20;}"
+            last = "i32 right(){return 12;} i32 main(){return left()+middle()+right();}"
+            src.write_text(first+pad+second+pad+last)
+            with live_session(folder/"bin/c100", src, *backend) as ask:
+                assert ask("call main")["value"] == 42
+                for revision, (term, end, value) in enumerate([
+                    ("1+20", "12", 43), ("22", "13", 45), ("2+21", "13", 46),
+                    ("24", "14", 48), ("20", "12", 42),
+                ], 1):
+                    current = first+pad+second.replace("20", term)+pad+last.replace("12", end)
+                    src.write_text(current)
+                    assert ask(f"reload {revision}")["revision"] == revision+1
+                    assert ask("call main")["value"] == value
+                    # Rejection cannot leak the comparison ranges or body
+                    # markers of this candidate into the following edit.
+                    bad = current.replace("10;", "11;").replace(f"return {end};", "return xx;")
+                    src.write_text(bad)
+                    rejected = ask(f"reload {revision+1}", False)
+                    assert rejected["revision"] == revision+1
+                    problem, = rejected["diagnostics"]
+                    assert problem == {"code": "E0301", "start": bad.index("xx"),
+                                       "end": bad.index("xx")+2}, rejected
+                    assert ask("call main")["value"] == value
+            # An unchanged body cannot validate a new signature. Move
+            # type declarations across the body and check each malformed
+            # parameter list or contract against a cold parse.
+            alias = "type Row=i32[2];"
+            entry = "i32 main(){return answer(41);}"
+            signature = "i32 answer(i32 n)#requires((n>=0) && (n<100))"
+            good = "module header;" + pad + alias + signature + "{return n+1;}" + pad + entry
+            src.write_text(good)
+            with live_session(folder/"bin/c100", src, *backend) as ask:
+                assert ask("call main")["value"] == 42
+                for text in (
+                    good.replace("i32 n)", "i32 n}"),
+                    good.replace("i32 n)", "i32 n;"),
+                    good.replace("i32 n)", "i32 n"),
+                    good.replace("i32 n)", "Pair{x:1})"),
+                    good.replace("(n<100)", "(n[0)"),
+                    good.replace("i32 n)", "fn(i32 a->i32 n)"),
+                    good.split("n<100")[0],
+                ):
+                    src.write_text(text)
+                    cold = subprocess.run([folder/"bin/c100", "interpret", src],
+                                          capture_output=True, env={"PATH": ""}, timeout=10)
+                    failure = ask("reload 1", False)
+                    issue, = failure["diagnostics"]
+                    expected = f'{issue["code"]} at [{issue["start"]},{issue["end"]})\n'
+                    assert cold.returncode == 1 and cold.stderr == expected.encode(), (text, failure, cold)
+                    assert failure["revision"] == 1 and ask("call main")["value"] == 42
+                src.write_text(good.replace(alias, "").replace(entry, alias+entry))
+                moved = ask("reload 1", False)
+                assert moved["error"] == "incompatible interface" and moved["revision"] == 1
+                assert ask("call main")["value"] == 42
+                src.write_text(good.replace("n+1", "n+2"))
+                assert ask("reload 1")["revision"] == 2
+                assert ask("call main")["value"] == 43
+
     print("Recomputed balanced blocks and rolled back failed edits in both engines")
 
 
@@ -790,6 +852,43 @@ def live_source_words(folder):
                 src.write_text(" " + prefix + "3" + suffix)
                 assert ask("reload 2")["revision"] == 3
                 assert ask("call main")["value"] == 3
+
+        # Exercise every word in a 256-byte block, including its last
+        # byte, at different alignments. Both liveIdentical (file origin)
+        # and the body comparison (opening brace) must see the edit.
+        for lane in range(8):
+            head = "module words;" + " "*lane + "i32 f()"
+            body = "{return 1;"+ " "*512 + "}"
+            tail = "i32 main(){return f();}"
+            source = head + body + tail
+            src.write_text(source)
+            with live_session(cli, src) as ask:
+                revision = 1
+                for word in range(lane, 32, 8):
+                    offset = 256 + 8*word + lane
+                    for origin in (0, len(head)):
+                        at = origin + offset
+                        assert source[at] == " "
+                        src.write_text(source[:at] + "@" + source[at+1:])
+                        failed = ask(f"reload {revision}", False)
+                        assert failed["revision"] == revision
+                        assert failed["diagnostics"] == [
+                            {"code": "E0001", "start": at, "end": at+1}], failed
+                        assert ask("call main")["value"] == 1
+                    # Keep the same token count and the body width.
+                    width = offset - len("{return ")
+                    changed = head + "{" + " "*width + "return 2;" + " "*(512-width) + "}" + tail
+                    assert len(source) == len(changed)
+                    for value in (1, 2):
+                        src.write_text(changed.replace("return 2;", f"return {value};"))
+                        result = ask(f"reload {revision}")
+                        revision += 1
+                        assert result["revision"] == revision
+                        assert result["semantic_checked"] == 1 and result["semantic_reused"] == 1
+                        assert ask("call main")["value"] == value
+                    src.write_text(source)
+                    assert ask(f"reload {revision}")["revision"] == revision+1
+                    revision += 1
 
         # Return ranges even when the declaration exceeds a command packet.
         # Reused callers must move with trivia inserted before the callee.
