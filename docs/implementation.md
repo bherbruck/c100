@@ -1,6 +1,6 @@
 # Who builds and runs C100
 
-The Linux x86-64 default in 0.166 is the C99 driver `build/c100`.
+The Linux x86-64 default in 0.167 is the C99 driver `build/c100`.
 The separate [standalone installation](direct-dist.md) uses
 `bin/c100` and rebuilds without the C99 driver. The
 [cutover checklist](production.md#cutover-checks) tracks
