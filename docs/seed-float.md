@@ -449,6 +449,23 @@ and loop backedges. A copied or reconstructed input NaN therefore
 keeps its own payload. No runtime tag travels with a value or crosses
 the ABI. See the [mesh and geometry measurements](../bench/mesh-locals.md).
 
+For example, a branch that assigns `x=x*1.0` and an alternative
+that assigns `x=x/1.0` can merge before `read(x)`. The argument
+observes canonical arithmetic bits even if LLVM later inlines the
+call. If either branch assigns `x=f64_from_bits(bits)` or `x=-x`,
+all arithmetic assignments to `x` pack eagerly. The first alternative
+must preserve the supplied payload, and the second must toggle the
+sign of the already canonical result. The same rule applies when the
+assignment reaches the observer on a later loop iteration.
+
+The [boundary suite](../tools/test_seed_import_native.py) exercises
+these joins, forwarded borrows, shared captures, indirect calls and
+transactional output at both precisions. The [direct export
+profile](seed-exports.md#seed-limits) rejects suspension and foreign
+imports throughout the graph, including in private helpers. Separate
+async and C-import test programs verify the eager binary64 encoding
+after a yield and at a C function argument, respectively.
+
 The [native vector suite](../tools/test_seed_float_native.py) checks
 both widths against the rational reference, including signed zeros,
 subnormals, signaling and quiet NaNs, cancellation, infinity and
