@@ -2229,6 +2229,19 @@ bool conversionLabel(i32 ty) {
     return declarationLabel(ty-ENUM_BASE);
 }
 
+bool spellConversion(i32 expected,i32 actual) {
+    if (handle(actual) && (tagged(expected) || arrayType(expected))) { return true; }
+    return conversionLabel(expected) && (conversionLabel(actual) || handle(actual));
+}
+
+// The task conversion vocabulary names only the outer constructor.
+// Both the JSON and the private editor transport use these fixed words.
+u64 taskDestination(i32 ty) {
+    if (arrayType(ty)) { /* array */ return 32685996385; }
+    if (errorType(ty)==0) { /* Option */ return 3809589672015; }
+    /* Result */ return 4014967943890;
+}
+
 void rejectConversion(i32 t,i32 want,i32 ty) {
     if (sourceDetail() || editorDetails()) {
         i32 actual=ty;
@@ -2238,7 +2251,7 @@ void rejectConversion(i32 t,i32 want,i32 ty) {
             diagnose(400,start(t),finish(t),0,want,cast<u64>(actual));
             return;
         }
-        if (conversionLabel(want) && (conversionLabel(actual) || handle(actual))) {
+        if (spellConversion(want,actual)) {
             if (editorDetails()) {
                 set(CERT_STATE,EDITOR_EXPECTED,want);
                 set(CERT_STATE,EDITOR_ACTUAL,actual);
@@ -3111,6 +3124,16 @@ i32 inferred(i32 root) {
 // was a qualified name spread across three tokens.
 i32 bindingType(i32 s) { return valueType(s); }
 
+void arithmeticHint(i32 a,i32 z) {
+    i32 x=valueType(a);
+    i32 y=valueType(z);
+    i32 hint=io_get(SYMBOL,reg(CURRENT));
+    if (numberType(hint)) {
+        if (x!=hint && x!=INT && !(floatHint(x) && floatType(hint))) { rejectConversion(a,hint,x); }
+        if (y!=hint && y!=INT && !(floatHint(y) && floatType(hint))) { rejectConversion(z,hint,y); }
+    }
+}
+
 // Called only after an incompatible binary expression has been
 // established. A direct numeric return supplies an arithmetic hint.
 // Otherwise an untyped left operand takes its type from its peer.
@@ -3119,11 +3142,7 @@ void badOperands(i32 t,i32 a,i32 z) {
     i32 y=valueType(z);
     i32 op=kind(t);
     if (precedence(op)>=5 && kind(a-1)==RETURN && peek()==59 && reg(CURRENT)>0) {
-        i32 hint=io_get(SYMBOL,reg(CURRENT));
-        if (numberType(hint)) {
-            if (x!=hint && x!=INT && !(floatHint(x) && floatType(hint))) { rejectConversion(a,hint,x); }
-            if (y!=hint && y!=INT && !(floatHint(y) && floatType(hint))) { rejectConversion(z,hint,y); }
-        }
+        arithmeticHint(a,z);
     }
     if (x!=y) {
         if (untypedNumber(x)) { rejectConversion(a,y,x); }
@@ -3143,7 +3162,7 @@ void badOperands(i32 t,i32 a,i32 z) {
     reject(400,t);
 }
 
-i32 commonType(i32 t, i32 a, i32 z) {
+i32 commonType(i32 first,i32 t, i32 a, i32 z) {
     i32 x = valueType(a);
     i32 y = valueType(z);
     if (kind(t) == AND || kind(t) == OR) {
@@ -3159,7 +3178,15 @@ i32 commonType(i32 t, i32 a, i32 z) {
         if (precedence(kind(t)) >= 5) { return PENDING_TRY; }
         reject(400, t);
     }
-    if (handle(x) || handle(y)) { reject(400, t); }
+    if (handle(x) || handle(y)) {
+        // The root token of a call is its opening parenthesis. Test
+        // the source expression's first token for the return context.
+        if (precedence(kind(t))>=5 && kind(first-1)==RETURN && peek()==59 && reg(CURRENT)>0) {
+            arithmeticHint(a,z);
+        }
+        if (handle(y) && !untypedNumber(x)) { rejectConversion(z,x,y); }
+        reject(400,t);
+    }
     if (pointer(x) || pointer(y)) { reject(400, t); }
     if (recordType(x) || recordType(y) || sequence(x) || sequence(y)) { reject(400, t); }
     if (x < 0 || y < 0) {
@@ -3194,10 +3221,10 @@ void skipGroup() {
     i32 depth = 1;
     while (depth > 0) {
         i32 k = peek();
-        // A misplaced ')' inside an index can appear to close the
-        // whole contract. Check its grammar before skipping ahead to
-        // the body. This walk never resolves names or checks types.
-        if (k == 91 && contract) {
+        // An index may contain a misplaced ')' and an application
+        // may contain a callback type rather than a lambda. Check
+        // the grammar without resolving either form in a contract.
+        if ((k==91 || k==APPLY) && contract) {
             save(CURSOR,opening);
             syntaxPredicate();
             return;
@@ -4044,6 +4071,12 @@ void rejectClause(i32 t,i32 reason) {
             next = next + 2;
             continue;
         }
+        if (kind(next)==APPLY) {
+            save(CURSOR,next+1);
+            syntaxArguments();
+            next=at();
+            if (peek()!=40) { grammarError(40); }
+        }
         if (kind(next) == 40) {
             reason = clauseCallReason(t,next);
             save(CURSOR,next+1);
@@ -4073,7 +4106,7 @@ void rejectClause(i32 t,i32 reason) {
 // before blaming an outer postfix, without consulting the operand type.
 void checkClausePostfix(i32 first, i32 next) {
     while (kind(next) == 46 && kind(next+1) == ID) { next = next+2; }
-    if (kind(next)==91 || kind(next)==63 || kind(next)==40) {
+    if (kind(next)==91 || kind(next)==63 || kind(next)==40 || kind(next)==APPLY) {
         if (peek()==40) { syntaxPredicate(); }
         save(CURSOR,next);
         rejectClause(first,CLAUSE_EXPRESSION);
@@ -4831,6 +4864,7 @@ i32 groupedName(i32 first,i32 name) {
     }
     if (remaining!=0) { return 0; }
     bool application=kind(last+1)==APPLY;
+    if (application && reg(CLAUSE)!=0) { checkClausePostfix(name,last+1); }
     // A grouped constructor still takes its type from the enclosing
     // slot. Leave bound names, bare None and specification calls to
     // their ordinary resolution paths.
@@ -4938,7 +4972,10 @@ i32 primary() {
         advance();
         rejectClause(t,CLAUSE_CALL);
     }
-    if ((viewKeyword(k) || k==ALLOC || k==FREE) && kind(t+1)!=40) { reject(301,t); }
+    if ((viewKeyword(k) || k==ALLOC || k==FREE) && kind(t+1)!=40) {
+        if (reg(CLAUSE)!=0 && kind(t+1)==APPLY) { checkClausePostfix(t,t+1); }
+        reject(301,t);
+    }
     if (k == 38 || k == 42 || k == MOVE || k == ALLOC || k == FREE) { return pointerExpr(t); }
     if (viewKeyword(k)) { advance(); return makeView(t,t); }
     if (k == CAST) {
@@ -5545,7 +5582,7 @@ i32 tree(i32 min) {
             k = valueType(a);
             if (k == INT) { k = valueType(z); }
         } else {
-            k = commonType(t, a, z);
+            k = commonType(first,t, a, z);
             if ((level <= 2 && k != BOOL) || (level >= 4 && (k == BOOL || enumType(k)))) {
                 badOperands(t,a,z);
             }
@@ -25521,6 +25558,7 @@ void typeFailure(i32 reason,i32 first,i32 last) {
 }
 
 void conversionSpelling(i32 ty) {
+    if (tagged(ty) || arrayType(ty)) { irText(taskDestination(ty)); return; }
     if (joinHandle(ty)) { /* join handle */ irText2(7268114091415861226,13036); return; }
     if (handle(ty)) { /* cold task */ irText(7775332411744401379); return; }
     if (ty==VOID) { /* void */ irText(211449846); return; }
@@ -25874,7 +25912,7 @@ void jsonMessage(i32 code,i32 first,i32 end) {
             else { /* , got slice */ irText2(7627352875185328172,13027); }
             return;
         }
-        if (conversionLabel(expected) && (conversionLabel(actual) || handle(actual))) {
+        if (spellConversion(expected,actual)) {
             /* Expected  */ irText(2362586219771870277); conversionSpelling(expected);
             /* , got  */ irText(1130884616236); conversionSpelling(actual);
             return;
@@ -33813,6 +33851,9 @@ void discoverCalls(i32 depth,i32 parentItem) {
             else { skipType(); }
             continue;
         }
+        // Explicit applications are forbidden in contracts. Validate
+        // the syntax here and leave resolution to the contract checker.
+        if (k==REQUIRES || k==ENSURES) { advance(); skipGroup(); continue; }
         // Parameter signatures were resolved before declaration checking.
         // In particular the second word of async fn is not a lambda.
         if (k==INLINE_REF) { save(CURSOR,typeEnd(at())+1); continue; }
@@ -33853,6 +33894,8 @@ void discoverCalls(i32 depth,i32 parentItem) {
         if (k != APPLY) { advance(); continue; }
         i32 site = at();
         i32 name = beforeGroups(site);
+        // Explicit type arguments never select a contextual builtin.
+        if (kind(name)!=ID && syntaxName(kind(name))) { reject(301,name); }
         if (kind(name) != ID) { reject(400, site); }
         i32 s = lookup(name);
         if (kind(name - 1) == 46) {
@@ -75321,6 +75364,7 @@ i32 editorSyntaxRule(i32 k) {
 // Labels are fixed scalars, functions, task kinds or the byte offset
 // of an enum in the checked snapshot. Never interpolate an identifier.
 void editorTypeLabel(i32 ty) {
+    if (tagged(ty) || arrayType(ty)) { noteWord(taskDestination(ty),true,false); return; }
     if (joinHandle(ty)) {
         /* join handle */ noteWord(7268114091415861226,true,false); noteWord(13036,true,false);
         return;
