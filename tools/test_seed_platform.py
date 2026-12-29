@@ -102,6 +102,93 @@ def declarations(source):
     return b"\n".join(line for line in source.splitlines() if line.startswith(b"#extern_c "))
 
 
+# A deterministic clock independent of scheduling. Each call consumes
+# and immediately releases one timer key. The tested resource sequence
+# advances by one per installation. Keep actual kernel waits generous
+# and prequeue every input before scripting the readiness boundary.
+LATE = b"module late;\nimport std.net;\n" + declarations(APP) + b"""
+#extern_c i64 linux_datagram();
+#extern_c i64 linux_send(i64 local,i64 peer,slice<u8> bytes);
+#extern_c i64 linux_recv(i64 local,i64 peer,slice_mut<u8> bytes);
+i64 tick(){
+    i64 key=linux_timer(60000);
+    #check(key>0 && linux_close(key)==0);
+    return key*1000;
+}
+i64 file_clock(){
+    i64 key=linux_file();
+    if(key<0){return key;}
+    #check(linux_close(key)==0);
+    return 7;
+}
+i64 reverse(){return 1000000-tick();}
+i64 stop(i64 key,i64 timer,i32 direction,i32 ms){return -125;}
+i64 interrupt(i64 key,i64 timer,i32 direction,i32 ms){
+    if(ms==3000){return -4;}
+    #check(ms==2000);
+    return 0;
+}
+i64 one(i64 key,slice_mut<u8> bytes){return linux_read(key,view_mut(bytes,0,1));}
+i64 forbidden(i64 peer,i64 until,i64 timer){#check(false);return -5;}
+i64 no_step(i64 peer){#check(false);return -5;}
+void packets(){
+    i64 sender=linux_datagram();
+    i64 receiver=linux_datagram();
+    #check(sender>0 && receiver>0);
+    auto io=net.Datagrams{clock:tick,wait:linux_wait,send:linux_send,receive:linux_recv};
+    u8[1] b=[42];
+    #check(net.send_packet(io,sender,receiver,view(b,0,1),net.deadline_with(tick,2000,0))==-110);
+    #check(linux_wait(receiver,0,0,0)==-11);
+    #check(linux_send(sender,receiver,view(b,0,1))==1 && linux_wait(receiver,0,0,2000)==0);
+    b[0]=99;
+    #check(net.receive_packet(io,receiver,sender,view_mut(b,0,1),net.deadline_with(tick,2000,0))==-110);
+    #check(b[0]==99 && linux_recv(receiver,sender,view_mut(b,0,1))==1 && b[0]==42);
+    #check(linux_close(receiver)==0 && linux_close(sender)==0);
+}
+i32 main(){
+    i64 listener=linux_listen();
+    i64 client=linux_connect(listener);
+    #check(listener>0 && client>0 && linux_wait(client,0,1,2000)==0 && linux_connected(client)==0);
+    #check(linux_wait(listener,0,0,2000)==0);
+    auto server=net.Server{clock:tick,wait:linux_wait,accept:linux_accept,close:linux_close,handle:forbidden};
+    auto late=net.serve(server,listener,1,net.deadline_with(tick,2000,0));
+    #check(late.count==0 && late.error==-110);
+    i64 peer=linux_accept(listener);
+    #check(peer>0 && linux_paired(client,peer)==0 && linux_close(listener)==0);
+    auto io=net.Driver{clock:tick,wait:linux_wait,read:one,write:linux_write};
+    #check(net.ready_with(tick,stop,client,net.deadline_with(tick,2000,0),1)==-125);
+    #check(net.ready_with(tick,interrupt,client,net.deadline_with(tick,4000,0),1)==0);
+    #check(net.ready_with(reverse,linux_wait,client,net.deadline_with(reverse,2000,0),1)==-22);
+    // Only the first clock call can consume the one-shot file grant.
+    #check(net.ready_with(file_clock,linux_wait,client,net.Budget{until:2007,timer:0},1)==-13);
+    u8[2] payload=[41,42];
+    u8[2] dest=[98,99];
+    auto sent=net.write_all(io,client,view(payload,0,2),1,net.deadline(io,4000,0));
+    #check(sent.count==1 && sent.error==-110 && !sent.eof);
+    #check(linux_wait(peer,0,0,2000)==0 && linux_read(peer,view_mut(dest,0,2))==1);
+    #check(dest[0]==41 && dest[1]==99 && linux_wait(peer,0,0,0)==-11);
+    // Read a prefix, time out on the ready suffix, and resume.
+    #check(linux_write(peer,view(payload,0,2))==2 && linux_wait(client,0,0,2000)==0);
+    dest[0]=98;
+    auto got=net.read_exact(io,client,view_mut(dest,0,2),net.deadline(io,4000,0));
+    #check(got.count==1 && got.error==-110 && !got.eof && dest[0]==41 && dest[1]==99);
+    #check(linux_read(client,view_mut(dest,1,2))==1 && dest[1]==42);
+    // A TLS driver's zero-time cancellation poll can return either
+    // readiness or EAGAIN. Neither may start a late provider operation.
+    i64 timer=linux_timer(60000);
+    #check(timer>0);
+    auto control=net.TlsControl{clock:tick,wait:linux_wait,step:no_step};
+    #check(net.tls_complete(control,client,net.deadline(io,2000,timer))==-110);
+    #check(linux_write(peer,view(payload,0,1))==1 && linux_wait(client,0,0,2000)==0);
+    #check(net.tls_complete(control,client,net.deadline(io,2000,timer))==-110);
+    #check(linux_read(client,view_mut(dest,0,1))==1 && dest[0]==41);
+    #check(linux_close(timer)==0 && linux_close(peer)==0 && linux_close(client)==0);
+    packets();
+    return 0;
+}
+"""
+
+
 # Keep two clients queued before entering the borrowed-listener loop.
 # Do not send a response until the handler has received a complete byte.
 SERVER = b"module server;\nimport std.net;\n" + declarations(APP) + b"""
@@ -796,6 +883,26 @@ def trace(folder, app, v6=False):
                 assert calls.count(f"close({fd})") == 1
 
 
+def trace_late(folder, app, grant):
+    log = folder / "late.log"
+    run(shutil.which("strace"), "-qq", "-o", log, app, "--input-file", grant)
+    calls = log.read_text()
+    # No extra accept or transfer ran on a stale readiness indication.
+    assert calls.count("accept4(") == 1 and calls.count("read(") == 4, calls
+    assert calls.count("sendto(") == 4 and calls.count("recvfrom(") == 1, calls
+    active = set()
+    for line in calls.splitlines():
+        opened = re.match(r"(?:open|socket|accept4|timerfd_create)\(.*\) += (\d+)$", line)
+        if opened:
+            fd = opened.group(1)
+            assert fd not in active, line
+            active.add(fd)
+        closed = re.match(r"close\((\d+)\) += 0$", line)
+        if closed:
+            active.remove(closed.group(1))
+    assert not active, calls
+
+
 def trace_server(folder, app):
     """A retry on the second accept must not repeat the first handler."""
     log = folder / "server.log"
@@ -1022,6 +1129,7 @@ def main():
     v6 += [command([args.stream, MODE], ipv6(source)) for source in (DATAGRAMS, RESOURCES)]
     pressure = [project(args.stream, MODE+"-project", source)
                 for source in (PRESSURE, ipv6(PRESSURE))]
+    late = [project(args.stream, MODE+"-project", src) for src in (LATE, ipv6(LATE))]
     servers = [project(args.stream, MODE+"-project", src) for src in (SERVER, ipv6(SERVER))]
     paired = [command([args.stream, MODE], src) for src in (PAIRED, ipv6(PAIRED))]
     mixed = command([args.stream, MODE], MIXED)
@@ -1040,6 +1148,13 @@ def main():
             run(build("bad-clock", bad_clock))
             file_grants(folder, build("grant", read_only), args.trace)
             run(build("pair-script", pair_script))
+            for index, ir in enumerate(late):
+                grant = folder / "tick"
+                grant.write_bytes(b"")
+                app_late = build(f"late{index}", ir)
+                run(app_late, "--input-file", grant)
+                if args.trace:
+                    trace_late(folder, app_late, grant)
             for index, server in enumerate(servers):
                 serving = build(f"serve{index}", server)
                 run(serving)

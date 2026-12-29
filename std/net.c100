@@ -38,10 +38,13 @@ pub i64 ready(Driver driver, i64 key, Budget budget, i32 direction) {
 }
 
 pub i64 ready_with(Clock clock, Wait wait, i64 key, Budget budget, i32 direction) {
-    return poll(Poller{clock:clock,wait:wait},key,budget,direction);
+    return poll(Poller{clock:clock,wait:wait},key,budget,direction,false);
 }
 
-i64 poll(Poller io, i64 key, Budget budget, i32 direction) {
+// Readiness can arrive before the deadline even when execution resumes
+// after it. Sample again before allowing a transfer, accept or provider
+// step. Preserve the wait's error, especially cancellation, on failure.
+i64 poll(Poller io, i64 key, Budget budget, i32 direction, bool preflight) {
     if (budget.until < 0) { return budget.until; }
     while (true) {
         i64 now = io.clock();
@@ -50,9 +53,20 @@ i64 poll(Poller io, i64 key, Budget budget, i32 direction) {
         if (now >= until) { return -110; }
         i64 remaining = until-now;
         if (remaining < 1 || remaining > 60000) { return -22; }
-        i64 status = io.wait(key,budget.timer,direction,cast<i32>(remaining));
+        i32 timeout = cast<i32>(remaining);
+        if (preflight) {
+            if (budget.timer == 0) { return 0; }
+            timeout = 0;
+        }
+        i64 status = io.wait(key,budget.timer,direction,timeout);
+        if (status == -4) { continue; }
         if (status > 0) { return -5; }
-        if (status != -4) { return status; }
+        if (status < 0 && !(preflight && status == -11)) { return status; }
+        i64 resumed = io.clock();
+        if (resumed < 0) { return resumed; }
+        if (resumed < now) { return -22; }
+        if (resumed >= until) { return -110; }
+        return 0;
     }
     return -110;
 }
@@ -242,21 +256,7 @@ pub struct Tls { Clock clock; Wait wait; Read pull; Write push; };
 // without blocking, then let the provider select any needed wait direction.
 // A zero-time poll that would block does not rule out buffered progress.
 i64 tls_budget(Poller io, i64 key, Budget budget, i32 direction) {
-    if (budget.until<0) { return budget.until; }
-    while (true) {
-        i64 now=io.clock();
-        if (now<0) { return now; }
-        i64 until=budget.until;
-        if (now>=until) { return -110; }
-        if (until-now>60000) { return -22; }
-        if (budget.timer==0) { return 0; }
-        i64 state=io.wait(key,budget.timer,direction,0);
-        if (state==-4) { continue; }
-        if (state==-11) { return 0; }
-        if (state>0) { return -5; }
-        return state;
-    }
-    return -110;
+    return poll(io,key,budget,direction,true);
 }
 
 // Handshake and shutdown need no application data capability. The

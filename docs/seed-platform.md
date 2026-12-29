@@ -438,6 +438,22 @@ return the completed prefix count even on failure. The example limits
 writes to two bytes per call, checks that a timed cancellation leaves
 queued data intact and verifies EOF with an untouched sentinel byte.
 
+A successful wait can return control after the deadline. The library
+reads the monotonic clock again before acting on readiness. At or past
+the deadline it returns `-110`, leaving pending input queued and the
+completed prefix intact. A clock error propagates. A clock that moves
+backward across the wait returns `-22`. A failed wait, including timer
+cancellation, retains its own error. Interrupted waits retry with the
+remaining budget. These are checks at operation boundaries. They cannot
+interrupt a synchronous callback already in progress.
+
+The platform test supplies a deterministic clock backed by fresh timer
+keys. On IPv4 and IPv6 it expires the budget after a listener becomes
+ready, between two bytes of a stream and before sending or receiving a
+datagram. It then reads the pending input on the same sockets to
+verify the failed operation left it intact. The trace checks the exact
+transfer counts and closure of each file, timer and socket.
+
 Clock callbacks return monotonic milliseconds or a negative error.
 Wait callbacks must return zero or a negative error. Transfer callbacks
 must respect the granted view and return a count or negative error.

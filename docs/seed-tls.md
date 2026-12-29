@@ -213,12 +213,15 @@ Empty valid transfers make no provider calls.
 
 Each iteration checks the clock. With a timer, a zero-time poll also
 checks cancellation before a buffered transfer, including when decrypted
-data is already available. A timer firing after that poll is observed at
-the next wait boundary. The helper tries the provider before any blocking
-wait. A pending read may need write readiness and a pending write may
-need read readiness. The retry keeps the same view and deadline. On a
-failed wait the provider may still require exactly that operation and
-buffer. The example abandons the exchange and closes both streams.
+data is already available. After readiness or a would-block result on
+this poll, the helper samples the clock again. If the deadline has
+expired it returns `-110` without calling the provider. A timer firing
+after that poll is observed at the next wait boundary. The helper tries
+the provider before any blocking wait. A pending read may need write
+readiness and a pending write may need read readiness. The retry keeps
+the same view and deadline. On a failed wait the provider may still
+require exactly that operation and buffer. The example abandons the
+exchange and closes both streams.
 
 The [offline suite](../tools/test_seed_tls.py) uses a scripted driver to
 force short transfers, opposite-direction waits, invalid counts and
