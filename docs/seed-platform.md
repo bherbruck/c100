@@ -83,7 +83,7 @@ descriptors on process exit.
 
 ### Ownership and waiting
 
-Both plaintext and TLS programs include six checked functions from
+Both plaintext and TLS programs include seven checked resource functions from
 [the C100 runtime source](../tools/pack-ir.c100). The
 [rebuild check](seed-parallel-map.md#checked-scheduling-policy)
 compares these functions with the embedded LLVM on each release.
@@ -98,6 +98,7 @@ for validating requests and committing provider results.
 | `waitResource` | `@waits26` | Validate the request and give a ready timer priority over data. |
 | `drainResources` | `@waits27` | Close every live entry before TLS provider teardown, continuing after a failed close. |
 | `startEndpoint` | `@ports43` | Control bind, listen and connect, transfer ownership or close on error. |
+| `startTimer` | `@times48` | Validate the delay, arm a one-shot timer and transfer ownership or close on error. |
 
 The adapter builds a loopback address or resolves a live listener before
 requesting a socket. The C100 policy rejects a missing address, an unknown
@@ -107,6 +108,14 @@ only after a successful TCP bind. Only a nonblocking connect can treat
 descriptor once and preserve the original error, even if close fails.
 Installation takes ownership on entry. A full table or a TLS setup failure
 cannot cause the caller to close the same descriptor twice.
+
+The timer policy converts a delay of 1 through 60,000 milliseconds
+to seconds and nanoseconds before creating a descriptor. The Linux
+adapter requests a nonblocking, close-on-exec `CLOCK_MONOTONIC` timer.
+An arming error closes the private descriptor once and preserves the
+original error. Successful arming transfers ownership to the resource
+table, which closes the descriptor if installation fails. Polling
+leaves an expired timer readable until close.
 
 The LLVM adapter owns slot field access, address layouts, Linux syscalls and OpenSSL
 calls. Publication writes the descriptor and kind before the key.
