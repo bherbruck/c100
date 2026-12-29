@@ -806,6 +806,14 @@ report services get 23 banks. Other interfaces, including unrecognized
 numbers, keep 13. The storage adapter still checks both the selected
 bank limit and the 524,288-cell limit on every read and write.
 
+The live compiler routes native requests through `//+nctl`. A pinned
+compiler descriptor enables capability queries, reserve and commit or
+discard, invocation and the eight build operations. Unknown operations
+return zero without callbacks. Invocation checks the active descriptor
+and an 8,192-byte mailbox address before passing the request at word
+808 to the checked packet exchange. The host binds the descriptor slots
+and raw pointers.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
