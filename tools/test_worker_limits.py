@@ -202,7 +202,27 @@ def async_jobs(folder, stream, tools):
         return command(["/bin/sh", "-c", 'exec "$1" --project --async "$2" --stdin 3< "$3" 4< "$4" < "$5"',
                         "jobs", stream.resolve(), entry, root, ROOT, src], status=status)
 
-    def bind(unit):
+    threads_ir = command(["/bin/sh", "-c", 'exec "$1" --threads-project 3< "$2" 4< "$3" < "$4"',
+                          "jobs", stream.resolve(), root, ROOT, fixture])
+
+    def threaded(unit):
+        # Both entry modes compile the same project. Keep the thread
+        # emitter's generated scheduler, map ABI, task bodies and shutdown.
+        # Only this test redirects the synchronous entry to its async root.
+        threads = threads_ir
+        task, = re.findall(rb"^%root = call ptr (@f\d+)\(i32 0\)", unit, re.M)
+        assert b"define internal ptr " + task + b"(i32 %depth)" in threads
+        start, = re.findall(rb"^%result = call i32 @f\d+\(i32 0\)", threads, re.M)
+        wake = b"ptr @threadPost, ptr @threadNotify, ptr @threadWait"
+        drain = b"define internal i1 @trapDrain(i32 %depth) {"
+        assert threads.count(wake) == threads.count(drain) == 1
+        threads = threads.replace(wake, wake.replace(b"@threadNotify", b"@notifyOwner"))
+        threads = threads.replace(drain, drain + b"\n  call void @openGates()")
+        return threads.replace(start, b"%root = call ptr " + task + b"(i32 0)\n%result = call i32 @drive(ptr %root)")
+
+    def bind(unit, threads=False):
+        if threads:
+            unit = threaded(unit)
         # Refuse signature drift or more than one candidate. No user input.
         adapter, = re.findall(rb"^define internal i64 (@f\d+)\(i32 %depth, (?:i64 %p\d+, ){2}i64 %p\d+\)", unit, re.M)
         job, = re.findall(rb"^define internal i1 (@job\d+)\(", unit, re.M)
@@ -215,11 +235,13 @@ def async_jobs(folder, stream, tools):
         driver = b"%result = call i32 @drive(ptr %root)"
         assert unit.count(driver) == 1
         unit = unit.replace(driver, b"call void @prewarm()\n" + driver)
-        return unit + b"\n" + (root / "async_jobs.ll").read_bytes().replace(b"@JOB", job)
+        platform = "async_threads.ll" if threads else "async_process.ll"
+        binding = (root / "async_jobs.ll").read_bytes().replace(b"@JOB", job)
+        return unit + b"\n" + binding + (root / platform).read_bytes()
 
-    def observe(exe, status, forks, fault="", diagnostic=b""):
+    def observe(exe, status, forks, fault="", diagnostic=b"", threads=0):
         trace = folder / "drain.trace"
-        args = ["strace", "-qq", "-o", trace, "-e", "trace=fork,wait4,poll,read,sendto,shutdown"]
+        args = ["strace", "-qq", "-o", trace, "-e", "trace=fork,wait4,poll,read,sendto,shutdown,clone,clone3,futex,mmap,munmap"]
         if fault:
             args += ["-e", "inject=" + fault]
         with subprocess.Popen([*args, exe], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -240,7 +262,25 @@ def async_jobs(folder, stream, tools):
         assert len(launched) == forks and launched == joined, calls
         assert bool(fault) == (b"(INJECTED)" in calls)
         if status == 42 and forks:
-            assert b"poll(" in calls and calls.count(b"sendto(") == 16, calls
+            assert b"poll(" in calls and calls.count(b"sendto(") == 20, calls
+        workers = re.findall(rb"^clone\(.*CLONE_VM.*CLONE_THREAD.*CLONE_CHILD_CLEARTID.* = (\d+)$", calls, re.M)
+        allowed = threads if isinstance(threads, tuple) else (threads,)
+        assert len(workers) in allowed and b"clone3(" not in calls, calls
+        if threads:
+            assert b"poll(" not in calls and b"sendto(" not in calls
+            released = []
+            for size in (268435456, 1048928):
+                length = str(size).encode()
+                base, = re.findall(rb"^mmap\(NULL, " + length + rb", .* = (0x[a-f0-9]+)$", calls, re.M)
+                release = b"munmap(" + base + b", " + length + b")"
+                assert calls.count(release) == 1
+                released.append(calls.index(release))
+            assert calls.rindex(b"clone(") < released[0] < released[1]
+            if status == 42:
+                # Five pairs, two launches and two gate releases each,
+                # plus two final stop requests. The tracer observes only
+                # the owner. Worker notifications run on separate threads.
+                assert calls.count(b"FUTEX_WAKE_PRIVATE") == 22, calls
 
     for old, new in (
         (b"bool complete = await replies;", b"bool complete = false;"),
@@ -258,7 +298,13 @@ def async_jobs(folder, stream, tools):
         assert module("probe", path, 1) == f"E0500 at [{issue['start']},{issue['end']})\n".encode()
 
     assert command([ZERO, "run", fixture, "--async", "baseline", "--print-result"]) == b"42\n"
-    serial, success, failure = module("baseline"), bind(module("probe")), bind(module("fail_pair"))
+    serial, program, failed = module("baseline"), module("probe"), module("fail_pair")
+    success, failure = bind(program), bind(failed)
+    team, trapped = bind(program, threads=True), bind(failed, threads=True)
+    # Simulate a worker exiting without publishing an acknowledgment.
+    branch = b"br i1 %valid, label %claim, label %failed"
+    assert team.count(branch) == 1
+    dead = team.replace(branch, branch.replace(b"%valid", b"%one"))
     clause = b"#requires(ticket != 7)"
     start = sample.index(clause)
     trap = f"T0004 at [{start},{start+len(clause)})\n".encode()
@@ -272,6 +318,17 @@ def async_jobs(folder, stream, tools):
         observe(exe, 101, 2, "read:error=EIO:when=3", b"T0007 ")
         _, exe = compile_module(folder, "failure", failure, opt, tools)
         observe(exe, 101, 2, diagnostic=trap)
+        _, exe = compile_module(folder, "shared", team, opt, tools)
+        observe(exe, 42, 0, threads=2)
+        observe(exe, 42, 0, "futex:error=EINTR:when=1", threads=2)
+        observe(exe, 101, 0, "clone:error=EAGAIN:when=2", b"T0007 ", threads=1)
+        # The first owner futex may wait for either startup or signal
+        # activation if both threads are already ready.
+        observe(exe, 101, 0, "futex:error=EIO:when=1", b"T0007 ", threads=(1, 2))
+        _, exe = compile_module(folder, "trapped", trapped, opt, tools)
+        observe(exe, 101, 0, diagnostic=trap, threads=2)
+        _, exe = compile_module(folder, "dead", dead, opt, tools)
+        observe(exe, 101, 0, diagnostic=b"T0007 ", threads=2)
 
 
 def exercise_limits(folder, stream, tools):

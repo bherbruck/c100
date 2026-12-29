@@ -903,6 +903,8 @@
 - tests/manifest.json
 - tests/parallel/async_jobs.c100
 - tests/parallel/async_jobs.ll
+- tests/parallel/async_process.ll
+- tests/parallel/async_threads.ll
 - tests/replay/scalars.c100
 - tests/replay/scan-v1.json
 - tests/replay/scan.c100
