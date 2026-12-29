@@ -1245,6 +1245,47 @@ usize launchWorker(usize index,usize existing,usize pair,AcquireInput create,
     return 1;
 }
 
+// Validate every quiescent worker record before selecting a winner.
+// A corrupt high index must never be mistaken for the 65536 sentinel.
+// The adapters read four zero-extended u32 fields (status first) and
+// hold the checked ranks separately from the workers' original reports.
+// 2147483648 is outside all legal trap codes and forces resolveBatch
+// to reject the batch before copying any output.
+type OutcomeWord = fn(usize records,usize slot,usize field)->usize;
+type SetRank = fn(usize ranks,usize slot,usize position)->void;
+type PickRank = fn(usize ranks,usize width)->usize;
+type TakeOutcome = fn(usize records,usize slot,usize target)->usize;
+usize auditOutcomes(usize count,usize width,usize claims,usize limit,usize optional,
+                    usize records,usize ranks,usize target,OutcomeWord wordAt,
+                    SetRank rankSlot,PickRank pickRank,TakeOutcome takeRank) {
+    usize invalid=2147483648;
+    if (count>65536 || width<2 || width>16 || width>count || optional>1 ||
+        records==0 || ranks==0 || target==0 || claims>4294967295) { return invalid; }
+    usize claimed=claims%2147483648;
+    bool stopped=claims>=2147483648;
+    if (claimed>count+width || (!stopped && claimed!=count+width)) { return invalid; }
+    usize i=0;
+    while (i<width) {
+        usize code=wordAt(records,i,1);
+        usize index=wordAt(records,i,0);
+        usize lo=wordAt(records,i,2);
+        usize hi=wordAt(records,i,3);
+        if (index>=count || index>=claimed) { return invalid; }
+        if (code==0 || code==4294967295) {
+            if (lo!=0 || hi!=0 || (code!=0 && optional==0)) { return invalid; }
+        } else {
+            if (code>14 || lo>=hi || hi>limit) { return invalid; }
+        }
+        if (code==0) { index=65536; }
+        rankSlot(ranks,i,index);
+        i=i+1;
+    }
+    usize winner=pickRank(ranks,width);
+    if (winner>width || stopped!=(winner<width)) { return invalid; }
+    if (!stopped) { return 0; }
+    return takeRank(records,winner,target);
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -1356,7 +1397,7 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the sixty leading policy functions
+// checked --compiler output. Only the sixty-one leading policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
@@ -1371,7 +1412,8 @@ void emit(i32 size) {
 // @tcpin53 for TCP task launch, @drops54 for input retirement,
 // @wires55 and @loops56 for persistent worker handshakes,
 // @batch57 and @drain58 for pool setup and retirement,
-// @forks59 for worker launch and descriptor ownership.
+// @forks59 for worker launch and descriptor ownership,
+// @audit60 for parallel outcome validation.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -1454,6 +1496,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+team\n */ 751363801209319215)) { return 42; }
     if (bytesAt(p+4,/* //+halt\n */ 753346203293003567)) { return 43; }
     if (bytesAt(p+4,/* //+fork\n */ 750819585668362031)) { return 44; }
+    if (bytesAt(p+4,/* //+scan\n */ 751645267579318063)) { return 45; }
     return 0;
 }
 
@@ -1531,6 +1574,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==57) { ints=5; limit=13; }
     if (index==58) { ints=2; limit=5; }
     if (index==59) { ints=3; limit=11; }
+    if (index==60) { ints=8; limit=12; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -1686,6 +1730,7 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==42) { first=57; limit=58; prefix=448345170274; }
     if (policy==43) { first=58; limit=59; prefix=474214396516; }
     if (policy==44) { first=59; limit=60; prefix=495723900774; }
+    if (policy==45) { first=60; limit=61; prefix=499984397665; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -1709,14 +1754,14 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60)) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool library=index==36 || index==37 || index==44 || index==47;
         i32 calls=0;
-        if (index>=36 && index<=59) {
+        if (index>=36 && index<=60) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (library) { extension=position; }
@@ -1839,7 +1884,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[44] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[45] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -1906,7 +1951,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=44)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=45)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
