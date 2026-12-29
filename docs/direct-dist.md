@@ -3637,20 +3637,28 @@ the first scan, the newly rebuilt C100 planner validates the private
 manifest and ordered package inventory. It selects the operation and
 expected exit status for each stage, including the lock and lowering
 profiles for examples. The adapter takes paths only from its fixed
-source list. Both stages check, interpret and translate the same 26
-acceptance cases.
-A lexical error must match the checker diagnostic. Both execution
-modes must reproduce each rejection. A runtime trap requires an
+source list. Both stages check, dump the checked instruction listing with
+`--eval --ir`, interpret and translate the same 26 acceptance cases.
+A lexical error must match the checker diagnostic. The listing, interpreter and LLVM translation must reproduce each rejection. A runtime trap requires an
 accepted check. The adapter compares standard output and standard
-error byte for byte, including LLVM text, rejection diagnostics and
+error byte for byte, including VM instructions, LLVM text, diagnostics and
 trap locations. A separate invocation of the rebuilt planner checks
 both stages' actual exit codes and output presence directly against
 the private manifest and inventory, independently of the schedule. It
 matches the source paths to the ordered package inventory and requires
 each installed case exactly once. Even two identical stages
 fail if a trap returns normally, a rejected program produces LLVM,
-or a successful translation emits nothing. The installed test command
-also checks the interpreter's actual values, diagnostic codes and spans.
+or a successful listing or translation emits nothing.
+
+For each compared interpreter result the C100 planner reads the private
+manifest, source, stdout and stderr on separate descriptors. It checks
+the expected value or diagnostic code and requires ordered span endpoints
+within the source length. It rejects trailing bytes, including embedded
+NULs. The transcript requires a successful result check for each named
+case. This catches a common wrong result even when both stages agree.
+The manifest specifies codes and values. Exact span equality is checked
+between the stages, so independent tests still need to detect common
+errors in span selection.
 
 Both stages generate locks for all 41 packaged examples. Each stage
 uses its own lock to generate LLVM, including for libraries without an

@@ -9,7 +9,10 @@ writes the translation to standard output. It needs no C runtime.
 For a redistributable installation with the compiler, its source and a
 self-hosted archive writer, use [the direct package](direct-dist.md).
 In that package, [`bin/c100 self-rebuild --verify`](direct-dist.md#rebuild-an-installed-compiler-and-tools)
-checks stages 2 and 3 and rebuilds the bundled tools. Each stage also
+checks stages 2 and 3 and rebuilds the bundled tools. It compares
+checked instruction listings, interpreter results and LLVM on the
+26 acceptance cases. The rebuilt planner checks the compared values
+and diagnostic codes against the private manifest. Each stage also
 checks the same locked library, emits a library module and passes it
 to llc. The two extra object files are compared and discarded. They
 add no linker inputs. Use

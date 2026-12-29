@@ -4779,6 +4779,34 @@ i32 replayPair(i32 p,i32 mode,i32 status) {
     return p;
 }
 
+// Two stages can return the same wrong answer. Validate the compared
+// interpreter streams with the same manifest semantics as an installed
+// test. No result, source length or descriptor number comes from argv.
+// NUL V basename NUL status LF, with regular files on fds 3 through 6.
+i32 rebuildValue() {
+    i32 stop=limit(2);
+    if (stop<8 || stop>257 || !installedCase(2,stop-5) ||
+        scheduleText(stop-5,DIST_MODULE)!=stop) { return 2; }
+    i32 end=endDigits(stop+1);
+    i32 status=natural(stop+1,end);
+    if (status<0 || io_read(end)!=10 || end+1!=io_read(-2)) { return 2; }
+    i32 manifest=plannerFile(3);
+    if (manifest!=end+2 || caseRows(manifest,io_read(-2))!=INSTALLED_COUNT) { return 2; }
+    i32 row=manifestRow(2,stop);
+    if (row==0) { return 2; }
+    i32 want=io_get(4,row);
+    i32 source=plannerFile(4);
+    if (source<0) { return 2; }
+    i32 output=plannerFile(5);
+    if (output<=source+1) { return 2; }
+    i32 error=plannerFile(6);
+    if (error<=output || caseValues(want,status,output-source-1,output,error-1,io_read(-2))!=0) {
+        return 2;
+    }
+    copyRange(1,stop+1);
+    return io_finish();
+}
+
 // NUL P produces one route per archive member, then one per installed
 // test, in archive order. Each route is a list of mode/status pairs or
 // a dash for an unused input. No paths or command arguments are emitted.
@@ -4862,9 +4890,16 @@ i32 rebuildReplay() {
         } else {
             if (want>=TRAP_CODE) { interpreted=101; }
         }
+        i32 name=p;
         p=replayPair(end+1,84,lexical);
         p=replayPair(p,67,checked);
+        p=replayPair(p,68,checked); // D dumps checked VM instructions
         p=replayPair(p,73,interpreted);
+        if (!plan) {
+            // Reject missing and swapped receipts.
+            if (p<0 || io_read(p)!=86 || p+end-name+2>size || !sameRange(name,end+1,p+1)) { return 2; }
+            p=p+end-name+2;
+        }
         p=replayPair(p,76,checked);
         if (p<0 || p>size) { return 2; }
         if (plan) { put(10); }
@@ -9927,6 +9962,7 @@ i32 main() {
         i32 op=io_read(1);
         if (op==75 || op==82 || op==87) { return nativeRecord(op); }
         if (op==73) { return nativeInputs(); }
+        if (op==86) { return rebuildValue(); }
         if (op==70 || op==71) { return cacheIdentity(); }
         if (op==74) {
             if (!nativeConfirmation(2)) { return 2; }

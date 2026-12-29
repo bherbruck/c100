@@ -421,11 +421,11 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v manifest="$root/expected" 
         if ((!self && allowed($2) && $2 !~ /\/c100-lsp$/) ||
             (self && $2 ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[123]|bin\/c100-(fmt|ir|plan)|mid|modules|pack|gzip|package|compare-package|compare-gzip|compare-pack)$/)) {
             if (self && $2 ~ /\/stage[123]$/) {
-                if (NF!=7 || $4!=$2) reject()
+                if ($4!=$2 || ($6=="--eval" ? NF!=9 || $8!="--ir" : NF!=7)) reject()
                 stage=substr($2,length($2))
                 if (stage==1 && $6=="--compiler") one++
                 else if (stage==2 && $6=="--compiler") two++
-                else if (stage!=1 && ($6=="--tokens" || $6=="--check" ||
+                else if (stage!=1 && ($6=="--tokens" || $6=="--check" || $6=="--eval" ||
                                      $6=="--test-interpret" || $6=="--test-print-result"))
                     replay[stage,$6]++
                 else if (stage!=1 && ($6=="--lock-project" || $6=="--linux-loopback-lock" ||
@@ -452,6 +452,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v manifest="$root/expected" 
                 else if (NF==7 && $6=="--interpret") publicationPlans++
                 else if (NF==7 && $6=="--project-locked") caseLists++
                 else if (NF==7 && $6=="--project") verdicts++
+                else if (self && NF==7 && $6=="--lock-project") valueChecks++
                 else if (NF==7 && $6=="--check-project-locked") summaries++
                 else if (NF==7 && $6=="--editor-buffer") measures++
                 else if (NF==7 && $6=="--format-map") fixtures++
@@ -571,7 +572,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v manifest="$root/expected" 
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=7 || regenerated!=1 ||
                      !linked["/proc/self/fd/9/rebuild/stage1"])) bad=1
         if (self) for (stage=2;stage<=3;stage++) {
-            if (replay[stage,"--tokens"]!=sources || replay[stage,"--check"]!=26 ||
+            if (replay[stage,"--tokens"]!=sources || replay[stage,"--check"]!=26 || replay[stage,"--eval"]!=26 ||
                 replay[stage,"--test-interpret"]!=26 || replay[stage,"--test-print-result"]!=26 ||
                 replay[stage,"--inventory-strict-locked"]!=1 || completeCatalog[stage]!=1 ||
                 !assembled["/proc/self/fd/9/rebuild/catalog-stage" stage]) bad=1
@@ -587,9 +588,10 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v manifest="$root/expected" 
         if (published!=(self>=2 ? 1 : 0) || launchers!=(self==3 ? 1 : 0)) bad=1
         if (memberRuns!=members || vectorRuns!=1 || tarRuns!=1) bad=1
         if (gzipRuns!=(self ? 2 : 0) || otherGzip!=(self ? 1 : 0) || otherTar!=(self ? 1 : 0)) bad=1
-        # Both later stages scan the entire installation and perform three
+        # Both later stages scan the entire installation and perform four
         # separate acceptance passes and lock every packaged example.
-        replays=2*(sources+3*26+2*examples)
+        if (valueChecks!=(self ? 26 : 0)) bad=1
+        replays=2*(sources+4*26+2*examples)+26
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected+(self ? 2 : 0) || verified!=(self ? 2 : 1) || maps!=1 || fmtchecks!=1 ||

@@ -256,6 +256,7 @@ compare_module() {
 compare_replay() {
     case $1 in
         T) mode=--tokens ;; C) mode=--check ;;
+        D) mode=--eval ;;
         I) mode=--test-interpret ;; L) mode=--test-print-result ;;
         G) mode=--lock-project ;; g) mode=--project-locked-emit-llvm ;;
         N) mode=--linux-loopback-lock ;; n) mode=--linux-loopback-project-locked ;;
@@ -269,6 +270,9 @@ compare_replay() {
     for generation in stage2 stage3; do
         status=0
         case $1 in
+            D)
+                "$work/$generation" "$mode" --ir < "$work/$fixture" \
+                    > "$work/$generation.out" 2> "$work/$generation.err" || status=$? ;;
             G|N|S)
                 "$work/$generation" "$mode" < "$work/$fixture" \
                     3< "$work/${fixture%/*}" 4< "$work" \
@@ -300,6 +304,12 @@ compare_replay() {
             fi
         done
     done
+    if [ "$1" = I ]; then
+        printf '\000V%s\000%s\n' "${fixture#tests/cases/}" "$status" > "$work/value"
+        "$work/bin/c100-plan" --lock-project < "$work/value" 3< "$work/tests/manifest.json" \
+            4< "$work/$fixture" 5< "$work/stage3.out" 6< "$work/stage3.err" \
+            >> "$work/replay" || fail "self-rebuild mismatch $fixture interpreter result"
+    fi
 }
 replay_inventory() {
     printf '\000%s' "$1"

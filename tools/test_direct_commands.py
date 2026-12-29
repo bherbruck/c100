@@ -8008,11 +8008,13 @@ def rebuild_transcript(planner):
         bad = want.startswith("E")
         trap = want.startswith("T")
         lex = want == "E0001"
-        schedule.append(f"T{int(lex)} C{int(bad)} I{101 if trap else int(bad)} L{int(bad)} \n".encode())
+        schedule.append(f"T{int(lex)} C{int(bad)} D{int(bad)} I{101 if trap else int(bad)} L{int(bad)} \n".encode())
         cases.append(Path(row["file"]).name.encode() + b"\0" +
                      observation(b"T", int(lex), b"-+" if lex else b"+-") +
                      observation(b"C", int(bad), b"-+" if bad else b"--") +
+                     observation(b"D", int(bad), b"-+" if bad else b"+-") +
                      observation(b"I", 101 if trap else int(bad), b"-+" if bad or trap else b"+-") +
+                     b"V" + Path(row["file"]).name.encode() + b"\0" +
                      observation(b"L", int(bad), b"-+" if bad else b"+-"))
 
     with tempfile.TemporaryDirectory() as temp:
@@ -8023,6 +8025,31 @@ def rebuild_transcript(planner):
             p = subprocess.run(["/bin/sh", "-c", 'exec "$1" --project 3< "$2"', "stages", planner, src],
                                input=frame, capture_output=True, timeout=10, env={"PATH": ""})
             assert (p.returncode, p.stdout, p.stderr) == ((0, expected, b"") if ok else (2, b"", b"")), p
+
+        # Both stages can agree on a plausible but incorrect result.
+        # Check the value, the code and the span against the actual input.
+        def value(name, status, out, err, valid=False, source=b"x"*47, data=manifest):
+            key = b"V"+name.encode()+b".c100\0"
+            raw = b"\0"+key+str(status).encode()+b"\n"
+            attached_plan(planner, Path(temp), raw, data, source, out, err,
+                          expected=key if valid else b"")
+
+        value("zero", 0, b"0\n", b"", True)
+        value("zero", 0, b"1\n", b"")
+        value("zero", 0, b"0\n", b"\0")
+        value("zero", 0, b"0\n\0", b"")
+        value("zero", 0, b"0\n", b"", data=manifest+b"x")
+        value("zero", 0, b"0\n", b"", source=None)
+        value("zero", 0, b"0\n", None)
+        value("zero", 0, b"0\n", b"", source=".")
+        value("zero", 0, b"0\n", b"", source=b"")
+        value("lex", 1, b"", b"E0001 at [33,34)\n", True)
+        value("lex", 1, b"", b"E0100 at [33,34)\n")
+        value("add_overflow", 101, b"", b"T0001 at [33,47)\n", True)
+        value("add_overflow", 101, b"", b"T0002 at [33,47)\n")
+        value("add_overflow", 101, b"", b"T0001 at [33,48)\n")
+        value("add_overflow", 101, b"", b"T0001 at [33,47)\n", source=b"x"*46)
+        value("add_overflow", 1, b"", b"T0001 at [33,47)\n")
 
         # Preflight grants no paths and uses manifest outcomes in archive
         # order. Reject incomplete inventories before emitting a single step.
@@ -8060,6 +8087,8 @@ def rebuild_transcript(planner):
             (b"G0+-0+-", b""), (b"G0+-0+-", b"G0--0--"),
             (b"T0+-0+-", b"T0--0--"), (b"T1-+1-+", b"T0+-0+-"),
             (b"C0--0--", b"C0+-0+-"), (b"C1-+1-+", b"C1-+0--"),
+            (b"D0+-0+-", b"D0--0--"), (b"D1-+1-+", b""),
+            (b"Vzero.c100\0", b"Vgroup.c100\0"), (b"Vlex.c100\0", b""),
             (b"I101-+101-+", b"I0+-0+-"), (b"I0+-0+-", b"I101-+101-+"),
             (b"I1-+1-+", b"I1-+1+-"), (b"L0+-0+-", b"L0--0--"),
             (b"L1-+1-+", b"L0+-0+-"), (b"L0+-0+-", b"L00+-0+-"),
