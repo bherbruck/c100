@@ -361,12 +361,17 @@ with host load. These samples do not isolate the cause of that difference.
 
 ### Checked descriptor input
 
-The direct executor selects from nine functions in
+The direct executor selects from ten functions in
 [tools/pack-ir.c100](../tools/pack-ir.c100) for Linux descriptor input.
 Only the selected acquisition path is emitted. Native adapters read
 argument bytes, decode Linux structures, issue individual system calls,
 access task and result fields and switch stacks.
 
+* `launchFile` checks for exactly one positional path before opening a
+  file. A flag-like filename remains a path. A missing or extra argument
+  reports the same regular-file error as a failed acquisition, before
+  any task stack is allocated. The optional named form is available
+  only in a [plaintext loopback program](seed-platform.md#ownership-and-waiting).
 * `acquireFile` retries interrupted opens and accepts only a regular
   file. It also validates the optional file grant in a loopback program.
   The open flags still prohibit writes and final symlink traversal.

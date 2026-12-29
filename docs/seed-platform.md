@@ -129,6 +129,8 @@ for provider startup, stream setup, synchronous steps and cleanup.
 | `installResource` | `@slots25` | Issue one fresh positive key or discard the descriptor. |
 | `waitResource` | `@waits26` | Validate the request and give a ready timer priority over data. |
 | `drainResources` | `@waits27` | Close every live entry before TLS provider teardown, continuing after a failed close. |
+| `launchFile` | `@rgate153` | Check the optional plaintext file argument and publish only a validated descriptor. |
+| `claimFile` | `@rkeys154` | Revoke a plaintext launch grant before handing its descriptor to the table. |
 | `bindLoopback` | `@binds151` | Select TCP or UDP, the exact loopback address and port zero. |
 | `startEndpoint` | `@ports43` | Control bind, listen and connect, transfer ownership or close on error. |
 | `transportClock` | `@stamp152` | Validate monotonic time and convert to whole milliseconds. |
@@ -195,6 +197,14 @@ Accepting a connection borrows the listener for one `accept4` call.
 If `endpointIdentity` rejects the returned address, `acceptStream` closes the
 peer once and returns `-13`, even if close fails. A valid peer transfers
 to the installer. Failure to install the peer leaves the listener usable.
+
+A plaintext program may start with no file or with exactly
+`--input-file PATH`. Other argument lists exit silently with status 2
+before opening a path. An invalid file reports the regular-file error
+and exits with status 2. A valid descriptor, including descriptor zero,
+stays private until `linux_file()` transfers it to the table. The grant
+is spent even if the table is full or rollback fails. A later call
+returns `-13`. TLS programs omit both file policies.
 
 The clock policy requests `CLOCK_MONOTONIC` through a two-word slice.
 It preserves negative Linux errors and treats unexpected positive
