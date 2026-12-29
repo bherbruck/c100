@@ -19,13 +19,13 @@
     "templateNames": 97,
     "templates": 97
   },
-  "corpusSHA256": "18c967617589f7f7059bd49b5c90581e65fee9b007c3d76961da21c019d89aa2",
+  "corpusSHA256": "5042d2644416612d675cf67eb3d51bd9b2b0b0cce6b7e95d0c6ef03c096e766c",
   "counts": {
     "accepted": 767,
-    "rejected": 142
+    "rejected": 143
   },
   "gaps": [],
-  "inputs": 909,
+  "inputs": 910,
   "installedCLI": true,
   "llvm": {
     "explicitAdapter": 12,
