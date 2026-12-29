@@ -1417,7 +1417,13 @@ i32 layoutElement(i32 k) {
     return k;
 }
 
-bool callbackSequence(i32 k) { return sequence(k) && element(k)<0; }
+// A slice can describe a row of arrays. Walk the bounded array
+// dimensions without consuming another signature frame per index.
+i32 sequenceLeaf(i32 k) {
+    while (sequence(k)) { k=element(k); }
+    return k;
+}
+bool callbackSequence(i32 k) { return sequence(k) && sequenceLeaf(k)<0; }
 
 // Keep ordinary (non-callable) tags on the exact type-ID path.
 bool callbackTag(i32 k) {
@@ -2027,9 +2033,14 @@ bool samePointer(i32 a, i32 b) {
 // Only distinct callback aliases can require deferred checks for a
 // sequence conversion. The container and access mode stay invariant.
 bool sequenceConversion(i32 ty,i32 want) {
-    return element(ty)<0 && element(want)<0 &&
-        arrayType(ty)==arrayType(want) && mutableSlice(ty)==mutableSlice(want) &&
-        (!arrayType(ty) || arrayLength(ty)==arrayLength(want));
+    // Equal cell counts alone do not imply the same indexing bounds.
+    while (sequence(ty) && sequence(want)) {
+        if (arrayType(ty)!=arrayType(want) || mutableSlice(ty)!=mutableSlice(want) ||
+            (arrayType(ty) && arrayLength(ty)!=arrayLength(want))) { return false; }
+        ty=element(ty);
+        want=element(want);
+    }
+    return ty<0 && want<0;
 }
 
 void rejectConversion(i32 t,i32 want,i32 ty) {
@@ -2259,7 +2270,7 @@ bool slotMatch(i32 a, i32 b, bool layout) {
         return slotMatch(pointee(a),pointee(b),layout);
     }
     if (sequence(a) && sequence(b)) {
-        return sequenceConversion(a,b) && slotMatch(element(a),element(b),layout);
+        return sequenceConversion(a,b) && slotMatch(sequenceLeaf(a),sequenceLeaf(b),layout);
     }
     if (a >= 0 || b >= 0) { return sameTag(a,b,layout); }
     if (callbackRef(a) != callbackRef(b)) { return false; }

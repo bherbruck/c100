@@ -62,6 +62,8 @@ def fixtures():
     yield scalar.CALLBACK_TAG_ROWS, 42
     yield scalar.CALLBACK_WIDE, 42
     yield scalar.CALLBACK_MATRIX, 42
+    yield scalar.MATRIX_ALIASES, 42
+    yield scalar.MATRIX_ALIAS_TRAP, b"T0004"
     yield scalar.POINTER_ALIASES, 42
     yield scalar.POINTER_ALIAS_TRAP, b"T0004"
     yield scalar.POINTER_TRAP, b"T0004"
@@ -245,7 +247,8 @@ def check(folder, compiler, tools):
                       scalar.POINTER_CALLS, scalar.POINTER_LAYOUTS, scalar.POINTER_TRAP,
                       scalar.POINTER_ALIASES, scalar.POINTER_ALIAS_TRAP,
                       scalar.CALLBACK_ROWS, scalar.CALLBACK_ROWS_TRAP,
-                      scalar.CALLBACK_TAG_ROWS, scalar.CALLBACK_WIDE, scalar.CALLBACK_MATRIX):
+                      scalar.CALLBACK_TAG_ROWS, scalar.CALLBACK_WIDE, scalar.CALLBACK_MATRIX,
+                      scalar.MATRIX_ALIASES, scalar.MATRIX_ALIAS_TRAP):
             assert command([compiler, "--interpret"], source.encode(), status) == reference[1 if status else 0]
         if source == PACKED:
             assert b"getelementptr i8, ptr %x" in ir
