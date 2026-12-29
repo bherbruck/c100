@@ -363,6 +363,7 @@ const i32 ISSUE_CERT = 39;
 const i32 VERIFY_CERT = 40;
 const i32 PRINT_CERT = 41;
 const i32 COVERAGE_REPORT = 60;
+const i32 STRICT_CERTIFICATE = 236;
 const i32 INVENTORY = 100;
 const i32 STRICT_INVENTORY = 101;
 const i32 ZERO_INVENTORY = 102;
@@ -1516,15 +1517,20 @@ i32 certificatePlan(i32 command, i32 cursor) {
         send(count); send(root); send(pin); send(0); send(inventory);
         return io_finish();
     }
-    if (inventory!=INVENTORY) { return 2; }
+    // A strict certificate includes a graph-wide inventory check.
+    // Replay stays independent and never needs a verifier verdict.
+    if (inventory==ZERO_INVENTORY) { return 2; }
     if (scan) {
         if (!report || name != 0 || output != 0 || cache != 0) { return 2; }
-        send(count); send(root); send(pin); send(0); send(COVERAGE_REPORT);
+        send(count); send(root); send(pin); send(0);
+        if (inventory==STRICT_INVENTORY) { send(STRICT_CERTIFICATE); }
+        send(COVERAGE_REPORT);
         return io_finish();
     }
     if (issue && (name == 0 || output == 0)) { return 2; }
     send(count); send(root); send(pin); send(output);
     if (issue) {
+        if (inventory==STRICT_INVENTORY) { send(STRICT_CERTIFICATE); }
         if (cache != 0) { send(USE_CACHE); send(cache); }
         send(ISSUE_CERT); send(name); send(PUBLISH);
         if (report) { send(PRINT_CERT); }
@@ -4203,6 +4209,50 @@ i32 filePlan(i32 command, i32 end) {
     return io_finish();
 }
 
+// Strict certificate rejection before issuer or scanner selection.
+// The inventory compiler emitted its own diagnostics and returned 1.
+// Retain the schema, revision and exact diagnostic array, including
+// escaped paths. Never forward an inventory as a certificate report.
+i32 strictDiagnostics() {
+    i32 p=2;
+    /* {"schema":1,"revision":"r */
+    p=scheduleText(p,2505047228301496699);
+    p=scheduleText(p,8346255529966508218);
+    p=scheduleText(p,502561175746537);
+    if (p<0 || !scheduleHex(p,p+16)) { return 2; }
+    p=p+16;
+    /* ","ok":false,"diagnostics":[ */
+    p=scheduleText(p,7047263800812672546);
+    p=scheduleText(p,7477003571466697196);
+    p=scheduleText(p,4198989958009911278);
+    p=scheduleText(p,91);
+    if (p<0 || io_read(p)!=123) { return 2; }
+    i32 level=1;
+    bool quoted=false;
+    while (level>0) {
+        i32 c=io_read(p);
+        if (c<32) { return 2; }
+        if (quoted && c==92) {
+            p=p+1;
+            if (io_read(p)<32) { return 2; }
+        } else {
+            if (c==34) { quoted=!quoted; }
+            else {
+                if (!quoted && c==91) { level=level+1; }
+                if (!quoted && c==93) { level=level-1; }
+            }
+        }
+        p=p+1;
+    }
+    i32 stop=p;
+    /* ,"obligations":[ */
+    p=scheduleText(p,8413743689643053356);
+    p=scheduleText(p,402224467130345);
+    if (p<0) { return 2; }
+    copyRange(2,stop); put(125); put(10);
+    return io_finish();
+}
+
 // Initial project input failure. The adapter has already obtained a
 // valid plan. Only JSON entry checks and proofs have a diagnostic frame
 // before the compiler reads the graph. Guard actions precede REPORT_CHECK.
@@ -4250,6 +4300,7 @@ i32 main() {
         return caseList();
     }
     if (io_mode()==50) {
+        if (io_read(0)==0 && io_read(1)==83) { return strictDiagnostics(); }
         if (io_read(0)==0 && io_read(1)==69) { return entryFailure(); }
         if (io_read(0)==0 && io_read(1)==67) { return suiteResults(); }
         return catalogue();

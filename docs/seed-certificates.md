@@ -543,6 +543,28 @@ and omit descriptor 5. These modes use the ordinary project limits and
 resolver. Evidence is read separately from the source graph. Missing,
 truncated, oversized or nonregular evidence fails replay.
 
+## Verify the complete graph first
+
+Use `--strict` on a file to require every selected symbolic obligation
+to pass before issuing a certificate or scanning coverage.
+
+```sh
+c100 prove examples/midpoint.c100 --strict --certify midpoint -o build/midpoint.cert --json
+c100 prove examples/midpoint.c100 --strict --certificate-coverage --json
+```
+
+Both commands use one entry snapshot and dependency lock. The strict
+check runs before any proof cache lookup. An unknown or refuted check,
+even in an unrelated function or import, exits 1. JSON reports include
+the diagnostics and omit the certificate and coverage rows. Existing
+evidence and cache entries stay intact. Each certificate still requires
+independent replay. The strict check adds no claims to the artifact.
+
+Strict scans use the same temporary staging tools as issuance. A plain
+scan still runs with an empty PATH. For an installed `std.*` file the
+launcher holds the original file open and rechecks its identity. A copy
+outside the installed library cannot claim that module name.
+
 ## Reusing checked lemmas
 
 All supported rules can use the [persistent lemma cache](proof-cache.md)
@@ -611,8 +633,8 @@ c100 prove examples/midpoint.c100 --certificate-coverage --json
 c100 prove examples/numerical/product_add.c100 --certificate-coverage --json --locked build/product.lock
 ```
 
-Use `--root DIR` for a different import root. The scan checks the source
-graph once. It visits private and public declarations, async functions
+Use `--root DIR` for a different import root. A plain scan checks the
+source graph once. It visits private and public declarations, async functions
 and generic templates in source order. Specializations, anonymous bodies
 and imported functions do not add rows. Unused templates are syntax-checked
 without certifying a generic body. Source errors and mandatory

@@ -1686,7 +1686,7 @@ def certificates(folder):
     assert inventory(0)["functions"] == [report]
     assert json.loads(execute(*scan,*project))["functions"] == [report]
     for invalid in (scan[:-1], (*scan,"--certificate-coverage"), (*scan,"--certify","blend"),
-                    (*scan,"-o",artifact), (*scan,"--proof-cache",root), (*scan,"--strict")):
+                    (*scan,"-o",artifact), (*scan,"--proof-cache",root), (*scan,"--strict","--timeout","0")):
         execute(*invalid, status=2)
     helper.write_bytes(product+b"\n")
     stale = inventory(1)

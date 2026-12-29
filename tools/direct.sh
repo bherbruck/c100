@@ -48,8 +48,8 @@ help_text() {
         'c100 prove --project DIR --entry [--locked PINS] [--strict] [--timeout 0] [--json]' \
         'c100 prove --project DIR --certificate-coverage --json [--locked PINS]' \
         'c100 prove FILE [--json] [--strict | --timeout 0] [--root DIR] [--locked PIN]' \
-        'c100 prove FILE --certificate-coverage --json [--root DIR] [--locked PIN]' \
-        'c100 prove FILE --certify NAME -o CERT [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
+        'c100 prove FILE --certificate-coverage --json [--strict] [--root DIR] [--locked PIN]' \
+        'c100 prove FILE --certify NAME -o CERT [--strict] [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME[@RULE] CERT [--root DIR] [--locked PIN] [--json]' \
         'c100 serve FILE --session NAME [--extend] [--watch] [--native /path/to/llc /path/to/ld] [--require-cert FUNCTION[@RULE] CERT]' \
         'c100 serve --project DIR --session NAME [--extend] [--watch] [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
@@ -637,6 +637,10 @@ EOF
             [ -f "$foreign_source" ] && [ ! -L "$foreign_source" ] || fail 'invalid adapter source'
         fi ;;
 esac
+strict_certificate=
+case $actions in
+    '236 '*) strict_certificate=1; actions=${actions#236 } ;;
+esac
 native_cache=
 cache_result=
 cache_path=
@@ -989,6 +993,7 @@ proof_snapshot() {
     cp -P -- "$source" "$work/checked.c100" || fail 'cannot snapshot proof input'
     source=$work/checked.c100
     [ -f "$source" ] && [ ! -L "$source" ] || fail 'invalid proof input'
+    if [ "${2:-}" = library ]; then source=/proc/self/fd/9; fi
     if [ -n "$pin" ]; then
         cp -P -- "$pin" "$work/proof.lock" || fail 'cannot snapshot proof lock'
         [ -f "$work/proof.lock" ] && [ ! -L "$work/proof.lock" ] || fail 'invalid proof lock'
@@ -1030,11 +1035,11 @@ proof_failure() {
                 fi
             } < "$work/proof.json"
         fi
-        if [ "$2" = 4 ] || [ "$2" = 7 ]; then
+        if [ "$2" = 4 ] || [ "$2" = 7 ] || [ -n "$strict_certificate" ]; then
             printf '%s\n' '{"schema":1,"revision":null,"ok":false,"diagnostics":[]}'
         fi
     fi
-    if [ "$2" = 5 ]; then cat "$work/inventory"; fi
+    if [ "$2" = 5 ] && [ -z "$strict_certificate" ]; then cat "$work/inventory"; fi
     if [ "$1" != 1 ]; then cat "$work/proof.err" >&2; fi
     exit "$1"
 }
@@ -1218,6 +1223,61 @@ cache_read() {
         fail 'cannot read proof slot'
     cmp -s -n 12 -- "$work/magic" "$2" || fail 'unrecognized file in proof slot'
 }
+# A private copy is not an installed module. Hold its original
+# descriptor for every compiler invocation, including cached replay.
+# Keep the copy to compare bytes and check identity before publication.
+certificate_current() {
+    if [ -z "$strict_certificate" ] && [ -z "$issue_library" ]; then return 0; fi
+    if [ "${1:-}" = publish ]; then
+        compile --check-project-locked || fail 'certificate dependencies changed'
+    fi
+    [ -f "$proof_source" ] && [ ! -L "$proof_source" ] &&
+        cmp -s -- "$proof_source" "$work/checked.c100" || fail 'certificate source changed'
+    if [ -n "$issue_library" ]; then
+        [ "$source" -ef "$proof_source" ] && [ "$source" -ef "$bin/../std/${proof_source##*/}" ] &&
+            [ "$(LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$source")" = "$issue_stamp" ] ||
+            fail 'installed module changed'
+    fi
+    if [ -n "$proof_pin" ]; then
+        [ -f "$proof_pin" ] && [ ! -L "$proof_pin" ] &&
+            cmp -s -- "$pin" "$proof_pin" || fail 'certificate lock changed'
+    fi
+}
+certificate_input() {
+    proof_source=$source
+    proof_pin=$pin
+    issue_library=
+    if [ "$source" -ef "$bin/../std/${source##*/}" ]; then
+        issue_library=library
+        exec 9< "$source"
+        issue_stamp=$(LC_ALL=C stat -Lc '%d %i %s %y %z' -- /proc/self/fd/9) ||
+            fail 'cannot identify installed module'
+    fi
+    proof_snapshot "$issue_json" "$issue_library"
+    certificate_current
+    [ -n "$strict_certificate" ] || return 0
+    # Strict verification covers all obligations, including declarations
+    # outside the certificate dependency graph. It precedes any cache use.
+    result=0
+    compile --inventory-strict-locked 0 "$proof_source" "$root" "$bin/.." \
+        > "$work/inventory" 2> "$work/proof.err" || result=$?
+    certificate_current
+    if [ "$result" = 1 ] && [ ! -s "$work/proof.err" ]; then
+        if [ -n "$issue_json" ]; then
+            { printf '\000S'; cat "$work/inventory"; } | "$bin/c100-plan" --interpret ||
+                fail 'incomplete strict diagnostics'
+        else
+            printf '%s\n' 'c100: strict verification blocked certificate issuance' >&2
+        fi
+        exit 1
+    fi
+    if [ "$result" != 0 ]; then
+        if [ -n "$issue_json" ]; then proof_failure "$result" 5; fi
+        cat "$work/proof.err" >&2
+        exit "$result"
+    fi
+    [ -s "$work/inventory" ] && [ ! -s "$work/proof.err" ] || fail 'missing strict inventory'
+}
 # Redirect only the compiler's candidate bytes. A failure report must
 # reach the caller, never the candidate, cache, or published artifact.
 issue_step() {
@@ -1266,9 +1326,8 @@ cache_save() {
     done
 }
 cache_issue() {
-    cache_source=$source
-    cache_pin=$pin
-    proof_snapshot "$issue_json"
+    cache_source=$proof_source
+    cache_pin=$proof_pin
     started=$(date +%s%N)
     cache_inputs
     hit=false
@@ -1294,6 +1353,7 @@ cache_issue() {
         derive=$((now-from))
         issue_step "$work/report" replay "$proof_target" "$work/product"
         checked=$((checked+$(date +%s%N)-now))
+        certificate_current publish
         cache_save
     fi
     elapsed=$(($(date +%s%N)-started))
@@ -1858,13 +1918,16 @@ perform() {
             36) scratch; compile --linux-loopback-lock > "$work/product" ;;
             38) exec "$bin/c100-ir" ${growth:+"$growth"} --live "$source" ;;
             39)
-                proof_source=$source
                 issue_json=
                 case $actions in *' 41') issue_json=diagnostics ;; esac
-                if [ -n "$cache_path" ]; then cache_issue; continue; fi
-                proof_snapshot "$issue_json"
-                issue_step "$work/product" compile --certify-project-locked "$proof_target"
-                issue_step "$work/report" replay "$proof_target" "$work/product" ;;
+                certificate_input
+                if [ -n "$cache_path" ]; then
+                    cache_issue
+                else
+                    issue_step "$work/product" compile --certify-project-locked "$proof_target"
+                    issue_step "$work/report" replay "$proof_target" "$work/product"
+                fi
+                certificate_current publish ;;
             40) replay "$proof_target" "$certificate" ;;
             41) cat "$work/report" ;;
             100|101|102)
@@ -1887,6 +1950,16 @@ perform() {
                     proof_failure "$?" 5
                 cat "$work/inventory" ;;
             60)
+                if [ -n "$strict_certificate" ]; then
+                    issue_json=diagnostics
+                    certificate_input
+                    status=0
+                    compile --certificate-coverage-project-locked > "$work/coverage" || status=$?
+                    certificate_current publish
+                    [ -s "$work/coverage" ] || fail 'missing certificate coverage'
+                    cat "$work/coverage"
+                    exit "$status"
+                fi
                 if [ -n "$pin" ]; then compile --certificate-coverage-project-locked
                 else compile --certificate-coverage-project
                 fi ;;

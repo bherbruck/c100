@@ -1988,7 +1988,8 @@ def exercise(folder, cli, zero):
     path.write_text("module sites;i32 zero(){return 0;}")
     assert report(cli,path)["inventory"]["siteCounts"]["selected"] == 0
     for args in (["--strict","--strict"],["--timeout","1"],["--timeout","0","--strict"],
-                 ["--certificate-coverage","--strict"],["--certify","zero","-o",pin,"--strict"]):
+                 ["--certificate-coverage","--strict","--strict"],
+                 ["--certify","zero","-o",pin,"--timeout","0"]):
         p = subprocess.run([cli,"prove",path,"--json",*args],capture_output=True)
         assert p.returncode==2 and not p.stdout, args
     # An accounting limit cannot silently drop the suffix of the report.

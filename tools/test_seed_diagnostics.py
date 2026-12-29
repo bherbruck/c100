@@ -300,6 +300,100 @@ def proof_errors(cli, zero):
     print("Matched file proof errors, foreign import refusals, imported spans and pin precedence")
 
 
+def strict_certificates(cli, zero):
+    """Strict verification applies to the entire graph, including on a cache hit."""
+    with tempfile.TemporaryDirectory(prefix='strict " ] λ ') as temp:
+        folder = Path(temp)
+        src, dep, pin = (folder/name for name in ("root.c100", "leaf.c100", "pin"))
+        cert, cache = folder/"artifact", folder/"cache"
+        root = (ROOT/"examples/midpoint.c100").read_text().replace("module demo;", "module demo;import leaf;")
+        helper = "module leaf;pub i32 harmless(){return 1;}"
+        src.write_text(root)
+        dep.write_text(helper)
+        run(cli, "lock", src, "-o", pin)
+        locked, cached = ("--locked", pin), ("--proof-cache", cache)
+        issue = ("--certify", "midpoint", "-o", cert)
+        scan = ("--certificate-coverage",)
+        for cc in (zero, cli):
+            assert json.loads(run(cc, "prove", src, *issue, "--strict", "--json"))["certificate"]=="checked"
+            if cc == zero:
+                original = cert.read_bytes()
+            assert original == cert.read_bytes()
+            coverage = run(cc, "prove", src, *scan, "--json", *locked)
+            assert json.loads(run(cc, "prove", src, "--strict", *scan, "--json", *locked)) == json.loads(coverage)
+        args = ("prove", src, *issue, *cached, *locked, "--strict", "--json")
+        for hit in (False, True):
+            assert json.loads(run(cli, *args))["cacheHit"] is hit
+
+        def state():
+            return {p:(p.read_bytes(), p.stat().st_mtime_ns) for p in cache.iterdir()}
+        saved = state()
+        cert.write_bytes(b"previous")
+
+        def refused(path, code, options):
+            for extra in (scan, issue, (*issue, *cached)):
+                args = ("prove", src, "--strict", "--json", *options, *extra)
+                actual = json.loads(run(cli, *args, status=1))
+                if extra == scan or extra == issue:
+                    ref = json.loads(run(zero, *args, status=1))
+                    if code == "E0304":
+                        ref["diagnostics"][0]["message"] = "Dependency lock mismatch"
+                    assert actual == ref, (actual, ref)
+                d, = actual["diagnostics"]
+                assert (d["file"], d["code"]) == (str(path), code)
+                assert cert.read_bytes() == b"previous" and state() == saved
+
+        bad = "void fail(bool x){#check(x);}"
+        src.write_text(root + bad)
+        refused(src, "E0700", locked)
+        plain = subprocess.run([cli, "prove", src, *issue, "--strict"], capture_output=True, timeout=15)
+        assert plain.returncode == 1 and not plain.stdout and plain.stderr and cert.read_bytes() == b"previous"
+        src.write_text(root + bad.replace("check(x)", "check(false)"))
+        refused(src, "E0701", ())
+        src.write_text(root)
+        dep.write_text(helper + bad)
+        refused(src, "E0304", locked)
+        refused(dep, "E0700", ())
+        dep.write_text(helper)
+
+        # A silent worker or a change after a successful pass must never
+        # publish stale evidence, coverage or new proof-cache records.
+        package = folder/"install/bin"
+        package.mkdir(parents=True)
+        for name in ("c100", "c100-plan"):
+            shutil.copy2(cli.with_name(name), package/name)
+        worker = package/"c100-ir"
+        real = shlex.quote(str(cli.with_name("c100-ir")))
+        for mode, target, option in (("--inventory-strict-locked", None, (*issue, *cached)),
+                                     ("--certificate-coverage-project-locked", None, scan),
+                                     ("--inventory-strict-locked", src, issue),
+                                     ("--replay-proof-project-locked", dep, (*issue, *cached)),
+                                     ("--certificate-coverage-project-locked", dep, scan)):
+            alter = f'printf " " >> {shlex.quote(str(target))}' if target else "exit 0"
+            action = f'if [ "$1" = {mode} ]; then {alter}; fi\n'
+            body = f'{real} "$@"\n'+action if target else action+f'exec {real} "$@"\n'
+            worker.write_text("#!/bin/sh\nset -e\n" + body)
+            worker.chmod(0o700)
+            result = subprocess.run([package/"c100", "prove", src, "--strict", "--json", *option],
+                                    capture_output=True, timeout=15)
+            assert result.returncode == 2 and not result.stdout and result.stderr, (mode, result)
+            assert cert.read_bytes() == b"previous" and state() == saved
+            src.write_text(root)
+            dep.write_text(helper)
+
+        # The private byte copy cannot stand in for an installed module.
+        library = cli.parent.parent/"std/mem.c100"
+        for extra in ((), ("--strict", *cached)):
+            result = run(cli, "prove", library, "--certify", "equal", "-o", cert, "--json", *extra)
+            assert json.loads(result)["certificate"] == "checked"
+            run(cli, "replay-proof", library, "equal", cert)
+        fake = folder/"mem.c100"
+        fake.write_bytes(library.read_bytes())
+        denied = run(cli, "prove", fake, "--strict", "--certify", "equal", "-o", cert, "--json", status=1)
+        assert json.loads(denied)["diagnostics"][0]["code"] == "E0302"
+    print("Standalone strict certificates and coverage retained diagnostics, graph identity and cache isolation")
+
+
 def certificate_refusals(cli,zero):
     """Keep diagnostics, claims and checked counterexamples distinct."""
     from test_numerical_profile import Binary
@@ -805,6 +899,7 @@ if __name__ == "__main__":
     resources(args.cli.resolve())
     tag_theorems(args.cli.resolve(), args.zero.resolve())
     proof_errors(args.cli.resolve(), args.zero.resolve())
+    strict_certificates(args.cli.resolve(), args.zero.resolve())
     certificate_refusals(args.cli.resolve(), args.zero.resolve())
     numerical_witnesses(args.cli.resolve(), args.zero.resolve())
     guarded_checks(args.cli.resolve(), args.zero.resolve())
