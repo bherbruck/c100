@@ -3517,8 +3517,9 @@ def coverage(cli, zero, baseline, tree='examples'):
     if tree == "bench":
         # An unexpected adapter requirement cannot silently shrink the
         # compiler comparison, even when both tools agree on refusal.
-        assert missing["after"] == ["bench/mesh_run.c100"], missing
-        assert totals["after"]["reports"] == len(paths) - 1
+        adapters = ["bench/mesh_run.c100", "bench/worker_sample.c100"]
+        assert missing["after"] == adapters, missing
+        assert totals["after"]["reports"] == len(paths) - len(adapters)
     print(json.dumps({"tree":tree,"entries":len(paths),"withoutInventory":missing,
                       "common":totals,"changed":changes,"provedDifferences":differences,
                       "standaloneUnknown":unknown},indent=2))

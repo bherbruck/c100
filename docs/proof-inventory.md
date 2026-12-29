@@ -851,12 +851,21 @@ benchmarks with
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 --benchmarks
 ```
 
-The six ordinary reports cover 707 sites and 771 obligations, including
-the [combined](../bench/combined.c100) and [split](../bench/kernels.c100)
-kernels. The file-based mesh runner uses a foreign adapter. Both proof
-commands must reject the same external declaration there. The other
-six reports must agree on sites and generated occurrences. Every
-stage-zero proof must have a corresponding standalone proof.
+Both proof commands must reject the same external declaration in each
+of the two foreign adapters, the file-based mesh runner and the Linux
+CPU sampler. For every other benchmark they must agree on sites and
+generated occurrences. Every stage-zero proof must have a corresponding
+standalone proof.
+
+In 0.186 the seven ordinary reports included the CPU planning policy.
+Both compilers selected 751 sites and generated 817 obligations. The
+standalone compiler proved all 627 obligations proved by stage zero
+plus 24 overflow checks and four index bounds. The other 162 remain
+unknown, including 22 unsupported and 140 inconclusive.
+
+The earlier six-report baseline covered 707 sites and 771 obligations,
+including the [combined](../bench/combined.c100) and
+[split](../bench/kernels.c100) kernels.
 
 | Compiler | Proved | Unsupported | Inconclusive |
 | --- | ---: | ---: | ---: |
