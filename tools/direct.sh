@@ -1716,6 +1716,7 @@ EOF
             pick "$namearg" "$@"
             replay "$selected" "$proof" > "$work/guard-report"
             [ -s "$work/guard-report" ] || fail 'missing API proof report'
+            guard_receipt "$selected"
         else
             cmp -s -- "$work/guard.$certarg.replay" "$proof" || fail 'API certificate changed'
         fi
@@ -1938,75 +1939,74 @@ check_proof_entry() {
         if [ -n "$1" ]; then cat "$work/check"; else cat "$work/check" >&2; fi
         exit "$status"
     fi
-    IFS= read -r body < "$work/check" || fail 'missing check report'
-    case $body in
-        '{"schema":1,"revision":"r'*'","ok":true,"diagnostics":[]}') ;;
-        *) fail 'invalid check report' ;;
-    esac
+    # The lock verifier already requires the exact successful check
+    # schema, revision, line ending and EOF. Finish this before replay.
+    receipt=$({
+        printf '\000V1\000\001' && cat "$work/check" && printf '\000'
+    } | "$bin/c100-plan" --interpret) || fail 'invalid check report'
+    [ -n "$receipt" ] || fail 'missing check report'
+}
+guard_receipt() {
+    accepted=$({
+        printf '\000H%s\000' "$1" && cat "$work/guard-report" && printf '\000'
+    } | "$bin/c100-plan" --interpret) || fail 'invalid proof report'
+    [ "$accepted" = ok ] || fail 'missing proof report'
 }
 guarded_check_json() {
     proof_source=$source
     proof_snapshot diagnostics
     check_proof_entry diagnostics
     guard_actions=$actions
-    verdict=checked
-    rows=
+    # Keep the complete ordered request separate from worker results.
+    # Include the selectors even when an earlier replay fails.
+    printf '\000U' > "$work/requests"
+    cat "$work/check" >> "$work/requests"
+    printf '\000' >> "$work/requests"
+    : > "$work/results"
     while [ "${actions%% *}" = 47 ]; do
         read -r prefix namearg certarg actions <<EOFPLAN
 $actions
 EOFPLAN
         pick "$namearg" "$@"; fn=$selected
-        name=${fn%%@*}
-        # Names and exact rule values have a restricted ASCII grammar
-        # checked by c100-plan. Paths only enter JSON via the compiler.
-        fields='"function":"'"$name"'"'
-        case $fn in *@*) fields=$fields',"requiredRule":"'"${fn#*@}"'"' ;; esac
-        row=skipped
-        if [ "$status" = 0 ]; then
-            pick "$certarg" "$@"
-            proof=$work/guard.$certarg
-            if (guard_copy "$selected" "$proof") 2>/dev/null; then
-                replay "$fn" "$proof" > "$work/report" 2> "$work/replay.err" || status=$?
-                if [ "$status" = 0 ]; then
-                    IFS= read -r answer < "$work/report" || fail 'missing proof report'
-                    case $answer in
-                        '{"schema":1,"ok":true,"certificate":"checked",'*'"native_code":false}') ;;
-                        *) fail 'invalid proof report' ;;
-                    esac
-                elif [ "$status" = 1 ]; then
-                    read -r code detail < "$work/replay.err" || fail 'missing replay error'
-                    [ "$code" = E0700 ] || fail 'source changed during replay'
-                else
-                    fail 'certificate replay failed'
-                fi
-            else
-                status=2
-            fi
-            if [ "$status" != 0 ]; then
-                kind=A
-                if [ "$status" = 2 ]; then kind=C; fi
-                result=0
-                compile --check-json "$kind" "$proof_source" "$root" "$bin/.." "$name" > "$work/diagnostic" || result=$?
-                [ "$result" = 1 ] || [ "$result" = 2 ] || fail 'missing rejection'
-                {
-                    IFS= read -r code && [ "$code" = 700 ] && IFS= read -r body || fail 'source changed during replay'
-                } < "$work/diagnostic"
-                status=$result
-                if [ "$status" = 1 ]; then verdict=rejected; else verdict='tool failure'; fi
-            fi
-            row=$verdict
-        fi
-        if [ -z "$rows" ] && [ "$actions" = 164 ]; then
-            suffix=$fields
+        printf '%s\000' "$fn" >> "$work/requests"
+        if [ "$status" != 0 ]; then continue; fi
+        pick "$certarg" "$@"
+        proof=$work/guard.$certarg
+        if (guard_copy "$selected" "$proof") 2>/dev/null; then
+            replay "$fn" "$proof" > "$work/report" 2> "$work/replay.err" || status=$?
+            case $status in
+                0)
+                    [ ! -s "$work/replay.err" ] || fail 'unexpected replay diagnostics'
+                    printf '0' >> "$work/results"
+                    cat "$work/report" >> "$work/results"
+                    printf '\000' >> "$work/results"
+                    continue ;;
+                1) kind=A ;;
+                *) fail 'certificate replay failed' ;;
+            esac
         else
-            rows=$rows${rows:+,}'{'"$fields"',"status":"'"$row"'"}'
-            suffix='"certificates":['"$rows"']'
+            kind=C
         fi
+        status=0
+        compile --check-json "$kind" "$proof_source" "$root" "$bin/.." "${fn%%@*}" > "$work/diagnostic" || status=$?
+        [ "$status" = 1 ] || [ "$status" = 2 ] || fail 'missing rejection'
+        if [ "$kind" = A ]; then
+            printf '%sR\000' "$status" >> "$work/results"
+            cat "$work/replay.err" >> "$work/results"
+            printf '\000' >> "$work/results"
+        else
+            printf '%sM\000' "$status" >> "$work/results"
+        fi
+        cat "$work/diagnostic" >> "$work/results"
+        printf '\000' >> "$work/results"
     done
     [ "$actions" = 164 ] || fail 'invalid proof request'
+    {
+        cat "$work/requests" && printf '\000' && cat "$work/results" && printf '\000'
+    } | "$bin/c100-plan" --interpret > "$work/summary" || fail 'invalid guarded check report'
+    [ -s "$work/summary" ] || fail 'missing guarded check report'
     if [ "$status" = 0 ]; then validate_guards "$@"; fi
-    printf '%s,"certificate":"%s","scope":"typed-ast","whole_program":false,"native_code":false,%s}\n' \
-        "${body%\}}" "$verdict" "$suffix"
+    cat "$work/summary"
     exit "$status"
 }
 
@@ -2669,6 +2669,7 @@ EOF
     fi
     replay "$fn" "$certificate" > "$work/guard-report"
     [ -s "$work/guard-report" ] || fail 'missing proof report'
+    guard_receipt "$fn"
 done
 case $actions in
     '241 '*)

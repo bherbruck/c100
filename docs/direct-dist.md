@@ -93,6 +93,15 @@ and a `status` per row, in request order. Use up to 32 distinct root
 names. A failed requirement stops replay. All remaining rows say
 `skipped`.
 
+The compiler verifies each proof. The C100 command planner then matches
+each replay report to the ordered selectors, including the exact pinned
+values, and constructs the JSON summary. It requires a complete typed-AST
+report with nonempty checked facts and trust assumptions. For a failed
+requirement it checks the E0700 diagnostic against the original revision,
+function and failure status. Truncated, extra or mismatched reports exit
+2 without a summary. The private frame containing the source check,
+selectors and replay reports must fit in 4 MiB.
+
 The overall certificate status is `checked` on success. A rejected proof,
 wrong pin or unsupported goal reports `rejected` and exits 1. Missing or
 unreadable evidence for a supported goal reports `tool failure` and
@@ -1320,6 +1329,13 @@ dependency alone cannot satisfy the request. Successful pinned replay
 reports `requiredRule` alongside `rule`. Unknown names for rules and duplicate
 requests for a pinned function are usage errors, even if one request has
 no pin. Issuance takes a plain function name.
+
+The installed driver also requires a complete matching replay report
+before continuing an ordinary guarded check, build, run, test campaign
+or C API export. This catches a missing or mismatched report from a
+worker, including a successful exit with output for a different function.
+The checker remains trusted to reconstruct the goal and verify the proof.
+Live sessions perform their own replay inside the worker.
 
 To [pin the exact checked values](seed-certificates.md#pin-the-exact-checked-values),
 append `=PARAMETERS` to a supported rule. For example,
