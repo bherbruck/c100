@@ -502,12 +502,15 @@ i32 rebuildPlan(i32 end) {
     return io_finish();
 }
 
-void scriptedTask(i32 task, i32 dataArg) {
+void taskArguments(i32 task,i32 input,i32 argument) {
     if (task!=0) {
-        send(TASK_ARGS); send(task);
-        if (dataArg==0) { send(0); } else { send(HEX); }
-        send(dataArg);
+        send(TASK_ARGS); send(task); send(input); send(argument);
     }
+}
+
+void scriptedTask(i32 task, i32 dataArg) {
+    if (dataArg==0) { taskArguments(task,0,0); }
+    else { taskArguments(task,HEX,dataArg); }
 }
 
 // Validate the complete request before starting the first program. The
@@ -1268,6 +1271,14 @@ bool descriptor(i32 pos, i32 end) {
         i = i+1;
     }
     return value >= 3;
+}
+
+// A build selects a provider. Only run accepts the path or descriptor
+// to forward to the program. Never take the next flag as an input path.
+bool inputArgument(i32 key,i32 start,i32 end) {
+    if (key==HEX) { return script(start,end); }
+    if (key==TCP_INPUT) { return descriptor(start,end); }
+    return key==FILE_INPUT && !(io_read(start)==45 && io_read(start+1)==45);
 }
 
 // Store distinct selector positions separately from certificate guards.
@@ -2339,8 +2350,9 @@ i32 projectPlan(i32 command,i32 start) {
     if (end<0) { return 2; }
     i32 index=3;
     i32 pin=0;
-    bool scripted=command==TEST || command==EMIT_LLVM || command==INTERPRET ||
-                  command==RUN || command==BUILD;
+    bool native=command==RUN || command==BUILD;
+    bool scripted=native || command==TEST || command==EMIT_LLVM || command==INTERPRET;
+    i32 input=0;
     i32 task=0;
     i32 dataArg=0;
     i32 output=0;
@@ -2386,9 +2398,14 @@ i32 projectPlan(i32 command,i32 start) {
             entry=true;
             continue;
         }
-        if (key==PRINT && !print && (command==RUN || command==BUILD || command==EMIT_LLVM)) {
+        if (key==PRINT && !print && (native || command==EMIT_LLVM)) {
             print=true;
             continue;
+        }
+        if (key>=HEX && key<=TCP_INPUT) {
+            if (input!=0 || !scripted || (key!=HEX && !native)) { return 2; }
+            input=key;
+            if (key==STDIN || (command==BUILD && key!=HEX)) { continue; }
         }
         start=end+1;
         if (key==HEX && io_read(start)==0) { end=start; }
@@ -2399,7 +2416,8 @@ i32 projectPlan(i32 command,i32 start) {
             task=index;
             continue;
         }
-        if (key==HEX && scripted && dataArg==0 && script(start,end)) {
+        if (key==HEX || key==FILE_INPUT || key==TCP_INPUT) {
+            if (!inputArgument(key,start,end)) { return 2; }
             dataArg=index;
             continue;
         }
@@ -2448,7 +2466,7 @@ i32 projectPlan(i32 command,i32 start) {
     if (nativeCache!=0 && (api || task!=0)) { return 2; }
     if (api && (!entry || print)) { return 2; }
     if (task!=0 && (api || (!entry && command!=TEST))) { return 2; }
-    if (dataArg!=0 && task==0) { return 2; }
+    if ((input!=0 && task==0) || (print && input>=STDIN)) { return 2; }
     if (!api && exports!=0) { return 2; }
     send(index); send(3); send(pin); send(output);
     emitExports(exports);
@@ -2501,7 +2519,7 @@ i32 projectPlan(i32 command,i32 start) {
         emitRequirements(guards);
         return io_finish();
     }
-    scriptedTask(task,dataArg);
+    taskArguments(task,input,dataArg);
     emitRequirements(guards);
     bool pinned=pin!=0 || guards!=0 || command==BUILD;
     if (command==CHECK) {
@@ -5452,9 +5470,7 @@ i32 filePlan(i32 command, i32 end) {
             continue;
         }
         if (key == HEX || key == FILE_INPUT || key == TCP_INPUT) {
-            if (key == HEX && !script(start,end)) { return 2; }
-            if (key == TCP_INPUT && !descriptor(start,end)) { return 2; }
-            if (key == FILE_INPUT && io_read(start) == 45 && io_read(start+1) == 45) { return 2; }
+            if (!inputArgument(key,start,end)) { return 2; }
             argument = index;
             continue;
         }
@@ -5542,12 +5558,7 @@ i32 filePlan(i32 command, i32 end) {
         send(PUBLISH);
         return io_finish();
     }
-    if (task != 0) {
-        send(TASK_ARGS);
-        send(task);
-        send(input);
-        send(argument);
-    }
+    taskArguments(task,input,argument);
     if (local) {
         if (secure) {
             if (command == RUN) {
