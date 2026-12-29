@@ -418,7 +418,22 @@ const i32 POSITION=22;
 const i32 CONTEXT=23;
 const i32 INCLUDE_DECL=24;
 
+const i32 NEW_NAME=33;
+const i32 CAPABILITIES=34;
+const i32 WORKSPACE=35;
+const i32 WORKSPACE_EDIT=36;
+const i32 DOCUMENT_CHANGES=37;
+const i32 RENAME_KEY=38;
+const i32 PREPARE_SUPPORT=39;
+
 i32 fieldName(i32 t) {
+    if (/* newName */ same(t,7,447974112883438,0,0)) { return NEW_NAME; }
+    if (/* capabilities */ same(t,12,8418269276816552163,1897193,0)) { return CAPABILITIES; }
+    if (/* workspace */ same(t,9,7333979533118060535,0,0)) { return WORKSPACE; }
+    if (/* workspaceEdit */ same(t,13,7333979533118060535,245002821,0)) { return WORKSPACE_EDIT; }
+    if (/* documentChanges */ same(t,15,4893648280094308324,3978699714792,0)) { return DOCUMENT_CHANGES; }
+    if (/* rename */ same(t,6,3499798278898,0,0)) { return RENAME_KEY; }
+    if (/* prepareSupport */ same(t,14,8477911494554122608,31379421296,0)) { return PREPARE_SUPPORT; }
     if (/* target */ same(t,6,4013059518708,0,0)) { return TARGET_KEY; }
     if (/* modules */ same(t,7,509274920400877,0,0)) { return MODULES_KEY; }
     if (/* position */ same(t,8,62416317172217840,0,0)) { return POSITION; }
@@ -541,6 +556,7 @@ void failure(i32 id, i32 code) {
         if (io_mode()==70) { /* Invalid tool or arguments */ lit(8377138748529162057); lit(8269316550169409519); lit(509790819941095); }
         else { /* Invalid document, position or parameters */ lit(7224217243922315081); lit(2331126787473240559); lit(2368259326385911792); lit(7339609096549054831); lit(243053300); }
     }
+    if (code==32803) { /* Cannot safely rename this binding */ lit(7054470619569303747); lit(7051959245108622054); lit(7080168025508819693); lit(3568802805609); }
     if (code==32801) { /* Project inputs unavailable or changed */ lit(7584575374837414224); lit(7052026818624059502); lit(2363179337053270262); lit(7336287989169404271); lit(100); }
     if (code==32603) { /* Compiler unavailable */ lit(2370467245875492803); lit(7116728984281839477); lit(13036); }
     /* "}} */ lit(2064034);
@@ -1292,6 +1308,9 @@ const i32 DEFINITION=7;
 const i32 REFERENCES=8;
 const i32 HIGHLIGHT=9;
 const i32 HINTS=10;
+const i32 PREPARE=11;
+const i32 RENAME=12;
+const i32 CAN_RENAME=25;
 const i32 NAV_SLOT=9;
 const i32 NAV_REV=10;
 const i32 NAV_LIMIT=11;
@@ -1697,6 +1716,170 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
     return true;
 }
 
+bool enabled(i32 token) {
+    return token>0 && io_get(TAG,token)==ATOM && byte(io_get(BASE,token))==116;
+}
+
+// Reserve the rest of the graph index bank after its 1023 file slots.
+// Edits are in source order, disjoint and of the same original width.
+i32 renameStart(i32 index) { return io_get(GRAPH_FILES,1024+index); }
+
+// The candidate occupies LEFT. Reuse the idle graph-probe and second
+// didChange buffers for up to 12 MiB of expected GRF1 + NAV bytes.
+i32 expectedByte(i32 index) {
+    if (index<8*MIB) { return PROBE+index; }
+    return RIGHT+(index-8*MIB);
+}
+
+// Every recorded coordinate is a token boundary. A name start stays
+// on its token, while its end and all subsequent offsets move by delta.
+void translate(i32 atByte,i32 count,i32 delta) {
+    i32 point=coord(atByte);
+    i32 first=0;
+    i32 last=count;
+    while (first<last) {
+        i32 mid=(first+last)/2;
+        if (renameStart(mid)<point) { first=mid+1; }
+        else { last=mid; }
+    }
+    point=point+delta*first;
+    put(expectedByte(atByte),point%256);
+    put(expectedByte(atByte+1),point/256%256);
+    put(expectedByte(atByte+2),point/65536);
+}
+
+void expectedNavigation(i32 end,i32 count,i32 delta) {
+    i32 i=0;
+    while (i<end) { put(expectedByte(i),io_read(i)); i=i+1; }
+    if (delta==0) { return; }
+    i=1;
+    while (i<=get(GRAPH_COUNT)) {
+        i32 record=io_get(GRAPH_FILES,i);
+        translate(record,count,delta);
+        translate(record+3,count,delta);
+        i=i+1;
+    }
+    i=get(GRAPH_LENGTH)+7;
+    while (i<get(NAV_START)) {
+        translate(i,count,delta);
+        i=typeEnd(i+3);
+    }
+    i=get(NAV_START);
+    while (i<end) {
+        translate(i+1,count,delta);
+        translate(i+4,count,delta);
+        translate(i+7,count,delta);
+        // A use has a type tuple index here, not a source offset.
+        if (io_read(i)!=0) { translate(i+10,count,delta); }
+        if (io_read(i)==12) { translate(i+13,count,delta); }
+        i=navNext(i);
+    }
+}
+
+// Only original, named local bindings inside a root function. Synthetic
+// specializations and hidden capture parameters have no editable site.
+i32 localDeclaration(i32 item,i32 end,i32 base,i32 size) {
+    if (item==0) { return 0; }
+    i32 decl=item;
+    if (io_read(item)==0) {
+        decl=symbolAt(coord(item+7),end);
+        if (decl==0 || coord(decl+1)!=coord(item+7)) { return 0; }
+    }
+    if (io_read(decl)!=13 && io_read(decl)!=NAV_INFERRED) { return 0; }
+    i32 name=coord(decl+1);
+    if (name>=size || coord(decl+7)==name ||
+        !identifier(base+name,coord(decl+4)-name,4096)) { return 0; }
+    i32 i=get(NAV_START);
+    while (i<decl) {
+        if (io_read(i)==12 && coord(i+10)>name) { return decl; }
+        i=navNext(i);
+    }
+    return 0;
+}
+
+// A successful speculative check alone cannot rule out quiet capture.
+// Require every declaration, use target, inferred type, generic argument
+// and imported byte to agree after accounting for the edit offsets.
+i32 checkedRename(i32 base,i32 size,i32 end,i32 decl,i32 value) {
+    i32 name=coord(decl+1);
+    i32 width=coord(decl+4)-name;
+    i32 length=io_get(SIZE,value);
+    i32 delta=length-width;
+    i32 count=0;
+    i32 i=get(NAV_START);
+    while (i<end) {
+        if (i==decl || (io_read(i)==0 && coord(i+7)==name)) {
+            i32 start=coord(i+1);
+            if (count>=1024 || start+width>size || coord(i+4)!=start+width ||
+                !equal(base+name,base+start,width)) { return 0; }
+            save(GRAPH_FILES,1024+count,start);
+            count=count+1;
+        }
+        i=navNext(i);
+    }
+    i32 next=size+count*delta;
+    if (next>LIMIT || get(USED)-size+next>MAX_TEXT || end>12*MIB ||
+        count>MAX_WORK/size || count>MAX_WORK/next) { return 0; }
+    i32 cursor=0;
+    i=0;
+    while (i<count) {
+        i32 start=renameStart(i);
+        copy(LEFT+cursor+i*delta,base+cursor,start-cursor);
+        copy(LEFT+start+i*delta,io_get(BASE,value),length);
+        cursor=start+width;
+        i=i+1;
+    }
+    copy(LEFT+cursor+count*delta,base+cursor,size-cursor);
+    expectedNavigation(end,count,delta);
+    // The speculative child replaces io_read. Never cache its result
+    // under the original revision, even when compilation fails.
+    set(NAV_SLOT,0);
+    i32 rc=checker(27,LEFT,next);
+    if (rc==1) { return 0; }
+    if (rc!=0) { return -1; }
+    i=0;
+    while (i<end && io_read(i)==byte(expectedByte(i))) { i=i+1; }
+    if (i<get(GRAPH_LENGTH)) { return -1; }
+    if (i!=end || io_read(end)>=0) { return 0; }
+    return count;
+}
+
+void renameReply(i32 id,i32 slot,i32 uri,i32 value,i32 end,i32 pos) {
+    i32 base=baseOf(slot);
+    i32 size=meta(slot,BYTES);
+    i32 item=symbolAt(pos,end);
+    i32 decl=localDeclaration(item,end,base,size);
+    if (value==0 || decl==0) {
+        begin(id);
+        /* ,"result": */ lit(2515739432082772268); lit(58);
+        if (decl==0) { /* null */ lit(228276974); }
+        else { sourceRange(base,size,coord(item+1),coord(item+4)); }
+        emit(125);
+        return;
+    }
+    i32 width=coord(decl+4)-coord(decl+1);
+    i32 count=checkedRename(base,size,end,decl,value);
+    if (count<0 && graphMode()) { stale(id); return; }
+    if (count<0) { failure(id,32603); return; }
+    if (count==0) { failure(id,32803); return; }
+    begin(id);
+    /* ,"result":{"documentChanges":[{"textDocument":{"uri": */ lit(2515739432082772268); lit(7339696545816165818); lit(8343938064276585070); lit(8426683100623723810); lit(2515747676842686404); lit(32804269499923898);
+    original(uri);
+    /* ,"version": */ lit(7989288566070808876); lit(7458); number(meta(slot,REV));
+    /* },"edits":[ */ lit(2515211250156738173); lit(11706);
+    i32 i=0;
+    while (i<count) {
+        if (get(OUT)>900000) { set(OUT,0); failure(id,32803); return; }
+        if (i!=0) { emit(44); }
+        i32 start=renameStart(i);
+        /* {"range": */ lit(4198928524100014459); sourceRange(base,size,start,start+width);
+        /* ,"newText": */ lit(8426682023883280684); lit(7458); sourceText(io_get(BASE,value),io_get(BASE,value)+io_get(SIZE,value));
+        emit(125);
+        i=i+1;
+    }
+    /* ]}]}} */ lit(33818115805);
+}
+
 void navigate(i32 id,i32 kind,i32 params) {
     i32 doc=field(params,DOCUMENT);
     i32 uri=field(doc,URI);
@@ -1731,10 +1914,26 @@ void navigate(i32 id,i32 kind,i32 params) {
         if (ch!=116 && ch!=102) { invalid(id); return; }
         include=ch==116;
     }
+    i32 replacement=0;
+    if (kind==PREPARE || kind==RENAME) {
+        if (get(CAN_RENAME)==0) { failure(id,32601); return; }
+        if (kind==RENAME) {
+            replacement=field(params,NEW_NAME);
+            if (!string(replacement) || !identifier(io_get(BASE,replacement),io_get(SIZE,replacement),4096)) {
+                invalid(id);
+                return;
+            }
+        }
+    }
     i32 end=navigation(slot,base,size);
     if (end<0 && graphMode()) { stale(id); return; }
     if (end<0) { failure(id,32603); return; }
     set(NAV_POINTS,1);
+    if (kind==PREPARE || kind==RENAME) {
+        renameReply(id,slot,uri,replacement,end,pos);
+        set(NAV_POINTS,0);
+        return;
+    }
     begin(id);
     /* ,"result": */ lit(2515739432082772268); lit(58);
     if (graphMode()) { base=GRAPH_BYTES; }
@@ -1776,6 +1975,8 @@ i32 request(i32 size) {
     if (/* textDocument/definition */ same(method,23,7920582133718856436,7985897187303044965,29762419305)) { kind=DEFINITION; }
     if (/* textDocument/references */ same(method,23,7920582133718856436,8271875767399167845,31083525989)) { kind=REFERENCES; }
     if (/* textDocument/inlayHint */ same(method,22,7920582133718856436,8774053820951770981,245085384)) { kind=HINTS; }
+    if (/* textDocument/prepareRename */ same(method,26,7920582133718856436,7053085166335244133,57340695000953586)) { kind=PREPARE; }
+    if (/* textDocument/rename */ same(method,19,7920582133718856436,7909371181767931749,101)) { kind=RENAME; }
     // The 30-byte method needs one more packed word than same compares.
     if (/* textDocument/documentHighlight */ same(method,30,7920582133718856436,7920582142164023141,7627306933180774245) &&
         packed(io_get(BASE,method)+27,io_get(BASE,method)+30)==1913959) { kind=HIGHLIGHT; }
@@ -1795,6 +1996,18 @@ i32 request(i32 size) {
             /* "documentSymbolProvider":true,"hoverProvider":true, */ lit(8421053382801486370); lit(8062924817476320467); lit(8280124200664511734); lit(8271946477027930869); lit(2514582159086057808); lit(1539187718714);
             /* "definitionProvider":true,"referencesProvider":true, */ lit(7631815171435491874); lit(7334577872542381935); lit(2475176248872964466); lit(7334036329484366578); lit(8271867109953022067); lit(197016027995426);
             /* "inlayHintProvider":true,"documentHighlightProvider":true, */ lit(7985765932425000098); lit(8271867109953022068); lit(7225096718237113634); lit(7607093750937776623); lit(8260115491276403815); lit(8391485483613059951); lit(93944562);
+            // Refuse unversioned workspace edits. The legacy root-only
+            // checker does not attest the dependency snapshot.
+            i32 caps=field(params,CAPABILITIES);
+            i32 edits=field(field(caps,WORKSPACE),WORKSPACE_EDIT);
+            set(CAN_RENAME,0);
+            if ((io_mode()==57 || graphMode()) && enabled(field(edits,DOCUMENT_CHANGES))) {
+                set(CAN_RENAME,1);
+                /* "renameProvider": */ lit(8260049690777188642); lit(32804575213419375);
+                i32 support=field(field(caps,DOCUMENT),RENAME_KEY);
+                if (enabled(field(support,PREPARE_SUPPORT))) { /* {"prepareProvider":true}, */ lit(7342423778675921275); lit(2514582159086057808); lit(197836373015098); }
+                else { /* true, */ lit(12024904052); }
+            }
             /* "diagnosticProvider":{"interFileDependencies": */ lit(8423912143631053346); lit(7334577872542380521); lit(7343606594702053746); lit(7341313959113941874); lit(2515145279210615406); lit(58);
             if (io_mode()==80) { /* true */ lit(213743988); } else { /* false */ lit(27354935526); }
             /* ,"workspaceDiagnostics":false} */ lit(7053146499139359020); lit(8349598109620318947); lit(7837276904556655860); lit(2061043);
@@ -2421,16 +2634,21 @@ void discover(i32 id,i32 tool,i32 value,bool server) {
     report(id,true);
 }
 
-bool proofName(i32 value) {
-    i32 size=io_get(SIZE,value);
-    i32 pos=io_get(BASE,value);
-    if (size<1 || size>127) { return false; }
+bool identifier(i32 pos,i32 size,i32 limit) {
+    if (size<1 || size>limit) { return false; }
     i32 i=0;
     while (i<size) {
         i32 c=lower(byte(pos+i));
         if (c!=95 && !(c>=97 && c<=122) && !(i>0 && digit(c))) { return false; }
         i=i+1;
     }
+    return true;
+}
+
+bool proofName(i32 value) {
+    i32 size=io_get(SIZE,value);
+    i32 pos=io_get(BASE,value);
+    if (!identifier(pos,size,127)) { return false; }
     copy(PROOF_NAME,pos,size);
     put(PROOF_NAME+size,0);
     return true;
