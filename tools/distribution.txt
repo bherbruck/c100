@@ -105,6 +105,10 @@
 - bench/live-service.json
 - bench/live-service.md
 - bench/live-service.py
+- bench/live-tokens-after.json
+- bench/live-tokens-before.json
+- bench/live-tokens.json
+- bench/live-tokens.md
 - bench/live-words-after.json
 - bench/live-words-before.json
 - bench/live-words.json
