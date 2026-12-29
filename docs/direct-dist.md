@@ -4190,14 +4190,14 @@ The manifest parser and UTF-8 fixture checks must confirm those lengths
 on the private copies. The launcher saves each confirmed length with
 its case and uses it for all selected runs. A missing or mismatched
 receipt stops the suite before lint can succeed or the interpreter
-can run. The interpreted acceptance suite used by the offline rebuild
-needs no `wc`. Native tests still use it to measure backend output.
+can run. Neither interpreted nor native acceptance tests require `wc`.
 
 The installed planner reads each pair of private files on descriptors 3
 and 4. These pairs are the manifest and directory listing, a worker's
 stdout and stderr, or an interpreter receipt and the original manifest.
-The final pass also reads the ordered results on descriptor 5. The
-launcher supplies a short header on stdin. Each planner invocation
+During native authorization replay it reads the original dispatch on
+descriptor 5. The final pass uses descriptor 5 for the ordered results.
+The launcher supplies a short header on stdin. Each planner invocation
 requires regular files within the shared 4 MiB input budget. A missing
 descriptor, a partial receipt or an extra byte invalidates that result.
 Embedded NULs cannot move a diagnostic from one stream to another.
@@ -4211,8 +4211,12 @@ include both ends of trap and diagnostic spans.
 Before invoking LLVM, the C100 planner checks the interpreter record
 against the fixture name, byte count and expectation. It also reparses
 the selected JSON object at its original byte offset in the private
-manifest. A changed expectation in the case list cannot turn a required
-rejection into a native run. Only a successful translation with
+manifest. The planner repeats these checks and requires the original
+dispatch to match the derived action byte for byte, including one final
+newline. A changed expectation or a substituted launch instruction
+cannot turn a required rejection into a native run. The launcher checks
+that both output files remain regular and their empty or nonempty
+states agree across authorization. Only a successful translation with
 nonempty IR and no diagnostics can proceed to the
 selected native optimization level. Fixtures expecting rejection never
 reach LLVM, even if the compiler accepts them. Unexpected acceptance

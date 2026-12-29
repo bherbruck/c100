@@ -1814,28 +1814,34 @@ case_native() {
     case_result "$2" 0 >> "$work/results"
     rm -f "$work/product" "$work/module.o"
 }
-# Retain the interpreter receipt separately so the planner can bind
-# the native decision to the same fixture before calling the backend.
-case_translation() {
+translation_streams() {
+    [ -f "$work/module.ll" ] && [ ! -L "$work/module.ll" ] &&
+        [ -f "$work/stderr" ] && [ ! -L "$work/stderr" ] || fail 'missing translation output'
     module=0
     diagnostics=0
     if [ -s "$work/module.ll" ]; then module=1; fi
     if [ -s "$work/stderr" ]; then diagnostics=1; fi
+}
+# Retain the interpreter receipt separately so the planner can bind
+# the native decision to the same fixture before calling the backend.
+case_translation() {
+    translation_streams
+    stream_flags=$module$diagnostics
     printf '\000A%s %s %s%s %s %s %s\000%s %s\n' "$actions" "$status" "$module" "$diagnostics" \
         "$want" "$bytes" "$name" "$offset" "$manifest_bytes" > "$work/frame"
     "$bin/c100-plan" --check-project < "$work/frame" 3< "$work/observation" 4< "$work/manifest" \
         > "$work/dispatch" || fail "invalid translation for $name"
-    IFS= read -r next < "$work/dispatch" || fail 'incomplete native test plan'
-    # Accept only a complete plan matching the original suite action.
-    dispatch_bytes=$(wc -c < "$work/dispatch")
-    case $manifest_route:$next:$dispatch_bytes in
-        *:C:2)
-            extra=$(wc -c < "$work/module.ll")
+    next=$("$bin/c100-plan" --lock-project < "$work/frame" 3< "$work/observation" \
+        4< "$work/manifest" 5< "$work/dispatch") || fail 'invalid native test plan'
+    translation_streams
+    [ "$stream_flags" = "$module$diagnostics" ] || fail 'translation outputs changed'
+    case $manifest_route:$next in
+        *:C)
             : > "$work/stdout"
-            case_result C "$extra" >> "$work/results" ;;
-        8:8:2) case_native -O=0 N ;;
-        9:9:2) case_native -O=2 N ;;
-        89:89:3)
+            case_result C "$module" >> "$work/results" ;;
+        8:8) case_native -O=0 N ;;
+        9:9) case_native -O=2 N ;;
+        89:89)
             case_native -O=0 8
             case_native -O=2 9 ;;
         *) fail 'invalid native test action' ;;

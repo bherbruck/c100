@@ -5680,6 +5680,7 @@ exec "$REAL" "$@"
 if [ "$1" = --test-print-result ]; then
     case "$TRANSLATION" in
         warn) printf 'diagnostic\\n' >&2 ;;
+        large) dd if=/dev/zero bs=1048576 count=5 2>/dev/null; exit 0 ;;
         mixed) printf 'partial IR'; printf 'E0001 at [0,1)\\n' >&2; exit 1 ;;
         empty) exit 0 ;;
         failed) exit 2 ;;
@@ -5689,9 +5690,9 @@ exec "${0%/*}/c100-ir.saved" "$@"
 """)
         engine.chmod(0o700)
         for options in (("--opt", "0"), ("--opt", "2"), ("--all-backends",)):
-            for mode, expected in (("ok",1), ("warn",1), ("mixed",1), ("empty",2), ("failed",2)):
+            for mode, expected in (("ok",1), ("warn",1), ("mixed",1), ("large",1), ("empty",2), ("failed",2)):
                 single()
-                if mode == "ok":
+                if mode in ("ok", "large"):
                     manifest.write_text(valid.replace("101", '"E1000"'))
                 result = run(expected, *options, TRANSLATION=mode, **blocked)
                 assert not (folder / "backend-started").exists()
@@ -5789,9 +5790,31 @@ if [ "${1-}" = --check-project ]; then
 fi
 exec "$tool" "$@"
 """)
-        for plan in ("8", "9", "98", "89\n", "88"):
+        for plan in ("8", "9", "98", "89\n", "88", "C"):
             assert not run(2, "--all-backends", PLAN=plan, **blocked).stdout
             assert not (folder/"backend-started").exists()
+        # A syntactically correct launch for a rejection fixture is still
+        # forbidden. A changed stream after authorization is fatal too.
+        planner.write_text("""#!/bin/sh
+set -eu
+if [ "${1-}" = --check-project ]; then
+    if [ "$FAULT" = launch ]; then printf '89\\n'; exit 0; fi
+    "${0%/*}/c100-plan.saved" "$@"
+    frame=$(readlink /proc/self/fd/0)
+    case $FAULT in
+        empty) : > "${frame%/*}/module.ll" ;;
+        mixed) printf 'changed' > "${frame%/*}/stderr" ;;
+    esac
+    exit 0
+fi
+exec "${0%/*}/c100-plan.saved" "$@"
+""")
+        for fault in ("empty", "mixed", "launch"):
+            if fault == "launch":
+                manifest.write_text(valid.replace("101", '"E1000"'))
+            assert not run(2, "--all-backends", FAULT=fault, **blocked).stdout
+            assert not (folder/"backend-started").exists()
+        single()
     finally:
         actual.replace(planner)
 
@@ -5876,10 +5899,17 @@ def manifest_protocol(folder, entry):
 
     authorize = b"\0A279 0 10 101 40 one case.c100\0" + f"1 {len(valid)}\n".encode()
     assert joined("--check-project", authorize, good[1:], valid.encode()) == b"89\n"
+    for flags, action in ((b"0 10", b"89\n"), (b"1 01", b"C\n"), (b"0 11", b"C\n")):
+        header = authorize.replace(b"0 10", flags)
+        assert joined("--lock-project", header, good[1:], valid.encode(), action) == action
+        for reply in (None, ".", "/dev/null", b"", action[:-1], action+b"\n", action+b"\0",
+                      b"8\n", b"9\n", b"089\n", b"89\n" if action == b"C\n" else b"C\n"):
+            joined("--lock-project", header, good[1:], valid.encode(), reply, status=2)
     for record, text in ((None, valid.encode()), (good[1:], None), (optimized[1:], valid.encode()),
                          (good[1:-1], b"\0"+valid.encode()), (good[1:]+b"x", valid.encode()),
                          (good[1:], valid.replace("101", "102").encode())):
         joined("--check-project", authorize, record, text, status=2)
+        joined("--lock-project", authorize, record, text, b"89\n", status=2)
     # Only an exact interpreter receipt and a clean translation can
     # request a backend. The application optimization level is fixed by
     # the manifest action selected up front.
