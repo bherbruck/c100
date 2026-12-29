@@ -77,6 +77,24 @@ i32 main(){
     return 0;
 }
 """
+RAW_BITS = """module raw;
+#pure #terminates u64 identity(f64 x){return f64_bits(x)+0;}
+#pure #terminates Option<u32> copy(f32 x){return Some(1*f32_bits(x));}
+i32 main(){
+    f64[2] a=[-0.0,f64_from_bits(18446744073709551615)];
+    u64[2] b=[0,0];
+    parallel_map(view(a,0,2),view_mut(b,0,2),identity,2);
+    #check(b[0]==9223372036854775808 && b[1]==18446744073709551615);
+    f32[2] c=[-0.0,f32_from_bits(4294967295)];
+    u32[2] d=[0,0];
+    match(parallel_try_map(view(c,0,2),view_mut(d,0,2),copy,2)) {
+        Ok(count)=>{#check(count==2);}
+        Err(index)=>{return 1;}
+    }
+    #check(d[0]==2147483648 && d[1]==4294967295);
+    return 0;
+}
+"""
 SCALARS = """module words;
 #pure #terminates bool is_finite(f64 x){return finite(x);}
 #pure #terminates u32 bits(f32 x){return f32_bits(x);}
@@ -310,6 +328,7 @@ def main():
                 execute(src, out, text, expected.encode())
         execute(src, out, BATCH)
         execute(src, out, SCALARS)
+        execute(src, out, RAW_BITS)
         execute(src, out, ORDERED, b"T0004")
         # A worker trap under the event loop must reach the caller thread.
         execute(src, out, ORDERED.replace("i32 main()", "async i32 go()")

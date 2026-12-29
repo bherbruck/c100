@@ -26732,6 +26732,7 @@ bool effectMessage(i32 first,i32 end) {
 bool proofMessage(i32 code) {
     i32 label=io_get(VM_FRAME,jsonTable()+JSON_OBLIGATION);
     if (code==700) {
+        if (label==CAST) { /* floating conversion unknown */ irText3(2364314278648608358,8058012403039451107,7993818380318363758); return true; }
         if (label==BATCH) { /* parallel batch unknown */ irText3(2367089546928894192,7772602756014878946,232650734); return true; }
         if (label==TERM_OVERFLOW) { /* overflow unknown */ irText2(2373325975306468207,487903953876853); return true; }
         if (label==CHECK) { /* check unknown */ irText2(7772602756819940451,232650734); return true; }
@@ -31575,6 +31576,28 @@ bool floatLeafCandidate(i32 s, i32 ty, i32 count) {
     return ok;
 }
 
+// A raw bit view of the parameter spans the entire unsigned range.
+// Only a literal zero offset or a factor of zero or one is total.
+// Require the bare parameter, even for multiplication by zero, since
+// both operands are evaluated and a nested computation might trap.
+bool totalBitArithmetic(i32 t, i32 param) {
+    i32 k=kind(t);
+    if (k!=43 && k!=45 && k!=42) { return false; }
+    i32 bits=io_get(LEFT,t);
+    i32 number=io_get(RIGHT,t);
+    bool reversed=kind(bits)==INT;
+    if (reversed) { number=bits; bits=io_get(RIGHT,t); }
+    if (kind(number)!=INT || (kind(bits)!=BITS32 && kind(bits)!=BITS64)) { return false; }
+    i32 operand=io_get(RIGHT,bits);
+    if (kind(operand)!=ID || io_get(LEFT,operand)!=param) { return false; }
+    u64 n=magnitude(number,0);
+    if (k==42 && n<=1) { return true; }
+    if (k==43 && n==0) { return true; }
+    if (k==45 && !reversed && n==0) { return true; }
+    pendingProof(TERM_OVERFLOW,t,finish(t));
+    return false;
+}
+
 void checkFloatLeaf(i32 s, i32 body) {
     i32 param = typeEnd(firstType(s))+1;
     i32 clause = io_get(ARITY,s-1);
@@ -31583,8 +31606,15 @@ void checkFloatLeaf(i32 s, i32 body) {
     if (clause != 0 && (kind(clause) != REQUIRES || io_get(RIGHT,clause) != 0 ||
         !finiteGuard(io_get(LEFT,clause),param))) { unproved(s); }
     i32 event = io_get(SYMBOL,s+1);
-    if (event != body+1 || kind(event) != RETURN || io_get(PUBLIC,event) != 0 ||
-        !totalFloatTree(reg(LAST_EXPR),param,0)) { unproved(s); }
+    if (event != body+1 || kind(event) != RETURN || io_get(PUBLIC,event) != 0) { unproved(s); }
+    i32 root=reg(LAST_EXPR);
+    if (!totalFloatTree(root,param,0)) {
+        if (kind(root)==SOME) { root=io_get(RIGHT,root); }
+        if (kind(root)==CAST && floatType(valueType(io_get(RIGHT,root))) && integerWidth(valueType(root))!=0) {
+            pendingProof(CAST,root,finish(root));
+        }
+        if (!totalBitArithmetic(root,param)) { unproved(s); }
+    }
     set(KIND,event,TOTAL_FLOAT_RETURN);
 }
 
