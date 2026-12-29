@@ -1971,6 +1971,10 @@ def schedule_commands(folder):
     selected = ["--root",root,"--locked",pin,"run"]
     data = run(*selected, "--runs", "3", "--seed", str(2**64-1))
     assert data["runs"] == 3 and data["trace"]["seed"] == 1 and data["trace"]["value"] == 0
+    assert run(*selected, "--input-hex", "", "--runs", "3", "--seed", str(2**64-1)) == data
+    assert run("run", "--input-hex", "") == run("run")
+    run("run", "--input-hex", status=2)
+    run("run", "--input-hex", "", "--input-hex", "", status=2)
     limited = run("run", "--steps", "1", status=1)
     assert limited["trace"]["status"] == "limit"
     result = run(*selected, "--input-hex", "2a03616263", "--runs", "4", "--seed", "33",
@@ -2004,7 +2008,7 @@ def schedule_commands(folder):
         run("run", *args, "--save", refused, status=2)
         assert not refused.exists()
     # A complete or budget-limited trace remains replayable after save.
-    for flags, code in (((), 0), (("--steps", "1"), 1)):
+    for flags, code in (((), 0), (("--input-hex", ""), 0), (("--steps", "1"), 1)):
         trial = run("run", *flags, "--save", refused, status=code)
         assert run("run", "--replay", refused) == {"reproduced": True, "trace": trial["trace"]}
         refused.unlink()

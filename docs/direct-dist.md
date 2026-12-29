@@ -1918,7 +1918,8 @@ bin/c100 schedule examples/packets.c100 example --replay packets.json
 ```
 
 Supply `--root DIR` and `--locked PIN` before the function name.
-Use `--save FILE` last. Replay takes no other trial options.
+Use `--save FILE` last. An explicit empty script (`--input-hex ''`)
+behaves like an omitted script. Replay takes no other trial options.
 The planner accepts 1 to 1,000 trials, with a default of one. Each
 trial starts from one checked graph in a fresh fork of the compiler.
 The VM has no application file or socket input. Seed increments wrap

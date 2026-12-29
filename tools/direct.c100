@@ -1079,6 +1079,14 @@ i32 streamPlan(i32 command, i32 cursor) {
             count=count+1;
             if (end<0 || end-entry>=32757 || count-prefix>16) { return 2; }
             i32 key=keyword(arg,end);
+            // Consume the empty script as an argv element. The extra
+            // NUL that ends the entire argument list must still follow.
+            if (key==HEX && io_read(end+1)==0) {
+                end=end+1;
+                count=count+1;
+                if (end-entry>=32757 || count-prefix>16) { return 2; }
+                continue;
+            }
             if (key==SAVE_CASE || key==SCHEDULE_REPLAY) {
                 end=limit(end+1);
                 count=count+1;
