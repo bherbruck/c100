@@ -27,6 +27,21 @@ point to the worker expression, including a local copy of a function
 pointer or a capturing callback. Even non-overlapping ranges of one
 allocation conflict under the current loan rules.
 
+### Returning raw floating-point bits
+
+The single-return termination check treats `f32_bits(x)` and
+`f64_bits(x)` as values spanning the entire unsigned result type.
+It accepts a literal zero offset or multiplication by zero or one
+when `x` is the bare parameter, including a result wrapped in `Some`.
+Both operands still execute. A zero factor cannot mask an earlier trap.
+
+For example, `f64_bits(x) + 1` can overflow on a NaN payload, and
+`0 - f64_bits(x)` can underflow for negative zero. The standalone
+checker reports the arithmetic site after the termination diagnostic
+in these cases. A direct floating-to-integer cast also has its own
+conversion obligation. These checks leave general expressions and
+multi-statement proofs subject to the existing limits.
+
 ## Cooperative cancellation
 
 Stages 1–3 also support [`parallel_try_map`](parallel-map.md#cooperative-cancellation)

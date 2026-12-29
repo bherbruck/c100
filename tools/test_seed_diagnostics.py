@@ -1588,6 +1588,39 @@ def grouped_intrinsics(cli, zero):
                     "E0600", "alloc))(42)", flags=flags)
 
 
+def worker_float_proofs(cli, zero):
+    """The entire unsigned bit range is possible, including NaN payloads."""
+    with tempfile.TemporaryDirectory() as directory:
+        src = Path(directory) / "app.c100"
+        for width in (32, 64):
+            bits = f"f{width}_bits(x)"
+            cases = [(x, f"u{width}", None) for x in (
+                bits+"+0", bits+"-0", "0+"+bits, bits+"*1", bits+"*0", "1*"+bits, "0*"+bits)]
+            cases += [(x, f"u{width}", "overflow unknown") for x in (
+                bits+"+1", bits+"-1", bits+"*2", "1+"+bits, "0-"+bits)]
+            cases += [(f"cast<{ty}>({v})", ty, "floating conversion unknown")
+                      for ty, v in (("i32", "x"), ("u32", "x"), ("i32", "abs(x)"))]
+            for expr, typ, reason in cases:
+                for result, val in ((typ, expr), (f"Option<{typ}>", f"Some({expr})")):
+                    src.write_text(f"module app; /* λ */ #pure #terminates {result} f(f{width} x)"
+                                   f"{{return {val};}}")
+                    expected, actual = [json.loads(run(cc, "check", src, "--json", status=int(bool(reason))))
+                                        for cc in (zero, cli)]
+                    assert actual == expected, (expr, actual, expected)
+                    if reason:
+                        primary, detail = actual["diagnostics"]
+                        assert primary["message"] == "termination unknown"
+                        assert detail["message"] == reason
+                        assert src.read_bytes()[detail["start"]:detail["end"]] == expr.encode()
+
+            # A zero factor does not hide an earlier failing conversion or addition.
+            src.write_text(f"module app; #pure #terminates u{width} f(f{width} x)"
+                           f"{{return f{width}_bits(f{width}_from_bits({bits}+1))*0;}}")
+            for cc in (zero, cli):
+                rows = json.loads(run(cc, "check", src, "--json", status=1))["diagnostics"]
+                assert rows[0]["code"] == "E0700", rows
+
+
 def parallel_batches(cli, zero):
     """Both map forms keep the same diagnostic priority, even at width one."""
     with tempfile.TemporaryDirectory() as directory:
@@ -4797,6 +4830,7 @@ if __name__ == "__main__":
     inline_results(args.cli.resolve(), args.zero.resolve())
     inline_fields(args.cli.resolve(), args.zero.resolve())
     grouped_intrinsics(args.cli.resolve(), args.zero.resolve())
+    worker_float_proofs(args.cli.resolve(), args.zero.resolve())
     parallel_batches(args.cli.resolve(), args.zero.resolve())
     grouped_constructors(args.cli.resolve(), args.zero.resolve())
     tag_theorems(args.cli.resolve(), args.zero.resolve())
