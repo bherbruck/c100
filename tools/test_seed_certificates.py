@@ -1833,7 +1833,7 @@ def coverage(folder, stream, zero):
                 assert direct == proof.read_bytes()
         total += observed["summary"]["total"]
         checked += observed["summary"]["checked"]
-    assert (total, checked) == (198, 42), (total, checked)
+    assert (total, checked) == (199, 42), (total, checked)
 
 
 def exercise(folder, stream, zero):
