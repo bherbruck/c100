@@ -3987,9 +3987,40 @@ initializes a project watch table when needed before publishing the
 server role and task name. The Linux adapter reads the argument stack,
 pins the requested executables and allocates the watch table.
 
-The live single-module restrictions apply. Async tasks can run with
+Without directory or pin options the live single-module restrictions
+apply. Async tasks can run with
 [manual reload](#resume-a-task-from-another-client) or with
 [automatic updates](#save-an-edit-while-a-task-runs).
+
+To share a library with imports, supply an explicit import root or
+file lock. This example uses separate directories for source, imports
+and the pin. Run the server in one terminal.
+
+```sh
+mkdir -p demo/src demo/lib demo/locks
+printf '%s\n' 'module app; import delta; i32 tick(i32 n){return delta.add(n);}' > demo/src/clock.c100
+printf '%s\n' 'module delta; pub i32 add(i32 n){return n+1;}' > demo/lib/delta.c100
+bin/c100 lock demo/src/clock.c100 --root demo/lib -o demo/locks/clock.pin
+bin/c100 serve demo/src/clock.c100 --session ticks --root demo/lib --locked demo/locks/clock.pin --watch
+```
+
+Use `bin/c100 client ticks step tick` and `bin/c100 client ticks stop`
+in another terminal. A file session accepts libraries without a
+`main` function. Only root functions have handles. With just `--locked`,
+imports resolve from the source directory. With just `--root`, dependency
+edits need no pin refresh. Both modes can use a certificate, an explicit
+native backend or `--extend`. The server keeps the directory grants
+for its lifetime. A rejected edit leaves the active image, handles and
+step state intact. When a dependency changes under a lock, refresh the
+pin to publish the replacement.
+
+Raw `--serve-file LEAF NAME` and `--serve-file-watch LEAF NAME` accept
+the same optional tools and proof arguments as `--serve NAME FILE`.
+Supply the import root on descriptor 3, the installation on 4 and
+the source directory on 6. For locked runs append `-locked` to the
+option, insert the pin basename between LEAF and NAME, and supply its
+parent directory on descriptor 5. The compiler validates both basenames
+with the foreground file-watch policy.
 
 With automatic reload, `update` returns the last attempted publication,
 including errors. `status` reports the active revision. The server

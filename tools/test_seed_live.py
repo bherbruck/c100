@@ -3632,6 +3632,128 @@ i32 tick(i32 n){return n+1;}
     print("Named async sessions passed peer handoff, pinning, rollback and worker cleanup")
 
 
+def named_file_graph(folder):
+    """Independent roots and locks for interpreted and native named servers."""
+    from contextlib import contextmanager
+    from test_seed_native import tool_env
+    import time
+    import uuid
+    cli = folder / "bin/c100"
+    tools = tool_env()
+    native = ["--native",tools["C100_LLC"],tools["C100_LD"]]
+    offline = dict(PATH="", C100_LLC="/missing", C100_LD="/missing")
+    name = "files-" + uuid.uuid4().hex
+    def ask(*args):
+        reply = subprocess.run([cli,"client",name,*args],env=offline,capture_output=True,timeout=8)
+        assert not reply.returncode and not reply.stderr, (args,reply)
+        return json.loads(reply.stdout)
+
+    @contextmanager
+    def serve(*args):
+        with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=offline) as proc:
+            try:
+                initial=proc.stdout.readline()
+                assert initial and json.loads(initial)["ok"],initial
+                yield
+                assert ask("stop")["ok"]
+                assert proc.wait(timeout=5)==0 and not proc.stdout.read() and not proc.stderr.read()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+    def reload(auto, revision, ok):
+        if auto:
+            deadline = time.monotonic()+12
+            while True:
+                result = ask("update")
+                if result["revision"]==revision+int(ok) and result["ok"]==ok:
+                    return result
+                assert time.monotonic()<deadline,result
+                time.sleep(.025)
+        result = ask("reload",str(revision))
+        assert result["revision"]==revision+int(ok) and result["ok"]==ok,result
+        return result
+
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        base=Path(tmp)
+        root=base/"lib"
+        root.mkdir()
+        entry=base/"handler $\nfile.c100"
+        pin=base/"locks"/"custom $.pin"
+        pin.parent.mkdir()
+        dep=root/"dep.c100"
+        entry.write_text("module handler;import dep;i32 tick(i32 n){return dep.next(n);}")
+        (base/"dep.c100").write_text("module dep;pub i32 next(i32 n){return n+99;}")
+        (root/"main.c100").write_text("never select a project entry")
+        args=[cli,"serve",entry,"--session",name,"--root",root]
+        def lock():
+            fresh=base/"fresh"
+            subprocess.run([cli,"lock",entry,"--root",root,"-o",fresh],check=True,timeout=15)
+            fresh.replace(pin)
+
+        for backend in ([],native):
+            for auto in (False,True):
+                dep.write_text("module dep;pub i32 next(i32 n){return n+1;}")
+                lock()
+                watched=["--watch"] if auto else []
+                with serve(*args,*backend,"--locked",pin,*watched,"--extend"):
+                    assert ask("step","tick")["value"]==1
+                    handle=ask("handle","tick")["handle"]
+                    assert not ask("handle","next")["ok"]
+                    fresh=dep.with_suffix(".new")
+                    fresh.write_text(dep.read_text().replace("+1","+2"))
+                    fresh.replace(dep)
+                    assert reload(auto,1,False)["diagnostics"][0]["code"]=="E0304"
+                    assert ask("step",handle)["value"]==2
+                    lock()
+                    reload(auto,1,True)
+                    assert ask("step",handle)["value"]==4
+
+        # Only the active generation can resume a pending task. The
+        # unpinned replacement takes effect on the next successful reload.
+        entry.write_text("module handler; import dep; async i32 job(){await yield_now();return dep.next(40);}")
+        with serve(*args):
+            assert ask("start","job")["pending"]
+            dep.write_text(dep.read_text().replace("+2","+3"))
+            assert ask("reload","1")["error"]=="busy"
+            assert ask("drain")["value"]==42
+            reload(False,1,True)
+            assert ask("start","job")["generation"]==2
+            assert ask("drain")["value"]==43
+
+        for extra in (["--root",root],["--locked",pin,"--locked",pin],["--locked"],
+                      ["--async","tick"],["--native","llc","ld"],["--watch","--watch"]):
+            p=subprocess.run([*args,*extra],env=offline,capture_output=True,timeout=5)
+            assert p.returncode==2 and not p.stdout,(extra,p)
+        # Project servers still require a main when no task is selected.
+        (root/"main.c100").write_text("module app;i32 helper(){return 7;}")
+        for watch in ([],["--watch"]):
+            p=subprocess.run([cli,"serve","--project",root,"--session",name,*watch],
+                             env=offline,capture_output=True,timeout=5)
+            assert p.returncode==1 and b"E0301" in p.stdout,p
+
+        # With no --root the file grant still routes through the guard.
+        entry.write_bytes((Path(__file__).resolve().parents[1]/"examples/midpoint.c100").read_bytes())
+        proof=base/"mid.cert"
+        subprocess.run([cli,"prove",entry,"--certify","midpoint","-o",proof],check=True,timeout=15)
+        lock()
+        with serve(cli,"serve",entry,"--session",name,"--locked",pin,"--require-cert","midpoint",proof):
+            evidence=proof.read_bytes()
+            proof.write_bytes(evidence[:-1])
+            assert reload(False,1,False)["diagnostics"][0]["code"]=="E0700"
+            assert ask("call","midpoint","40","44")["value"]==42
+            proof.write_bytes(evidence)
+            reload(False,1,True)
+
+        # Keep a single regular entry and pin basename below each grant.
+        saved=pin.with_suffix(".saved")
+        pin.replace(saved)
+        pin.symlink_to(saved)
+        p=subprocess.run([*args,"--locked",pin],env=offline,capture_output=True,timeout=5)
+        assert p.returncode==2 and not p.stdout,p
+    print("Named file sessions passed independent imports, stale pin rollback and pin refresh")
+
+
 def live_file_graph(folder):
     """Select an entry by basename, resolve imports and refresh a separate lock."""
     from test_seed_native import tool_env
@@ -3702,6 +3824,7 @@ def live_file_graph(folder):
                      ["--live-file","entry","--require-cert","f"], ["--live-file","entry","status"]):
             p = subprocess.run([raw,*args],capture_output=True,input=b"",timeout=5)
             assert p.returncode==2 and not p.stdout,(args,p)
+    named_file_graph(folder)
     print("Standalone file sessions passed independent roots, locks, native edits and proof rollback")
 
 

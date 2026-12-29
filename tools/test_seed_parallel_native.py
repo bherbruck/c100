@@ -758,12 +758,19 @@ i32 main(){
         for watch, bonus in (("", 2), ("-watch", 6)):
             check(56 + bonus, "--serve" + watch, "name", "app")
             check(56 + bonus + 8, "--serve" + watch, "name", "app", *proof)
+            derived = ["--derive-cert","midpoint"]
+            check(56 + bonus + 16, "--serve" + watch, "name", "app", *derived)
+            check(2, "--serve" + watch, "name", "app", "--derive-cert", "")
+            check(2, "--serve" + watch, "name", "app", *derived, "artifact")
             check(2, "--serve" + watch, "name", "app", "--async", "job")
             for lock, profile in (("", 90), ("-locked", 91)):
                 mode = "--serve-project" + watch + lock
                 check(profile + bonus, mode, "name")
                 check(profile + bonus + 8, mode, "name", *proof)
                 check(profile + bonus + 16, mode, "name", "--async", "job")
+                check(profile + bonus + 32, mode, "name", "--async", "job", *derived)
+                check(profile + bonus + 16, mode, "name", tools["C100_LLC"], tools["C100_LD"], *derived)
+                check(2, mode, "name", *proof, *derived)
                 check(profile + bonus, mode, "name", tools["C100_LLC"], tools["C100_LD"])
                 check(2, mode, "name", "--async", "")
                 check(2, mode, "name", *proof[:-1])
@@ -771,6 +778,7 @@ i32 main(){
                 names = ["source", "pin"] if lock else ["source"]
                 check(profile + bonus, mode, *names, "name")
                 check(profile + bonus + 8, mode, *names, "name", *proof)
+                check(profile + bonus + 16, mode, *names, "name", *derived)
                 check(profile + bonus, mode, *names, "name", tools["C100_LLC"], tools["C100_LD"])
                 check(2, mode, *names)
                 check(2, mode, *names, "name", "--async", "job")
@@ -2915,33 +2923,45 @@ bool fifthSlot(usize stack,usize index){#check(stack==9 && index==5);return true
 bool sixthSlot(usize stack,usize index){#check(stack==9 && index==6);return true;}
 bool noBackend(usize stack,usize index,usize flag){#check(false);return false;}
 bool asyncBackend(usize stack,usize index,usize flag){
+    if (flag==64) { return false; }
     #check(stack==9 && (index==4 || index==5) && flag==4);return true;
 }
-bool nativeBackend(usize stack,usize index,usize flag){return !asyncBackend(stack,index,flag);}
+bool nativeBackend(usize stack,usize index,usize flag){return flag!=64 && !asyncBackend(stack,index,flag);}
 usize serverName(usize stack,usize index){#check(stack==9 && index==5);return 8;}
 void manualServer(usize role,usize name){#check(role==1 && name==0);}
 void watchedServer(usize role,usize name){#check(role==3 && name==0);}
 void watchedTask(usize role,usize name){#check(role==3 && name==8);}
+void noDerivation(usize stack,usize offset){#check(false);}
+void derivedSlot(usize stack,usize offset){#check(stack==9 && (offset==2 || offset==4));}
+bool derivedBackend(usize stack,usize index,usize flag){
+    if (flag==64) { return stack==9 && (index==4 || index==6); }
+    return asyncBackend(stack,index,flag);
+}
+usize taskOrSelector(usize stack,usize index){#check(stack==9 && (index==5 || index==7));return 8;}
 void serverPolicy(){
-    #check(!startServer(0,3,0,0,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink));
-    #check(!startServer(9,3,2,0,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink));
-    #check(!startServer(9,5,0,2,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink));
-    #check(!startServer(9,0,0,1,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink));
-    #check(!startServer(9,18446744073709551615,0,0,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink));
-    #check(!startServer(9,4,0,0,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink));
-    #check(!startServer(9,8,0,1,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink));
-    #check(!startServer(9,8,1,0,denySlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink));
-    #check(!startServer(9,6,0,1,noServerSlot,asyncBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink));
-    #check(!startServer(9,5,0,0,noServerSlot,asyncBackend,missingWord,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink));
-    #check(!startServer(9,5,1,0,noServerSlot,asyncBackend,serverName,missingWord,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink));
-    #check(!startServer(9,5,0,0,noServerSlot,nativeBackend,noArgument,noArgument,denySlot,noServerSlot,noServerSlot,noSelector,badLink));
-    #check(!startServer(9,5,0,0,noServerSlot,nativeBackend,noArgument,noArgument,fourthSlot,denySlot,noServerSlot,noSelector,badLink));
-    #check(!startServer(9,3,1,0,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,denySlot,noSelector,badLink));
-    #check(!startServer(9,3,1,0,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,thirdSlot,badSelector,badLink));
-    #check(startServer(9,3,0,0,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,thirdSlot,noSelector,manualServer));
-    #check(startServer(9,7,1,1,thirdSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,thirdSlot,noSelector,watchedServer));
-    #check(startServer(9,9,0,1,fifthSlot,nativeBackend,noArgument,noArgument,fifthSlot,sixthSlot,thirdSlot,noSelector,manualServer));
-    #check(startServer(9,8,1,0,fourthSlot,asyncBackend,serverName,oddDigits,noServerSlot,noServerSlot,thirdSlot,validSelector,watchedTask));
+    #check(!startServer(0,3,0,0,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,3,2,0,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,5,0,2,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,0,0,1,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,18446744073709551615,0,0,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,4,0,0,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,8,0,1,noServerSlot,nativeBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,8,1,0,denySlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,6,0,1,noServerSlot,asyncBackend,noArgument,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,5,0,0,noServerSlot,asyncBackend,missingWord,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,5,1,0,noServerSlot,asyncBackend,serverName,missingWord,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,5,0,0,noServerSlot,nativeBackend,noArgument,noArgument,denySlot,noServerSlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,5,0,0,noServerSlot,nativeBackend,noArgument,noArgument,fourthSlot,denySlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,3,1,0,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,denySlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,3,1,0,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,thirdSlot,badSelector,badLink,noDerivation));
+    #check(startServer(9,3,0,0,noServerSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,thirdSlot,noSelector,manualServer,noDerivation));
+    #check(startServer(9,7,1,1,thirdSlot,noBackend,noArgument,noArgument,noServerSlot,noServerSlot,thirdSlot,noSelector,watchedServer,noDerivation));
+    #check(startServer(9,9,0,1,fifthSlot,nativeBackend,noArgument,noArgument,fifthSlot,sixthSlot,thirdSlot,noSelector,manualServer,noDerivation));
+    #check(startServer(9,8,1,0,fourthSlot,asyncBackend,serverName,oddDigits,noServerSlot,noServerSlot,thirdSlot,validSelector,watchedTask,noDerivation));
+    #check(!startServer(9,5,0,0,noServerSlot,derivedBackend,missingWord,noArgument,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(!startServer(9,5,0,0,noServerSlot,derivedBackend,serverName,missingWord,noServerSlot,noServerSlot,noServerSlot,noSelector,badLink,noDerivation));
+    #check(startServer(9,5,0,0,noServerSlot,derivedBackend,serverName,oddDigits,noServerSlot,noServerSlot,thirdSlot,noSelector,manualServer,derivedSlot));
+    #check(startServer(9,7,1,0,noServerSlot,derivedBackend,taskOrSelector,oddDigits,noServerSlot,noServerSlot,thirdSlot,validSelector,watchedTask,derivedSlot));
 }
 usize watchChar(usize text,usize index){
     #check(index<=255);
