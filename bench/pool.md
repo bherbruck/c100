@@ -166,12 +166,20 @@ taskset -c 2,3,4 python3 bench/pool_policy.py --before "$BEFORE" --after "$AFTER
 ## Scoped shared-memory comparison
 
 To include three joined Linux threads alongside the original process and serial
-policies, use a compiler with `--threads-result` support and a separate folder.
+policies, use a compiler with `--serial-result` and `--threads-result`
+support and a separate folder.
 
 ```sh
 python3 bench/pool.py --stream build/c100-ir --threads --folder build/pool-threads \
   --output build/pool-threads.json --trials 9
 ```
+
+Each workload uses one source byte string requesting three workers.
+`--serial-result` runs it on the caller without editing the width. The build
+record stores the source digest, request, effective worker count and compiler
+option. Before timing, the runner checks all 24 case descriptions against
+the workload generator. Without `--threads`, the original three-policy run
+keeps its explicit width-one serial source.
 
 The harness checks the same results for all four policies under fast and full
 O2. The first call and subsequent calls are timed separately. Threads start

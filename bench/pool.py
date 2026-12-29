@@ -126,36 +126,57 @@ def native_tools():
             "llc": os.getenv("C100_LLC") or "llc", "ld": os.getenv("C100_LD") or "ld"}
 
 
+def workloads(threads):
+    policies = dict(POLICIES)
+    if threads:
+        policies["serial"] = (1, "--serial-result")
+        policies["threads"] = (3, "--threads-result")
+    for case, (_, rounds) in CASES.items():
+        calls = rounds + 1
+        # Use a single byte string for every backend when comparing
+        # shared workers. The legacy run retains its source width of one.
+        shared = program(case, 3, calls) if threads else None
+        for policy, (workers, flag) in policies.items():
+            source = shared if threads else program(case, workers, calls)
+            yield f"{case}-{policy}", source, {
+                "source": digest(source), "calls": calls, "workers": workers,
+                "requested_workers": 3 if threads else workers, "option": flag}
+
+
+def validate_workloads(info):
+    expected = {f"{case}-{pipeline}": spec for case, _, spec in workloads(info["threads"])
+                for pipeline in ("fast", "full")}
+    if expected.keys() != info["cases"].keys():
+        raise ValueError("missing or unexpected benchmark executable")
+    for name, spec in expected.items():
+        if any(info["cases"][name].get(k) != v for k, v in spec.items()):
+            raise ValueError(f"source or worker policy changed for {name}")
+
+
 def build(folder, stream, threads=False):
     folder.mkdir(exist_ok=True, parents=True)
     info = {"compiler_sha256": digest(stream.read_bytes()),
             "source_sha256": digest((ROOT / "compiler/seed.c100").read_bytes()),
             "runner_sha256": digest(Path(__file__).read_bytes()),
             "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-            "tools": {}, "cases": {}}
+            "threads": threads, "tools": {}, "cases": {}}
     tools = native_tools()
     for tool, executable in tools.items():
         info["tools"][tool] = subprocess.check_output([executable, "--version"], text=True).splitlines()[0]
-    policies = dict(POLICIES)
-    if threads:
-        policies["threads"] = (3, "--threads-result")
-    for case, (_, rounds) in CASES.items():
-        calls = rounds + 1
-        for policy, (width, flag) in policies.items():
-            source = program(case, width, calls)
-            module = subprocess.check_output([stream, flag], input=source)
-            timed = instrument(module, calls)
-            for pipeline in ("fast", "full"):
-                name = f"{case}-{policy}-{pipeline}"
-                obj = folder / (name + ".o")
-                exe = folder / name
-                ir = timed
-                if pipeline == "full":
-                    ir = subprocess.check_output([tools["opt"], "-passes=default<O2>", "-S", "-o", "-", "-"], input=ir)
-                subprocess.run([tools["llc"], "-O=2", "-filetype=obj", "-o", obj, "-"], input=ir, check=True)
-                subprocess.run([tools["ld"], "-static", "--build-id=none", "-e", "_start", obj, "-o", exe], check=True)
-                info["cases"][name] = {"source": digest(source), "program": digest(exe.read_bytes()),
-                                       "calls": calls, "workers": width, "option": flag}
+    for case, source, spec in workloads(threads):
+        module = subprocess.check_output([stream, spec["option"]], input=source)
+        timed = instrument(module, spec["calls"])
+        for pipeline in ("fast", "full"):
+            name = f"{case}-{pipeline}"
+            obj = folder / (name + ".o")
+            exe = folder / name
+            ir = timed
+            if pipeline == "full":
+                ir = subprocess.check_output([tools["opt"], "-passes=default<O2>", "-S", "-o", "-", "-"], input=ir)
+            subprocess.run([tools["llc"], "-O=2", "-filetype=obj", "-o", obj, "-"], input=ir, check=True)
+            subprocess.run([tools["ld"], "-static", "--build-id=none", "-e", "_start", obj, "-o", exe], check=True)
+            info["cases"][name] = {**spec, "program": digest(exe.read_bytes())}
+    validate_workloads(info)
     (folder / "build.json").write_text(json.dumps(info, indent=2) + "\n")
 
 
@@ -168,6 +189,7 @@ def measure(folder, output, trials):
     build_info = json.loads((folder / "build.json").read_text())
     if build_info["runner_sha256"] != digest(Path(__file__).read_bytes()):
         raise ValueError("rebuild with this benchmark runner")
+    validate_workloads(build_info)
     result = {"build": build_info, "affinity": sorted(os.sched_getaffinity(0)),
               "cpu": next(x.split(":")[1].strip() for x in Path("/proc/cpuinfo").read_text().splitlines()
                           if x.startswith("model name")),
@@ -209,7 +231,7 @@ def main():
     parser.add_argument("--folder", type=Path, default=ROOT / "build/pool")
     parser.add_argument("--output", type=Path, help="measure built programs, write JSON timings")
     parser.add_argument("--trials", type=int, default=9)
-    parser.add_argument("--threads", action="store_true", help="also build the scoped shared-thread mode")
+    parser.add_argument("--threads", action="store_true", help="compare four worker policies using identical source")
     args = parser.parse_args()
     if not (args.stream or args.output) or args.trials < 1:
         parser.error("provide --stream or --output, and positive trials")
