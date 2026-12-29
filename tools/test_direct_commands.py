@@ -2980,6 +2980,9 @@ def installed_commands(folder):
         assert run(*flags).stdout == b"26 cases, 0 failures\n"
     assert run(C100_LLC="/missing", C100_LD="/missing").stdout == b"26 cases, 0 failures\n"
     run("--opt", "0", status=2, C100_LLC="/missing")
+    for flags in (("--lint", "--lint"), ("--lint", "--opt", "0"), ("--opt", "2", "--lint"),
+                  ("--lint", "file.c100"), ("--lint", "--manifest", "manifest.json")):
+        run(*flags, status=2)
     for flags in (("--opt",), ("--opt", "1"), ("--opt", "2", "--opt", "0"),
                   ("--root", "."), ("--opt", "0", "--"), ("--manifest",)):
         run(*flags, status=2)
@@ -2993,6 +2996,8 @@ def installed_commands(folder):
     assert entries[0]["file"] == "cases/zero.c100"
     entries[0]["expect"] = 1
     manifest.write_text(json.dumps(entries))
+    # Lint accepts a legal expectation without executing the program.
+    assert run("--lint").stdout == b"Linted 26 cases, 0 failures\n"
     failed = run(status=1)
     assert failed.stdout == b"26 cases, 1 failures\n" and failed.stderr == b"FAIL cases/zero.c100\n"
     manifest.write_bytes(original)
@@ -3003,11 +3008,13 @@ def installed_commands(folder):
     try:
         engine.write_text("#!/bin/sh\necho launched > engine-launched\nexit 2\n")
         engine.chmod(0o700)
+        assert run("--lint", C100_LLC="/missing", C100_LD="/missing").stdout == b"Linted 26 cases, 0 failures\n"
         for item in (suite, cases, zero, manifest):
             moved = folder / "saved"
             item.rename(moved)
             run(status=2)
             item.symlink_to(moved)
+            run("--lint", status=2)
             run(status=2)
             item.unlink()
             moved.rename(item)
@@ -3027,6 +3034,7 @@ def installed_commands(folder):
         entries[0] = {"file":"cases/replacement.c100", "expect":0}
         manifest.write_text(json.dumps(entries))
         run(status=2)
+        run("--lint", status=2)
         substitute.rename(zero)
         manifest.write_text("not JSON")
         run(status=2)
@@ -3035,6 +3043,31 @@ def installed_commands(folder):
     finally:
         backup.replace(engine)
     print("Installed corpus passed all three modes, unrelated working directory and preflight rejection")
+
+
+def manifest_lint(folder):
+    """Share the hosted lint corpus, using an explicit three-case inventory."""
+    import shutil
+    from test_accept import CASES, invalid, manifest
+
+    cli = folder / "bin/c100"
+    root = folder / "lint suite"
+    cases = root / "tests/cases"
+    cases.mkdir(parents=True)
+    for entry in CASES:
+        shutil.copy2(BUILD.parent / "tests" / entry["file"], cases)
+    manifest(root, CASES)
+
+    def run(root, env, *args, status=0, summary=None):
+        result = subprocess.run([cli, "test", "--manifest", root / "tests/manifest.json", *args],
+                                env=env, cwd=folder, text=True, capture_output=True, timeout=10)
+        assert result.returncode == status, (args, status, result)
+        if summary:
+            assert result.stdout == summary + "\n", result
+        else:
+            assert not result.stdout and result.stderr, result
+
+    invalid(root, dict(os.environ, C100_LLC="/missing", C100_LD="/missing"), run)
 
 
 def manifest_commands(folder):
@@ -3074,6 +3107,9 @@ def manifest_commands(folder):
     try:
         engine.write_text("#!/bin/sh\necho bad > engine-launched\nexit 2\n")
         engine.chmod(0o700)
+        assert run(0, "--lint").stdout == b"Linted 1 cases, 0 failures\n"
+        for more in (("--lint", "--lint"), ("--lint", "--opt", "0"), ("--opt", "2", "--lint")):
+            run(2, *more)
         for invalid in [
             '[]', '[{},]', valid+'x', valid.replace('101','256'), valid.replace('101', '01'),
             valid.replace('101','"T123"'), valid.replace('101','101,"expect":101'),
@@ -3083,6 +3119,7 @@ def manifest_commands(folder):
             valid+' '*1048576, valid.replace('one case', 'missing'),
         ]:
             manifest.write_text(invalid)
+            run(2, "--lint")
             run(2)
         single()
         extra = cases / ".hidden.c100"
@@ -3096,6 +3133,7 @@ def manifest_commands(folder):
         manifest.write_text('['+entry+','+entry.replace('one case', '.hidden')+']')
         for bad in [b'', b' \t\n', b'bad\x00', b'\xed\xa0\x80', b'\xff', b'\xe2', b'x'*4194305]:
             extra.write_bytes(bad)
+            run(2, "--lint")
             run(2)
         assert not (folder / "engine-launched").exists()
     finally:
@@ -3160,6 +3198,14 @@ exec "$tool" "$@"
         raw = b"\0O"+kind+extra+b" one case.c100\0!"+want+b" "+status+b" "+size+b"\n"+value
         return b"\1"+check(raw)
 
+    lint = frame(mode=239)
+    receipt = b"\1one case.c100\0"
+    assert check(lint+receipt+b"\2") == b"Linted 1 cases, 0 failures\n"
+    for wrong in (b"\2", receipt, receipt*2+b"\2", receipt+b"\2x",
+                  b"\1two case.c100\0\2", row()+b"\2"):
+        check(lint+wrong, 2)
+    check(frame(mode=238)+receipt+b"\2", 2)
+    check(frame()+receipt+b"\2", 2)
     good = row()
     optimized = row(b"N")
     assert check(frame("M")) == b"101\tone case.c100\n"
@@ -3641,6 +3687,7 @@ if __name__ == "__main__":
         installed_commands(folder)
         native_cache(folder)
         manifest_commands(folder)
+        manifest_lint(folder)
         project_commands(folder)
         project_lock_edits(folder)
         async_project_commands(folder)

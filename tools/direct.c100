@@ -92,6 +92,7 @@ const i32 DOCUMENT = 65;
 const i32 FORMAT = 51;
 const i32 CLEAN = 52;
 const i32 MANIFEST = 95;
+const i32 LINT = 240;
 const i32 OBJECT_FILE = 98;
 const i32 FOREIGN_OBJECT = 127;
 const i32 FOREIGN_LOWER = 128;
@@ -120,6 +121,7 @@ i32 keyword(i32 start, i32 end) {
     i32 b = triple(start+3,end);
     i32 c = triple(start+6,end);
     i32 size = end-start;
+    if (size==6 && a==45045108 && b==105110116) { return LINT; }
     if (size==6 && a==115101097 && b==114099104) { return SEARCH; }
     if (size==8 && a==100101115 && b==99114105 && c==98101000) { return DESCRIBE; }
     if (size==10 && a==45045101 && b==120097109 && c==112108101 && triple(start+9,end)==115000000) { return TEST_EXAMPLES; }
@@ -412,6 +414,8 @@ const i32 CHECK_FORMAT_PROJECT = 107;
 const i32 INSTALLED_CASES = 132;
 const i32 INSTALLED_DEBUG = 133;
 const i32 INSTALLED_OPT = 134;
+const i32 INSTALLED_LINT = 238;
+const i32 MANIFEST_LINT = 239;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -499,6 +503,12 @@ void scriptedTask(i32 task, i32 dataArg) {
 // list contains argv indices in user order. Repeat the action sequence
 // before the zero separator for each selected entry.
 i32 testPlan(i32 end) {
+    i32 flag=limit(end+1);
+    if (flag>0 && keyword(end+1,flag)==LINT) {
+        if (io_read(flag+1)!=0 || io_read(flag+2)!= -1) { return 2; }
+        send(2); send(0); send(0); send(0); send(INSTALLED_LINT);
+        return io_finish();
+    }
     i32 root = 0;
     i32 task = 0;
     i32 dataArg = 0;
@@ -2429,6 +2439,10 @@ i32 caseSummary(i32 p,i32 rows,bool native) {
         }
         row=row+1;
     }
+    return suiteSummary(rows,failures);
+}
+
+i32 suiteSummary(i32 rows,i32 failures) {
     i32 written=io_number(rows);
     /*  cases,  */ lit(18211891280638368);
     written=io_number(failures);
@@ -2439,14 +2453,33 @@ i32 caseSummary(i32 p,i32 rows,bool native) {
     return 0;
 }
 
+// A lint receipt follows the snapshot and UTF-8 check for a single
+// case. Compare all names in order even on the path without execution.
+i32 lintSummary(i32 p,i32 rows) {
+    i32 row=1;
+    while (row<=rows) {
+        if (io_read(p)!=1) { return 2; }
+        p=p+1;
+        i32 end=limit(p);
+        i32 begin=io_get(1,row);
+        if (end-p!=io_get(2,row)-begin || !sameRange(p,end,begin)) { return 2; }
+        p=end+1;
+        row=row+1;
+    }
+    if (io_read(p)!=2 || io_read(p+1)!= -1) { return 2; }
+    /* Linted */ lit(144200819258572);
+    return suiteSummary(rows,0);
+}
+
 // NUL M (plan) or Q (finish), action SPACE manifest length LF,
 // exact JSON bytes, NUL, the actual directory inventory and an empty
 // name. Only Q can consume a sequence of checked results.
 i32 manifestFrame(bool finish) {
     i32 p=endDigits(2);
     i32 action=natural(2,p);
-    bool installed=action>=132 && action<=134;
-    if ((!installed && (action<111 || action>113)) || io_read(p)!=32) { return 2; }
+    bool lint=action==INSTALLED_LINT || action==MANIFEST_LINT;
+    bool installed=(action>=132 && action<=134) || action==INSTALLED_LINT;
+    if ((!installed && !lint && (action<111 || action>113)) || io_read(p)!=32) { return 2; }
     i32 begin=p+1;
     p=endDigits(begin);
     i32 size=natural(begin,p);
@@ -2456,6 +2489,7 @@ i32 manifestFrame(bool finish) {
     if (rows<1 || io_read(p+size)!=0) { return 2; }
     p=manifestFiles(p+size+1,rows,installed);
     if (p<0) { return 2; }
+    if (finish && lint) { return lintSummary(p,rows); }
     if (finish) { return caseSummary(p,rows,action!=111 && action!=132); }
     if (io_read(p)!= -1) { return 2; }
     return caseList(rows);
@@ -2469,14 +2503,20 @@ i32 manifestPlan(i32 start) {
     if (io_read(end+1)!=0) {
         i32 flag=end+1;
         end=limit(flag);
-        if (end<0 || keyword(flag,end)!=OPT || io_read(end+2)!=0) { return 2; }
-        if (io_read(end+1)==48) { action=112; }
-        else {
-            if (io_read(end+1)!=50) { return 2; }
-            action=113;
+        if (end<0) { return 2; }
+        if (keyword(flag,end)==LINT) {
+            count=4;
+            action=MANIFEST_LINT;
+        } else {
+            if (keyword(flag,end)!=OPT || io_read(end+2)!=0) { return 2; }
+            if (io_read(end+1)==48) { action=112; }
+            else {
+                if (io_read(end+1)!=50) { return 2; }
+                action=113;
+            }
+            count=5;
+            end=end+2;
         }
-        count=5;
-        end=end+2;
     }
     if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
     send(count);send(0);send(0);send(0);send(action);

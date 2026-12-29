@@ -32,8 +32,8 @@ help_text() {
         'c100 self-rebuild --verify | -o NEW_DIR (insert --opt 2 before either option for full compiler optimization)' \
         'c100 lsp [ROOT] | lsp --project DIR [--locked PINS]' \
         'c100 test --examples' \
-        'c100 test [--opt 0|2]' \
-        'c100 test --manifest FILE [--opt 0|2]' \
+        'c100 test [--lint | --opt 0|2]' \
+        'c100 test --manifest FILE [--lint | --opt 0|2]' \
         'c100 test [--root DIR] [--opt 0|2] [--async NAME [--input-hex HEX]] [--] FILE ...' \
         'c100 fuzz --project DIR NAME [--runs N] [--seed N] [--fuel N] [--locked DIR]' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
@@ -426,11 +426,11 @@ EOF
         source=$base/main.c100
         if [ "$project" = 62 ]; then entries=project; fi ;;
 
-    132|133|134)
+    132|133|134|238)
         source=$bin/../tests/manifest.json
         resolve_source "$@" ;;
     234) actions=70; source=$3; resolve_source "$@" ;;
-    111|112|113) source=$3; resolve_source "$@" ;;
+    111|112|113|239) source=$3; resolve_source "$@" ;;
     210|'210 '*|135|136|137|'135 '*|'136 '*|'137 '*|119|120|121|'119 '*|'120 '*|'121 '*)
         read -r op options <<EOF
 $actions
@@ -1577,6 +1577,7 @@ manifest_suite() {
     "$bin/c100-plan" --symbols < "$work/frame" > "$work/list" || fail 'invalid manifest or case inventory'
     [ -s "$work/list" ] || fail 'missing test plan'
     mkdir "$work/cases"
+    : > "$work/results"
     tab=$(printf '\t')
     while IFS="$tab" read -r want name; do
         input=$cases/$name
@@ -1587,10 +1588,11 @@ manifest_suite() {
         cp -P -- "$input" "$local_case" || fail 'cannot snapshot fixture'
         [ -f "$local_case" ] && [ ! -L "$local_case" ] || fail 'invalid snapshot'
         "$bin/c100-plan" --format-map < "$local_case" || fail "invalid source bytes in $name"
+        case $actions in 238|239) printf '\001%s\000' "$name" >> "$work/results" ;; esac
     done < "$work/list"
     manifest_current
-    : > "$work/results"
     while IFS="$tab" read -r want name; do
+        case $actions in 238|239) break ;; esac
         local_case=$work/cases/$name
         bytes=$(wc -c < "$local_case")
         status=0
@@ -1633,7 +1635,7 @@ manifest_suite() {
     printf '%s\n' "$summary"
     exit "$status"
 }
-case $actions in 111|112|113|132|133|134) manifest_suite ;; esac
+case $actions in 111|112|113|132|133|134|238|239) manifest_suite ;; esac
 
 
 # The planner records argv positions, never shell words. Keep all

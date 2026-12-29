@@ -3026,6 +3026,15 @@ selected optimization level. The interpreter needs the shell and file
 utilities. Native builds also require llc and ld. Provide a writable
 current directory or set `TMPDIR` to a private work directory.
 
+Use `bin/c100 test --lint` or `bin/c100 test --manifest FILE --lint`
+to validate the manifest, inventory and source bytes without invoking
+the interpreter, LLVM or the linker. The planner requires a matching
+receipt for every source, in manifest order. Blank files and invalid
+UTF-8 fail. A fixture can contain a deliberate syntax error. Linting
+does not establish that a program has the expected outcome.
+A valid suite prints `Linted N cases, 0 failures`. Invalid inputs exit 2.
+The `--lint` and `--opt` options are mutually exclusive.
+
 The C100 planner checks the installed names against its own list.
 Renaming both a case and its manifest entry cannot replace an installed
 test. The manifest controls order and expectations. Use

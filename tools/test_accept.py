@@ -9,7 +9,6 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve(strict=True)
 CASES = [
     {"file": "cases/precedence.c100", "expect": 42},
     {"file": "cases/unknown.c100", "expect": "E0301"},
@@ -76,17 +75,17 @@ def manifest(root, entries):
     (root / "tests/manifest.json").write_bytes(data)
 
 
-def invalid(root, env):
+def invalid(root, env, runner=invoke):
     path = root / "tests/manifest.json"
     path.unlink()
-    invoke(root, env, "--lint", status=2)
+    runner(root, env, "--lint", status=2)
     full = json.dumps(CASES).encode()
     for data in (b"[", b"[]", b"{}", b"\xff", full + b" trailing", full[:-1] + b",]",
                  full + b" " * (1024*1024),
                  full.replace(b'"expect": 42', b'"expect": 42, "expect": 42'),
                  CASES[:-1], [CASES[0], CASES[0], CASES[2]], CASES + [CASES[0]]):
         manifest(root, data)
-        invoke(root, env, "--lint", status=2)
+        runner(root, env, "--lint", status=2)
     for entry in [
         {"file": CASES[0]["file"]}, {"expect": 42},
         *(dict(CASES[0], expect=x) for x in (-1, 256, True, 42.5, "42", "T002", "E123x")),
@@ -95,7 +94,7 @@ def invalid(root, env):
             str(root / "tests" / CASES[0]["file"]), "cases/missing.c100")),
     ]:
         manifest(root, [entry, *CASES[1:]])
-        invoke(root, env, "--lint", status=2)
+        runner(root, env, "--lint", status=2)
     manifest(root, CASES)
     first = root / "tests" / CASES[0]["file"]
     # Symlinks at any level of the inventory must fail even if they lead
@@ -104,21 +103,21 @@ def invalid(root, env):
     for item in (root / "tests", first.parent, first, path):
         item.rename(outside)
         item.symlink_to(outside, target_is_directory=outside.is_dir())
-        invoke(root, env, "--lint", status=2)
+        runner(root, env, "--lint", status=2)
         item.unlink()
         if outside.is_file():
             os.mkfifo(item)
-            invoke(root, env, "--lint", status=2)
+            runner(root, env, "--lint", status=2)
             item.unlink()
         outside.rename(item)
     first.rename(outside)
-    invoke(root, env, "--lint", status=2)
+    runner(root, env, "--lint", status=2)
     for data in (b"", b" \r\n\t", b"\xff"):
         first.write_bytes(data)
-        invoke(root, env, "--lint", status=2)
+        runner(root, env, "--lint", status=2)
     outside.replace(first)
     manifest(root, json.dumps(CASES, indent=2).replace("\n", "\r").encode())
-    invoke(root, env, "--lint", summary="Linted 3 cases, 0 failures")
+    runner(root, env, "--lint", summary="Linted 3 cases, 0 failures")
 
 
 def mock_stage(root, env):
@@ -337,7 +336,7 @@ def project_tests(root, env):
         saved.rename(item)
 
 
-def native_project(root, env):
+def native_project(root, env, compiler):
     # Before bootstrap, the stand-ins use the real stage-zero compiler.
     # --stages requires all installed seed binaries and runs the same matrix
     # on their actual generated C and the installed runtime header.
@@ -370,7 +369,7 @@ def native_project(root, env):
         (root / "compiler").mkdir()
         shutil.copy2(ROOT / "compiler/seed_rt.h", root / "compiler")
         for stage in stages:
-            shutil.copy2(CC.parent / stage.name, stage)
+            shutil.copy2(compiler.parent / stage.name, stage)
     else:
         for stage in stages:
             stage.write_text('#!/bin/sh\nexec "$DRIVER" "$@"\n')
@@ -454,12 +453,13 @@ printf '%s\n' '#!/bin/sh' "$body" > "$4"
 
 
 def main():
+    compiler = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="c100 accept ") as temp:
         root = Path(temp) / '''installation "quoted" 'single' $1 $(false)'''
         for folder in ("build", "tools", "tests/cases", "commands"):
             (root / folder).mkdir(parents=True)
-        shutil.copy2(CC, root / "build/c100")
-        shutil.copy2(CC.parent / "runtime.o", root / "build")
+        shutil.copy2(compiler, root / "build/c100")
+        shutil.copy2(compiler.parent / "runtime.o", root / "build")
         tool = root / "tools/accept.c100"
         shutil.copy2(ROOT / "tools/accept.c100", tool)
         for entry in CASES:
@@ -488,7 +488,7 @@ def main():
         invoke(root, native, status=1, summary="Ran 3 cases, 1 failures")
 
         all_stages(root, native)
-        native_project(root, native)
+        native_project(root, native, compiler)
         mock_stage(root, restricted)
         tool.unlink()
         invoke(root, restricted, "--lint", status=2)
