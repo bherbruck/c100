@@ -2,12 +2,13 @@
 from collections import Counter
 from copy import deepcopy
 from unittest.mock import patch
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 import json
 from pathlib import Path
 import unittest
 
 from test_seed_parity import ARRAY_PARAMETERS, accessor_library, require_parity, sources
+from test_seed_parity import compare_vm, compare_tasks, compare_native
 from test_seed_parity import check, enforce_baseline, import_cases, isolated_files, TREES, symbol_rows
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
@@ -16,6 +17,38 @@ IMPORTS = json.loads((DOCS / "import-parity.json").read_bytes())
 
 
 class ParityGate(unittest.TestCase):
+    def test_timeout_has_fixture_identity(self):
+        # A hung reference engine is a failure, never a new corpus exclusion.
+        with patch("test_seed_parity.subprocess.run") as run:
+            run.side_effect = [CompletedProcess([], 0, b"1\n", b""),
+                               TimeoutExpired(["reference", "run"], 30)]
+            with self.assertRaisesRegex(AssertionError, "sample.*sha256 abc.*reference") as ctx:
+                compare_vm("reference", "stream", Path("input.c100"), b"", "sample", "abc")
+            self.assertIsInstance(ctx.exception.__cause__, TimeoutExpired)
+            self.assertEqual(run.call_count, 2)
+            run.side_effect = TimeoutExpired(["stream", "--async"], 30)
+            with self.assertRaisesRegex(AssertionError, "sample.*tick.*sha256 abc"):
+                compare_tasks("reference", "stream", None, None, None, b"", "sample",
+                              "abc", False, Counter(), ["tick"])
+
+    def test_timed_out_native_case_cleans_executable(self):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as root:
+            source = Path(root)/"input.c100"
+            source.write_bytes(b"")
+
+            def invoke(argv, **kwargs):
+                if len(argv) == 1:
+                    raise TimeoutExpired(argv, kwargs["timeout"])
+                Path(argv[-1]).touch()
+                return CompletedProcess(argv, 0, b"", b"")
+
+            with patch("test_seed_parity.subprocess.run", side_effect=invoke):
+                with self.assertRaisesRegex(AssertionError, "sample O2 run.*sha256 e3b0c442"):
+                    compare_native("cli", "opt", source, "sample", (0, b"", b""), "2")
+            self.assertEqual(list(Path(root).iterdir()), [source])
+
     def test_generated_libraries(self):
         cases = Counter(data for _, data in sources())
         for size in (2049, 4096, 4097, 8192, 8193, 16384, 16385, 32768, 32769, 65536):
