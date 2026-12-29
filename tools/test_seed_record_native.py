@@ -136,6 +136,40 @@ i32 main() {
 """
 
 
+TAG_ROWS = """module tagged_rows;
+type Step=Result<Option<i32>,i32>;
+type Pair=Step[2];
+struct Block {u8 head; Pair slots; u8 tail;};
+i32 value(Step item) {
+    match(item) {
+        Ok(q)=>{match(q){Some(x)=>{return x;} None=>{return 1;}}}
+        Err(e)=>{return e;}
+    }
+}
+void replace(slice_mut<Result<Option<i32>,i32>> slots) { slots[1]=Ok(Some(42)); }
+Option<i32>[2] unpack(Option<Option<i32>[2]> q) {
+    match(q){Some(row)=>{return row;} None=>{return [None,None];}}
+}
+i32 main() {
+    Block b=Block{head:7,slots:[Err(17),Ok(None)],tail:19};
+    auto p=&mut b.slots;
+    Pair before=*p;
+    replace(view_mut(*p,0,2));
+    auto r=&mut (*p)[0];
+    *r=Ok(Some(3));
+    #check(value(before[0])==17 && value(before[1])==1);
+    #check(b.head==7 && b.tail==19 && value(b.slots[0])==3);
+    auto rows=[before,b.slots];
+    auto read=fn[rows]()->i32{return value(rows[1][1]);};
+    rows[1][1]=Err(-1);
+    Option<i32>[2] a=unpack(Some([None,Some(read())]));
+    auto copy=[a[1],None];
+    a[1]=None;
+    match(copy[0]) { Some(x)=>{return x;} None=>{return -1;} }
+}
+"""
+
+
 TAGS = """module tags;
 struct Pair { i32[2] nums; };
 type Data = Result<Option<Pair>, i32[3]>;
@@ -761,6 +795,9 @@ i32 main(){
 """, 42
     yield "nested_dispatch", DISPATCH, 42
     yield "invalid_index", DISPATCH.replace("ops[1](x)", "ops[2](1/0)"), ("T0006", "ops[2]")
+    yield "tag_rows", TAG_ROWS, 42
+    yield "tag_rows_trap", TAG_ROWS.replace("rows[1][1]=Err(-1)", "rows[1][2]=Err(1/0)"), (
+        "T0006", "rows[1][2]")
     yield "tags", TAGS, 42
     yield "tag_flow", TAG_FLOW, 42
     yield "tag_bits", TAG_BITS, 42
