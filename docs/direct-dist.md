@@ -3539,6 +3539,14 @@ must exist at startup. Missing files can appear later. The watcher
 keeps the original directory handles even if a directory is renamed.
 It rejects symlinks and nonregular files at the watched names.
 
+The installed C100 planner orders worker arguments for `watch`, `live`
+and `serve`. It keeps the original argument positions of names, tool
+paths, evidence and scalar values, even when options appear in another
+order. The launcher checks the plan terminator and position bounds,
+opens the selected directories and forwards each word separately. A
+truncated plan stops before launch. Workers still check the selected
+entry, dependency locks and evidence on each proposed revision.
+
 The checked C100 `watchLeaf` policy validates each file and lock basename
 before using its directory handle. It accepts 1 through 255 bytes,
 excluding slashes and the special components `.` and `..`. The same

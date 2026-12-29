@@ -760,6 +760,63 @@ i32 tick(i32 n){return n+helper.delta();}
         assert raw.returncode == 2 and not raw.stdout, (bad, raw)
 
 
+def service_arguments(cli, root):
+    """Observe argv at the private worker boundary without starting a listener."""
+    root.mkdir()
+    driver = root / "c100"
+    plan = root / "c100-plan"
+    worker = root / "c100-ir"
+    shutil.copy2(cli, driver)
+    shutil.copy2(cli.with_name("c100-plan"), plan)
+    worker.write_text("#!/bin/sh\nprintf '%s\\000' \"$@\"\n")
+    worker.chmod(0o700)
+    app = root / "project $ words"
+    pins = root / "pin tree"
+    app.mkdir()
+    pins.mkdir()
+    entry = app / "main.c100"
+    pin = pins / "main.c100.lock"
+    entry.touch()
+    pin.touch()
+    project = ["--project", app]
+    guard = ["--require-cert", "f@ordered-calls-v1", "file $(touch invoked)\n"]
+    backend = ["--native", "/llc tool", "/ld $ tool"]
+    task = ["--async", "work_1"]
+    name = ["--session", "worker-1"]
+
+    def launch(args, expected):
+        p = subprocess.run([driver, *args], cwd=root, input=b"", env=OFFLINE,
+                           capture_output=True, timeout=5)
+        words = b"".join(os.fsencode(arg) + b"\0" for arg in expected)
+        assert p.returncode == 0 and not p.stderr and p.stdout == words, (args, p)
+
+    launch(["live", entry, "--extend", *guard, *backend],
+           ["--extend", "--live-native", entry, *backend[1:], *guard])
+    launch(["live", *project, *guard, "--locked", pins, *backend],
+           ["--live-project-native-locked", *backend[1:], *guard])
+    launch(["live", entry, "--root", app, *guard, "--locked", pin, *backend],
+           ["--live-file-locked", entry.name, pin.name, *backend, *guard])
+    launch(["serve", entry, *name, *guard, "--watch", *backend],
+           ["--serve-watch", name[1], entry, *backend[1:], *guard])
+    launch(["serve", *project, *name, *guard, *task, "--extend", "--locked", pins],
+           ["--extend", "--serve-project-locked", name[1], *task, *guard])
+    launch(["watch", entry, *backend, "--root", app, "--extend", *guard, "--locked", pin],
+           ["--extend", "--watch-file-locked", entry.name, pin.name, *backend, *guard, "status"])
+    args = ["watch", *project, *guard, "--locked", pins, *task, "--call", "f", "-1", "true"]
+    launch(args, ["--watch-project-locked", *task, *guard, "call", "f", "-1", "true"])
+    assert not (root / "invoked").exists()
+
+    # A partial worker request must not start a service with fewer grants.
+    raw = b"".join(os.fsencode(arg) + b"\0" for arg in args) + b"\0"
+    fields = subprocess.check_output([plan], input=raw, timeout=5).decode().split()
+    assert fields[-1] == "0"
+    for bad in (fields[:-1], fields[:-2] + ["9999", "0"], fields + ["0"]):
+        plan.write_text("#!/bin/sh\nprintf '%s' '" + " ".join(bad) + "'\n")
+        p = subprocess.run([driver, *args], cwd=root, input=b"", env=OFFLINE,
+                           capture_output=True, timeout=5)
+        assert p.returncode == 2 and not p.stdout, (bad, p)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--zero", required=True, type=Path)
@@ -769,6 +826,7 @@ def main():
     cli = args.cli.resolve()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+        service_arguments(cli, work / "service argv")
         log = work / "file.trace" if args.trace else None
         assert file_edits(cli, work / "file", log) == file_edits(args.zero.resolve(), work / "reference")
         file_guards(cli, work)

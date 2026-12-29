@@ -115,21 +115,6 @@ read -r argc dirarg pinarg outarg actions <<EOF
 $plan
 EOF
 [ "$argc" = "$#" ] && [ -n "$actions" ] || fail 'incomplete command plan'
-# File plans use fixed argument slots. Drop exactly the option selected
-# by the planner. Project plans retain the original positional indices.
-growth=
-case $actions in
-    '206 '*)
-        read -r op at actions <<EOF
-$actions
-EOF
-        case $at in
-            0) ;;
-            3) cmd=$1; file=$2; shift 3; set -- "$cmd" "$file" "$@" ;;
-            *) fail 'invalid extension plan' ;;
-        esac
-        growth=--extend ;;
-esac
 # Installed CI uses fixed commands only. Check the complete schedule
 # before touching the working directory or invoking a child command.
 case $actions in
@@ -366,16 +351,6 @@ pick() {
     while [ "$n" -gt 1 ]; do shift; n=$((n-1)); done
     selected=$1
 }
-# The planner allows one evidence path for each project or watch session.
-# Capture the original words before changing the tool or action arguments.
-live_guard() {
-    read -r guard namearg certarg <<EOF
-$options
-EOF
-    [ "$guard" = 47 ] || fail 'invalid live requirement'
-    pick "$namearg" "$@"; selector=$selected
-    pick "$certarg" "$@"; evidence=$selected
-}
 # Append the selected argv words without re-tokenizing names as shell
 # text. Original positions remain valid until every path is resolved.
 case $actions in
@@ -533,139 +508,7 @@ EOF
         resolve_source "$@" ;;
     234) actions=70; source=$3; resolve_source "$@" ;;
     111|112|113|239|279) source=$3; resolve_source "$@" ;;
-    210|'210 '*|135|136|137|'135 '*|'136 '*|'137 '*|119|120|121|'119 '*|'120 '*|'121 '*)
-        read -r op options <<EOF
-$actions
-EOF
-        case $op in
-            210|135|136|137)
-                watch_input "$2"
-                entry=$leaf
-                base=$path
-                root=$base
-                prefix=2
-                if [ "$dirarg" != 0 ]; then
-                    pick "$dirarg" "$@"
-                    directory "$selected"
-                    root=$path
-                    prefix=$((prefix+2))
-                fi ;;
-            *)
-                directory "$3"
-                root=$path
-                prefix=3 ;;
-        esac
-        if [ "$pinarg" != 0 ]; then
-            pick "$pinarg" "$@"
-            case $op in
-                210|135|136|137) watch_input "$selected"; pin=$leaf ;;
-                *) directory "$selected" ;;
-            esac
-            pins=$path
-            prefix=$((prefix+2))
-        fi
-        if [ -n "$growth" ]; then prefix=$((prefix+1)); fi
-        # Resolve paths while their original argv positions are available.
-        backend=
-        watch_task=
-        case $options in
-            '23 '*)
-                read -r start taskarg inputmode inputarg options <<EOF
-$options
-EOF
-                pick "$taskarg" "$@"; watch_task=$selected
-                prefix=$((prefix+2)) ;;
-            '59 '*)
-                read -r start llcarg options <<EOF
-$options
-EOF
-                pick "$llcarg" "$@"; backend=$selected
-                pick "$((llcarg+1))" "$@"; linker=$selected
-                prefix=$((prefix+3)) ;;
-        esac
-        if [ -n "$options" ]; then
-            live_guard "$@"
-            prefix=$((prefix+3))
-        fi
-        shift "$prefix"
-        case $op in
-            119|135) set -- status ;;
-            120|136) shift; set -- call "$@" ;;
-            121|137) shift; set -- step "$@" ;;
-        esac
-        if [ -n "$options" ]; then set -- --require-cert "$selector" "$evidence" "$@"; fi
-        if [ -n "$backend" ]; then set -- --native "$backend" "$linker" "$@"; fi
-        if [ -n "$watch_task" ]; then set -- --async "$watch_task" "$@"; fi
-        case $op in
-            210)
-                if [ "$pinarg" != 0 ]; then
-                    exec "$bin/c100-ir" ${growth:+"$growth"} --live-file-locked "$entry" "$pin" "$@" \
-                        3< "$root" 4< "$bin/.." 5< "$pins" 6< "$base"
-                fi
-                exec "$bin/c100-ir" ${growth:+"$growth"} --live-file "$entry" "$@" \
-                    3< "$root" 4< "$bin/.." 6< "$base" ;;
-            135|136|137)
-                if [ "$pinarg" != 0 ]; then
-                    exec "$bin/c100-ir" ${growth:+"$growth"} --watch-file-locked "$entry" "$pin" "$@" \
-                        < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins" 6< "$base"
-                fi
-                exec "$bin/c100-ir" ${growth:+"$growth"} --watch-file "$entry" "$@" \
-                    < /dev/null 3< "$root" 4< "$bin/.." 6< "$base" ;;
-        esac
-        if [ "$pinarg" != 0 ]; then
-            exec "$bin/c100-ir" ${growth:+"$growth"} --watch-project-locked "$@" < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins"
-        fi
-        exec "$bin/c100-ir" ${growth:+"$growth"} --watch-project "$@" < /dev/null 3< "$root" 4< "$bin/.." ;;
-    '52 '*|'55 '*|'172 '*|'173 '*)
-        case ${actions%% *} in
-            52|55)
-                source=$2
-                resolve_source "$@"
-                name=$4
-                option=--serve
-                if [ "${actions%% *}" = 55 ]; then option=--serve-watch; fi ;;
-            *)
-                directory "$3"
-                root=$path
-                name=$5
-                option=--serve-project
-                if [ "${actions%% *}" = 173 ]; then option=--serve-project-watch; fi ;;
-        esac
-        if [ "$pinarg" != 0 ]; then
-            pick "$pinarg" "$@"
-            directory "$selected"
-            pins=$path
-            option=$option-locked
-        fi
-        read -r op backend options <<EOF
-$actions
-EOF
-        session_task=
-        case $options in
-            '23 '*)
-                read -r start taskarg inputmode inputarg options <<EOF
-$options
-EOF
-                pick "$taskarg" "$@"; session_task=$selected ;;
-        esac
-        if [ -n "$options" ]; then live_guard "$@"; fi
-        if [ -n "$session_task" ]; then
-            set -- --async "$session_task"
-        elif [ "$backend" = 0 ]; then
-            set --
-        else
-            pick "$backend" "$@"; llc=$selected
-            pick "$((backend+1))" "$@"
-            set -- "$llc" "$selected"
-        fi
-        if [ -n "$options" ]; then set -- "$@" --require-cert "$selector" "$evidence"; fi
-        case $op in
-            52|55) exec "$bin/c100-ir" ${growth:+"$growth"} "$option" "$name" "$source" "$@" ;;
-        esac
-        if [ "$pinarg" != 0 ]; then
-            exec "$bin/c100-ir" ${growth:+"$growth"} "$option" "$name" "$@" < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins"
-        fi
-        exec "$bin/c100-ir" ${growth:+"$growth"} "$option" "$name" "$@" < /dev/null 3< "$root" 4< "$bin/.." ;;
+    280|'280 '*) ;;
     54) shift; exec "$bin/c100-ir" --client "$@" ;;
     51|57|'51 '*|'57 '*)
         # The C100 grant chooses the launch protocol. Capture only its
@@ -717,6 +560,75 @@ EOF
         [ -n "$entries" ] || fail 'empty test plan' ;;
     '80 '*|'86 '*|'87 '*) source= ;;
     *) source=$2; resolve_source "$@" ;;
+esac
+# The checked service plan lists original argv positions in worker
+# order. Retain every original word until all grants and slots resolve.
+case $actions in
+    280|'280 '*)
+        read -r prefix op grow slots <<EOF
+$actions
+EOF
+        case $grow in 0) growth= ;; 1) growth=--extend ;; *) fail 'invalid growth plan' ;; esac
+        case $slots in 0|*' 0') ;; *) fail 'incomplete service plan' ;; esac
+        case $op in
+            38) option=--live; scope=file ;;
+            59) option=--live-native; scope=file ;;
+            52) option=--serve; scope=file ;;
+            55) option=--serve-watch; scope=file ;;
+            210) option=--live-file; scope=graph ;;
+            135) option=--watch-file; scope=graph ;;
+            136) option=--watch-project; scope=project ;;
+            172) option=--serve-project; scope=project ;;
+            173) option=--serve-project-watch; scope=project ;;
+            96) option=--live-project; scope=entry ;;
+            114) option=--live-project-native; scope=entry ;;
+            *) fail 'unknown service' ;;
+        esac
+        case $scope in
+            file) source=$2; resolve_source "$@" ;;
+            graph)
+                watch_input "$2"
+                entry=$leaf
+                base=$path
+                root=$base
+                if [ "$dirarg" != 0 ]; then
+                    pick "$dirarg" "$@"; directory "$selected"; root=$path
+                fi ;;
+            project) directory "$3"; root=$path ;;
+            entry) [ "$project" = 61 ] || fail 'missing live project grant' ;;
+        esac
+        if [ "$pinarg" != 0 ]; then
+            pick "$pinarg" "$@"
+            case $scope in
+                graph) watch_input "$selected"; pin=$leaf ;;
+                *) directory "$selected" ;;
+            esac
+            pins=$path
+        fi
+        while [ "$slots" != 0 ]; do
+            slot=${slots%% *}
+            slots=${slots#* }
+            case $slot in
+                119) selected=status ;;
+                120) selected=call ;;
+                121) selected=step ;;
+                *) [ "$slot" -gt 0 ] && [ "$slot" -le "$argc" ] || fail 'invalid service slot'
+                   pick "$slot" "$@" ;;
+            esac
+            set -- "$@" "$selected"
+        done
+        shift "$argc"
+        if [ "$scope" != file ]; then
+            case $op in 136|135|172|173) exec < /dev/null ;; esac
+            exec 3< "$root" 4< "$bin/.."
+            if [ -n "$pins" ]; then exec 5< "$pins"; option=$option-locked; fi
+            if [ "$scope" = graph ]; then
+                exec 6< "$base"
+                if [ -n "$pins" ]; then set -- "$pin" "$@"; fi
+                set -- "$entry" "$@"
+            fi
+        fi
+        exec "$bin/c100-ir" ${growth:+"$growth"} "$option" "$@" ;;
 esac
 # The C100 planner validates the task and provider flags and chooses which argument
 # belongs to compilation and which belongs only to program execution.
@@ -2484,7 +2396,6 @@ perform() {
             34) scratch; compile --linux-loopback-project > "$work/module.ll" ;;
             35) scratch; compile --linux-loopback-project-locked > "$work/module.ll" ;;
             36) scratch; compile --linux-loopback-lock > "$work/product" ;;
-            38) exec "$bin/c100-ir" ${growth:+"$growth"} --live "$source" ;;
             39)
                 issue_json=
                 case $actions in *' 41') issue_json=diagnostics ;; esac
@@ -2855,38 +2766,7 @@ if [ -n "$native_cache" ]; then
     cache_pin=$pin
 fi
 case $actions in
-    96|97|'96 '*|'97 '*|'114 '*|'115 '*)
-        read -r op options <<EOF
-$actions
-EOF
-        mode=--live-project
-        case $op in
-            114|115)
-                read -r llcarg ldarg options <<EOF
-$options
-EOF
-                pick "$llcarg" "$@"; backend=$selected
-                pick "$ldarg" "$@"; linker=$selected
-                mode=$mode-native ;;
-        esac
-        # Forward the path to the reload worker, which reads the evidence
-        # alongside the current entry and imports in each candidate.
-        if [ -n "$options" ]; then
-            live_guard "$@"
-            set -- --require-cert "$selector" "$evidence"
-        else
-            set --
-        fi
-        case $op in 114|115) set -- "$backend" "$linker" "$@" ;; esac
-        case $op in
-            97|115) exec "$bin/c100-ir" ${growth:+"$growth"} "$mode-locked" "$@" 3< "$root" 4< "$bin/.." 5< "$pins" ;;
-        esac
-        exec "$bin/c100-ir" ${growth:+"$growth"} "$mode" "$@" 3< "$root" 4< "$bin/.." ;;
-    59) exec "$bin/c100-ir" ${growth:+"$growth"} --live-native "$source" "$4" "$5" ;;
-    103) exec "$bin/c100-ir" ${growth:+"$growth"} --live-native "$source" "$4" "$5" --require-cert "$7" "$8" ;;
-    104) exec "$bin/c100-ir" ${growth:+"$growth"} --live-native "$source" "$7" "$8" --require-cert "$4" "$5" ;;
     58) exec "$bin/c100-ir" --symbols < "$source" ;;
-    48) exec "$bin/c100-ir" ${growth:+"$growth"} --live "$source" --require-cert "$4" "$5" ;;
     '47 '*' 164') guarded_check_json "$@" ;;
     '47 '*) proof_snapshot ;;
     '193 '*)

@@ -402,7 +402,6 @@ const i32 TLS_LOCK = 44;
 const i32 TLS_GRANT = 45;
 const i32 TLS_LINK = 46;
 const i32 REQUIRE_GUARD = 47;
-const i32 GUARDED_LIVE = 48;
 const i32 SAMPLE_VM = 49;
 const i32 ENUMERATE_VM = 50;
 const i32 START_EDITOR = 51;
@@ -415,12 +414,12 @@ const i32 COMPARE_INSTALL = 84;
 const i32 PUBLISH_INSTALL = 85;
 const i32 WRITE_DIST = 86;
 const i32 COMPARE_DIST = 87;
+const i32 SERVICE_ARGS = 280;
 const i32 START_SESSION = 52;
 const i32 CLIENT_REQUEST = 54;
 const i32 LIVE_FILE_GRAPH = 210;
-const i32 WATCH_FILE_STATUS = 135;
-const i32 WATCH_FILE_CALL = 136;
-const i32 WATCH_FILE_STEP = 137;
+const i32 WATCH_FILE = 135;
+const i32 WATCH_PROJECT = 136;
 const i32 WATCH_STATUS = 119;
 const i32 WATCH_CALL = 120;
 const i32 WATCH_STEP = 121;
@@ -429,8 +428,6 @@ const i32 START_MCP = 57;
 const i32 CHECKED_INDEX = 58;
 const i32 BINDINGS = 186;
 const i32 START_NATIVE = 59;
-const i32 NATIVE_THEN_PROOF = 103;
-const i32 PROOF_THEN_NATIVE = 104;
 const i32 RENDER = 70;
 const i32 VERIFY_FORMAT = 71;
 const i32 FORMAT_AFTER_JSON = 234;
@@ -1355,6 +1352,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     i32 prefix=count;
     i32 nameBytes=0;
     bool grow=false;
+    i32 backend=0;
     if (command == INDEX || command == DOCUMENT || command == SCHEDULE || command == EVAL || command == CHECKED_IR || command == INTERPRET) {
         while (io_read(end+1) > 0) {
             i32 next = limit(end+1);
@@ -1485,24 +1483,17 @@ i32 streamPlan(i32 command, i32 cursor) {
             i32 name = end+1;
             end = limit(name);
             if (end < 0) { return 2; }
-            if (mode == REQUIRE_CERT && !addRequirement(0,count+2,name,end)) { return 2; }
-            if (mode == NATIVE_FLAG && (io_read(name) != 47 || io_read(end+1) != 47)) { return 2; }
-            end = limit(end+1);
-            if (end < 0) { return 2; }
-            count = count+3;
-            if (mode == NATIVE_FLAG) {
-                if (action == VM_LIVE) { action = START_NATIVE; }
-                else {
-                    if (action != GUARDED_LIVE) { return 2; }
-                    action = PROOF_THEN_NATIVE;
-                }
+            if (mode==REQUIRE_CERT) {
+                if (guards!=0 || !addRequirement(0,count+2,name,end)) { return 2; }
+                guards=1;
             } else {
-                if (action == VM_LIVE) { action = GUARDED_LIVE; }
-                else {
-                    if (action != START_NATIVE) { return 2; }
-                    action = NATIVE_THEN_PROOF;
-                }
+                if (backend!=0 || io_read(name)!=47 || io_read(end+1)!=47) { return 2; }
+                backend=count+2;
+                action=START_NATIVE;
             }
+            end=limit(end+1);
+            if (end<0) { return 2; }
+            count=count+3;
         }
     }
     if (command == FORMAT) {
@@ -1602,6 +1593,10 @@ i32 streamPlan(i32 command, i32 cursor) {
         if (action == LLVM) { return 2; }
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
+    if (command==LIVE) {
+        send(count); send(0); send(0); send(0);
+        return servicePlan(action,grow,backend,0,guards,0,0,count);
+    }
     if ((exports!=0 || guards!=0) && action!=LLVM_EXPORTS) { return 2; }
     if (target!=0 && !core) { return 2; }
     // An explicit freestanding request uses the same graph as a build.
@@ -1631,7 +1626,6 @@ i32 streamPlan(i32 command, i32 cursor) {
     }
     send(count); send(root); send(pin); send(0); emitExports(exports);
     if (project) { send(APP); }
-    if (grow) { send(EXTEND); send(3); }
     scriptedTask(task,dataArg);
     send(action);
     if (action==VM_EVAL || action==VM_EVAL_NAME_FIRST) { send(prefix); }
@@ -2414,6 +2408,36 @@ void emitRequirements(i32 guards) {
     }
 }
 
+// Normalize worker argument order here, while the original argv indices
+// and validated option groups are still known. Neither paths nor names
+// become shell text. Reserve a disjoint range for the three watch verbs
+// and finish with zero so a truncated plan cannot drop a proof request.
+i32 servicePlan(i32 service,bool grow,i32 backend,i32 task,i32 guards,
+                i32 action,i32 tail,i32 count) {
+    if (count>=WATCH_STATUS || guards>1 || (task!=0 && backend!=0)) { return 2; }
+    send(SERVICE_ARGS); send(service);
+    if (grow) { send(1); } else { send(0); }
+    if (service==VM_LIVE || service==START_NATIVE) { send(2); }
+    if (service==START_SESSION || service==WATCH_SESSION) { send(4); send(2); }
+    if (service==PROJECT_SERVE || service==PROJECT_SERVE_WATCH) { send(5); }
+    if (backend!=0) {
+        // Graph file sessions and watches expect the --native flag too.
+        if (action!=0 || service==LIVE_FILE_GRAPH) { send(backend-1); }
+        send(backend); send(backend+1);
+    }
+    if (task!=0) { send(task-1); send(task); }
+    if (guards!=0) {
+        i32 name=io_get(0,0);
+        send(name-1); send(name); send(name+1);
+    }
+    if (action!=0) {
+        send(action);
+        while (tail>0 && tail<=count) { send(tail); tail=tail+1; }
+    }
+    send(0);
+    return io_finish();
+}
+
 i32 sessionPlan(i32 command,i32 end) {
     bool server=command==SERVE;
     bool grow=false;
@@ -2466,9 +2490,8 @@ i32 sessionPlan(i32 command,i32 end) {
     }
     if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
     send(count); send(0); send(0); send(0);
-    if (grow) { send(EXTEND); send(0); }
+    if (server) { return servicePlan(action,grow,backend,0,guards,0,0,count); }
     send(action);
-    if (server) { send(backend); emitRequirements(guards); }
     return io_finish();
 }
 
@@ -2888,9 +2911,7 @@ const i32 APP_VERIFY = 68;
 const i32 SUITE_VERIFY = 69;
 const i32 RECHECK_SET = 237;
 const i32 PROJECT_LIVE = 96;
-const i32 PROJECT_LIVE_PIN = 97;
 const i32 PROJECT_NATIVE = 114;
-const i32 PROJECT_NATIVE_PIN = 115;
 const i32 PROJECT_SERVE = 172;
 const i32 PROJECT_SERVE_WATCH = 173;
 
@@ -3214,13 +3235,10 @@ i32 projectPlan(i32 command,i32 start) {
     emitExports(exports);
     if (declarations!=0) { send(DECLARATIONS); send(declarations); }
     if (imports) { send(FOREIGN_LOCK); }
-    if (grow) { send(EXTEND); send(0); }
     if (command==SERVE) {
-        if (watching) { send(PROJECT_SERVE_WATCH); } else { send(PROJECT_SERVE); }
-        send(backend);
-        taskArguments(task,0,0);
-        emitRequirements(guards);
-        return io_finish();
+        i32 service=PROJECT_SERVE;
+        if (watching) { service=PROJECT_SERVE_WATCH; }
+        return servicePlan(service,grow,backend,task,guards,0,0,index);
     }
     if (command==FORMAT) { send(CHECK_FORMAT_PROJECT); return io_finish(); }
     if (command==DOCUMENT) { send(DOCUMENT_PROJECT); return io_finish(); }
@@ -3271,15 +3289,9 @@ i32 projectPlan(i32 command,i32 start) {
     }
     if (nativeCache!=0) { send(BUILD_CACHE); send(nativeCache); }
     if (command==LIVE) {
-        if (backend!=0) {
-            if (pin==0) { send(PROJECT_NATIVE); } else { send(PROJECT_NATIVE_PIN); }
-            send(backend); send(backend+1);
-        } else {
-            if (pin==0) { send(PROJECT_LIVE); } else { send(PROJECT_LIVE_PIN); }
-        }
-        // The worker must reopen this one artifact on every revision.
-        emitRequirements(guards);
-        return io_finish();
+        i32 service=PROJECT_LIVE;
+        if (backend!=0) { service=PROJECT_NATIVE; }
+        return servicePlan(service,grow,backend,0,guards,0,0,index);
     }
     taskArguments(task,input,dataArg);
     if (matrix) {
@@ -4116,6 +4128,7 @@ i32 watchPlan(i32 cursor,bool manual) {
     }
     i32 pin=0;
     i32 action=WATCH_STATUS;
+    i32 tail=0;
     i32 task=0;
     i32 guards=0;
     i32 backend=0;
@@ -4176,6 +4189,7 @@ i32 watchPlan(i32 cursor,bool manual) {
         end=limit(name);
         if (end<0 || !taskName(name,end)) { return 2; }
         count=count+1;
+        tail=count;
         i32 args=0;
         while (io_read(end+1)>0) {
             start=end+1;
@@ -4188,22 +4202,15 @@ i32 watchPlan(i32 cursor,bool manual) {
         break;
     }
     if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+    i32 service=WATCH_PROJECT;
+    if (!project) { service=WATCH_FILE; }
     if (manual) {
         if (project || (root==0 && pin==0)) { return 2; }
-        action=LIVE_FILE_GRAPH;
-    }
-    if (!project) {
-        if (action==WATCH_STATUS) { action=WATCH_FILE_STATUS; }
-        if (action==WATCH_CALL) { action=WATCH_FILE_CALL; }
-        if (action==WATCH_STEP) { action=WATCH_FILE_STEP; }
+        service=LIVE_FILE_GRAPH;
+        action=0;
     }
     send(count); send(root); send(pin); send(0);
-    if (grow) { send(EXTEND); send(0); }
-    send(action);
-    if (backend!=0) { send(START_NATIVE); send(backend); }
-    taskArguments(task,0,0);
-    emitRequirements(guards);
-    return io_finish();
+    return servicePlan(service,grow,backend,task,guards,action,tail,count);
 }
 
 // --navigation is a separate private normalizer, never an argv source.
