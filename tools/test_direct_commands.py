@@ -137,9 +137,35 @@ def test_batch_protocol(planner):
         check(data)
 
 
+def attached_plan(planner,root,raw,*parts,expected=b"",status=None):
+    """Run a trusted planner on private descriptors without any PATH helpers."""
+    launch='exec "$@"'
+    for fd,payload in enumerate(parts,3):
+        if payload is None:
+            launch+=f' {fd}<&-'
+        elif isinstance(payload,bytes):
+            (root/f"stream{fd}").write_bytes(payload)
+            launch+=f' {fd}<stream{fd}'
+        else:
+            assert payload=="."
+            launch+=f' {fd}<.'
+    result=subprocess.run(["/bin/sh","-c",launch,"sh",planner.resolve(),"--lock-project"],
+                          env={"PATH":""},cwd=root,input=raw,capture_output=True,timeout=20)
+    if status is None:
+        status=0 if expected else 2
+    assert (result.returncode,result.stdout,result.stderr)==(status,expected,b""),(
+        raw[:80],result.returncode,result.stdout[:100],result.stderr[:100])
+
+
 def schedule_parser(planner):
     """Only a complete framed trace can yield schedule option words."""
     import json
+
+    # Forward an empty script and only the original trial options.
+    request=b"schedule\0--project\0root\0--locked\0dir\0task\0--input-hex\0\0--steps\0003\0--save\0file\0\0"
+    assert invoke(planner,request,0).split()==b"12 3 5 12 284:7 284:8 284:9 284:10 61 193 6 0".split()
+    replay_request=b"schedule\0file\0task\0--replay\0sample\0\0"
+    assert invoke(planner,replay_request,0).split()==b"5 0 0 0 193 3 5".split()
 
     frame = b"C100-SCHEDULE-1\n"
     maximum = 2**64-1
@@ -312,6 +338,41 @@ def schedule_parser(planner):
         normalize(frame+trace[:n])
     for n in range(0,len(trace),11):
         normalize(frame+trace[:n]+b"\0"+trace[n:])
+    # Attached replay normalizes once. Its first line is bound to the
+    # compact witness consumed by the final comparison, even on mismatch.
+    with tempfile.TemporaryDirectory() as temp:
+        def attached(*args,**kwargs):
+            attached_plan(planner,Path(temp),*args,**kwargs)
+        prefix=b"\0P0race\0"
+        packet=words+trace
+        attached(b"\0n",escaped,expected=packet)
+        attached(b"\0n",reordered.ljust(2000000),expected=packet)
+        for bad in (None,".",trace+b"\0",reordered.ljust(2000001),trace*2):
+            attached(b"\0n",bad)
+        attached(b"\0T0race\0",report(trace),b"",expected=trace)
+        attached(b"\0T1race\0",report(long_trace),b"",expected=long_trace)
+        attached(b"\0T1race\0",b"",b"E0400 at [0,1)\n",status=3)
+        attached(b"\0T0race\0",report(trace),b"unexpected")
+        attached(b"\0T1race\0",report(prop),b"unexpected")
+        attached(prefix,trace,b"",packet,expected=b'{"reproduced":true,"trace":'+trace+b'}\n')
+        attached(prefix,prop,b"",packet,status=1,expected=b'{"reproduced":false,"trace":'+prop+b'}\n')
+        for bad in (None,".",packet[:-1],packet+b"\0",packet.replace(b"--seed",b"--blah"),
+                    packet.replace(b"10000",b"1000",1),packet.replace(b"2a",b"2b",1),
+                    packet.replace(str(maximum).encode(),b"0",1),words+b"\n"+trace):
+            attached(prefix,trace,b"",bad)
+        attached(prefix,trace,b"x",packet)
+        attached(prefix,trace+b"\0",b"",packet)
+
+    def trial(payload,tail,expected=2):
+        result=subprocess.run([planner,"--interpret"],input=b"\0t0race\0"+payload+tail,
+                              env={"PATH":""},capture_output=True,timeout=20)
+        assert result.returncode==expected and not result.stderr
+        assert result.stdout==(payload if expected!=2 else b"")
+    trial(report(trace),b"\00000+",0)
+    trial(report(long_trace),b"\00010+",1)
+    trial(b"",b"\00011+",1)
+    for tail in (b"\00000",b"\00000+x",b"\00010+",b"\00001+",b"\00000+\00000+"):
+        trial(report(trace),tail)
     print("Schedule witness parser passed canonical, boundary, isolation and injection checks")
 
 
@@ -2133,18 +2194,7 @@ def rule_pins(folder):
     swapped=checked.replace(rev,b"0"*16)
     assert checked!=swapped
     def attached(raw,*parts,expected=b""):
-        launch='exec "$@"'
-        for fd,payload in enumerate(parts,3):
-            if payload is None:
-                launch+=f' {fd}<&-'
-            elif isinstance(payload,bytes):
-                (root/f"stream{fd}").write_bytes(payload)
-                launch+=f' {fd}<stream{fd}'
-            else:
-                launch+=f' {fd}<{payload}'
-        result=subprocess.run(["/bin/sh","-c",launch,"sh",folder/"bin/c100-plan","--lock-project"],
-                              env={"PATH":""},cwd=root,input=raw,capture_output=True,timeout=8)
-        assert (result.returncode,result.stdout,result.stderr)==(0 if expected else 2,expected,b""),result
+        attached_plan(folder/"bin/c100-plan",root,raw,*parts,expected=expected)
     def command(name,tail):
         return b"\0U"+rev+b"\n"+name.encode()+b"\0\0"+tail
     attached(b"\0V",checked,expected=rev+b"\n")
@@ -3282,8 +3332,19 @@ def schedule_commands(folder):
                               (1, report), (2, report)):
             env["STATUS"] = str(code)
             output.write_bytes(payload)
+            run("run", status=2)
             run("run", "--save", refused, status=2)
             assert not refused.exists()
+        # A genuine successful trace plus a diagnostic cannot pass either
+        # the PATH-free stream or the descriptor-based save request.
+        engine.write_text('#!/bin/sh\n"$REAL" "$@"\nprintf "unexpected\\n" >&2\n')
+        env["REAL"]=str(backup)
+        for args in ((),("--save",refused)):
+            mixed=subprocess.run([cli,"schedule",source,"run",*args],env=env,
+                                 capture_output=True,timeout=10)
+            assert mixed.returncode==2 and not mixed.stdout and b"unexpected" in mixed.stderr
+            assert not refused.exists()
+        engine.write_text('#!/bin/sh\ncat "$PRODUCER"\nexit "$STATUS"\n')
         # A bad regeneration is a tool failure. It must not become a JSON
         # mismatch or change the original witness.
         for code, payload in ((0, b""), (0, original[:-1]), (0, original+original),
