@@ -264,10 +264,11 @@ quit
             row = query(f"reload {rev}")
             assert row["revision"] == rev+1 and row["native_emitted"] == emitted, row
             assert row["native_reused"] == 2-emitted, row
-            # The integer caller stays reusable when only the floating
-            # literal changes. Profile transitions and moving the module
-            # prefix still invalidate the mixed semantic plan.
-            assert row["semantic_reused"] == int(rev == 2 or rev >= 5), row
+            # Entering the mixed profile requires a full check. After
+            # that, the integer caller survives literal edits and shifts
+            # of the module prefix. The floating body is always checked.
+            reused = int(rev > 1)
+            assert row["semantic_reused"] == reused and row["semantic_checked"] == 2-reused, row
 
         try:
             assert query()["native_emitted"] == 2
