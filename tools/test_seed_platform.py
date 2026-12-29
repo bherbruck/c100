@@ -130,6 +130,56 @@ i32 main() {
 }
 """
 
+# Saturate a real nonblocking socket. The peer deliberately reads nothing.
+# A canceled write cannot publish bytes. Closing the peer with unread
+# data then generates a reset, not the EOF of an orderly half-close.
+PRESSURE = b"module pressure;\nimport std.net;\n" + declarations(APP) + b"""
+i32 main(){
+    auto io=net.Driver{clock:linux_clock,wait:linux_wait,read:linux_read,write:linux_write};
+    i64 listener=linux_listen();
+    i64 client=linux_connect(listener);
+    #check(listener>0 && client>0 && linux_wait(listener,0,0,2000)==0);
+    i64 peer=linux_accept(listener);
+    #check(peer>0 && linux_wait(client,0,1,2000)==0 && linux_connected(client)==0);
+    u8[512] data=[%s];
+    usize writes=0;
+    bool blocked=false;
+    while (!blocked && writes<131072) {
+        i64 n=linux_write(client,view(data,0,512));
+        if (n==-11) {
+            // ACKs can make the descriptor writable again before poll.
+            i64 ready=linux_wait(client,0,1,5);
+            #check(ready==0 || ready==-110);
+            blocked=ready==-110;
+        } else { #check(n>0 && n<=512); }
+        writes=writes+1;
+    }
+    #check(blocked && linux_wait(peer,0,0,2000)==0);
+    i64 timer=linux_timer(2);
+    #check(timer>0);
+    // If a late ACK opens a window, retry under the same deadline.
+    // Each attempt is exactly one byte, so cancellation leaves no prefix.
+    auto budget=net.deadline(io,2000,timer);
+    bool cancelled=false;
+    while (!cancelled) {
+        auto pending=net.write_all(io,client,view(data,0,1),1,budget);
+        if (pending.error==-125) {
+            #check(pending.count==0 && !pending.eof);
+            cancelled=true;
+        } else { #check(pending.error==0 && pending.count==1); }
+    }
+    #check(linux_close(timer)==0 && linux_close(peer)==0);
+    #check(linux_wait(client,0,0,2000)==0);
+    auto reset=net.read_exact(io,client,view_mut(data,0,1),net.deadline(io,2000,0));
+    #check(reset.error==-104 && reset.count==0 && !reset.eof && data[0]==42);
+    #check(linux_write(client,view(data,0,1))==-32);
+    #check(linux_close(client)==0 && linux_close(listener)==0);
+    #check(linux_close(client)==-9 && linux_close(peer)==-9);
+    return 0;
+}
+""" % (b",".join([b"42"] * 512),)
+
+
 # An untrusted accepted address is rejected before publication. A full
 # table must close the new descriptor without consuming the listener.
 STREAM_ROLLBACK = b"module accepted;\n" + declarations(APP) + b"""
@@ -495,6 +545,8 @@ def main():
     scripted = project(args.stream, "--project", SCRIPTED)
     v6 = [project(args.stream, MODE+"-project", ipv6(source)) for source in (APP, UDP, RESOLVER)]
     v6 += [command([args.stream, MODE], ipv6(source)) for source in (DATAGRAMS, RESOURCES)]
+    pressure = [project(args.stream, MODE+"-project", source)
+                for source in (PRESSURE, ipv6(PRESSURE))]
     mixed = command([args.stream, MODE], MIXED)
     denied = command([args.stream, MODE], V6_FAILURE)
     assert project(args.stream, "--project", ipv6(APP), status=1).startswith(b"E0700")
@@ -521,6 +573,8 @@ def main():
             exe = build("loopback", app)
             exercise(folder, exe)
             run(build("mixed", mixed))
+            for index, ir in enumerate(pressure):
+                run(build(f"pressure-{index}", ir))
             tcp6, udp6, dns6, messages6, resources6 = [
                 build("ipv6-" + str(i), ir) for i, ir in enumerate(v6)]
             exercise(folder, tcp6)
