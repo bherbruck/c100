@@ -1014,7 +1014,7 @@ i32 scalarEnd(i32 first,bool integerOnly) {
 const i32 RULE_MARK=255;
 bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
-    if (code==400) { limit=6; }
+    if (code==400) { limit=14; }
     if (code==500) { limit=31; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
@@ -1022,7 +1022,6 @@ bool ruleNote(i32 code,i32 first,i32 note) {
     if (n<1 || n>9) { return false; }
     i32 end=first+2;
     if (digit(io_read(end))) { n=n*10+io_read(end)-48; end=end+1; }
-    if (code==400 && n==14) { limit=14; }
     if (n>limit || io_read(end)!=10 || io_read(end+1)!=-1) { return false; }
     if (note!=0) { put(note,RULE_MARK); put(note+1,n); }
     return true;
@@ -1136,14 +1135,23 @@ Diagnostic diagnostic(i32 rc, i32 size,i32 note) {
 // private graph are absolute, whereas root offsets index the saved
 // document. An import-clause fallback does not name the rejected token.
 bool unknownName(i32 base,i32 low,i32 high) {
-    if (base==0 || low>=high || high-low>4096) { return false; }
-    i32 i=low;
-    while (i<high) {
-        i32 c=byte(base+i);
-        if (c!=95 && (lower(c)<97 || lower(c)>122) && (i==low || !digit(c))) { return false; }
-        i=i+1;
-    }
-    return true;
+    return base>0 && identifier(base+low,high-low,4096);
+}
+
+// A generic use can span a module qualifier and comments. Validate
+// both names and the separator before quoting only the final token.
+i32 applicationName(i32 base,i32 low,i32 high) {
+    if (base==0 || low>=high) { return -1; }
+    i32 pos=base+low;
+    i32 end=base+high;
+    while (pos<end && (libraryWord(byte(pos)) || byte(pos)==95)) { pos=pos+1; }
+    if (!identifier(base+low,pos-base-low,4096)) { return -1; }
+    if (pos==end) { return low; }
+    pos=triviaEnd(pos,end);
+    if (pos<0 || pos==end || byte(pos)!=46) { return -1; }
+    pos=triviaEnd(pos+1,end);
+    if (pos<0 || !identifier(pos,end-pos,4096)) { return -1; }
+    return pos-base;
 }
 
 void diagnosticMessage(i32 code,i32 base,i32 low,i32 high) {
@@ -1183,9 +1191,24 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
         if (reason==2) { /* Expected i32 main() with no arguments */ lit(2362586219771870277); lit(2944693413499148777); lit(8060461775348158505); lit(8421053382809923744); lit(115); return; }
         if (reason==3) { /* Missing return on a reachable path */ lit(8233036925623923917); lit(2368256816533305957); lit(7116711185901981793); lit(461408840463084); return; }
         if (reason==4) { /* Expression statement must be a void call or void await */ lit(8058012437390834757); lit(7339626757464313966); lit(7080172770627697262); lit(2362603645114536037); lit(8521315695036412131); lit(8418221378936321263); return; }
-        if (reason==14) { /* Resolved type nesting limit exceeded */ lit(2362586290928284370); lit(8423868144115530996); lit(8418273677410957161); lit(7263060651394609824); return; }
         if (reason==5) { /* Recursive or excessively nested type */ lit(7344710869436658386); lit(8343920816611440544); lit(7339886416928552179); lit(7341403550772722291); return; }
         if (reason==6) { /* Variant must be unsigned */ lit(7872806127870456022); lit(7992344722919995893); lit(3463318205683); return; }
+        if (reason==7) { /* Expected a callable value */ lit(2362586219771870277); lit(7837819602090905697); lit(448251983401061); return; }
+        if (reason==8) { /* Expected a named generic function */ lit(2362586219771870277); lit(7440389888865439841); lit(8488303565215463269); lit(3809589670382); return; }
+        if (reason==9) { /* match requires Option or Result */ lit(8199868576522121453); lit(8422079879452603637); lit(7324123578375059433); lit(245054195); return; }
+        if (reason==10) { /* C imports must be private root declarations other than main */ lit(8352430730486894659); lit(2363133093960578720); lit(8233028333547977072); lit(7050824120499255279); lit(8016916921657929970); lit(7981402881051423860); lit(29749704352); return; }
+        if (reason==11) { /* Incompatible callable representation, signature, contracts or effects */ lit(7631780056875464521); lit(7050863565210220130); lit(7342489374733989474); lit(7989288595898479347); lit(8496471114988179500); lit(8280355540610790130); lit(7296336596406448609); lit(3982717711206); return; }
+        if (reason==12) { /* Incompatible borrow argument */ lit(7631780056875464521); lit(8063074450508707426); lit(7983676724516245623); lit(116); return; }
+        if (reason==13) {
+            low=applicationName(base,low,high);
+            if (low>=0) {
+                /* Generic function ' */ lit(7368328035570528967); lit(2828748193466480501);
+                while (low<high) { emit(byte(base+low)); low=low+1; }
+                /* ' requires explicit type arguments */ lit(7342459138040696871); lit(7622244955424641139); lit(8269316103948013684); lit(509790819941095);
+                return;
+            }
+        }
+        if (reason==14) { /* Resolved type nesting limit exceeded */ lit(2362586290928284370); lit(8423868144115530996); lit(8418273677410957161); lit(7263060651394609824); return; }
     }
     if (code==500) {
         if (reason==1) { /* Access conflicts with a live loan */ lit(8054269703540502977); lit(8593377876898427758); lit(8562381956226628201); lit(3805844017253); return; }

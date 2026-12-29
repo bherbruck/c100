@@ -267,7 +267,15 @@ def specialized_types(exe, stream, folder, level, tools):
                valid[:-3]+offset(2), valid[:-6]+offset(1)+offset(1), valid]
     source = ("module fake; i32 io_mode(){return 0;}i32 io_read(i32 i){return -1;}"
               "i32 io_write(i32 c){return 0;}i32 io_finish(){return 0;}void put(i32 c){i32 n=io_write(c);}"
-              "i32 main(){if(io_mode()==85){")
+              "i32 io_set(i32 b,i32 i,i32 v){return 0;}i32 io_error(i32 c,i32 a,i32 b){return 1;}"
+              "void note(i32 i,i32 v){i32 n=io_set(0,4096+i,v);}"
+              "i32 main(){"
+              # Forge a private E0400 note in the same bounded SPILLS buffer
+              # as the real checker. The second source byte selects R13 or R15.
+              "if(io_mode()==149 && io_read(0)==95){"
+              "note(0,4);note(1,82);note(2,49);note(3,io_read(1));note(4,10);"
+              "i32 end=2;while(io_read(end)>=0){end=end+1;}return io_error(400,2,end);}"
+              "if(io_mode()==85){")
     # A well-formed successful response can still redirect a use. For
     # the same-width q -> r proposal only, point the final use at p.
     program = "module test; i32 f(i32 p){i32 q=p;return q;}"
@@ -318,6 +326,19 @@ def specialized_types(exe, stream, folder, level, tools):
             assert c.request("textDocument/rename", **selection, newName="s") == dict(documentChanges=[
                 dict(textDocument=dict(uri=uri, version=100),
                      edits=[dict(range=span(program, "q", n), newText="s") for n in range(2)])])
+            # Never quote arbitrary document bytes or interpret a new rule
+            # number from an unrecognized worker.
+            for version, token in enumerate(('x."wrong"', 'x.0bad', 'x /* bad', 'x.y.z', 'x.' + 'a'*4097), 101):
+                c.change(uri, version, "_3" + token)
+                issue, = c.diagnostics(uri, version)
+                assert issue["code"] == "E0400" and issue["message"] == "Type or signature mismatch", issue
+            boundary = "id_" + "a"*4093
+            c.change(uri, 109, "_3x." + boundary)
+            issue, = c.diagnostics(uri, 109)
+            assert issue["message"] == f"Generic function '{boundary}' requires explicit type arguments", issue
+            c.change(uri, 110, "_5name")
+            issue, = c.diagnostics(uri, 110)
+            assert issue["message"] == "Compiler unavailable", issue
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -716,9 +737,24 @@ def compiler_edit(args, folder):
                 proc.kill()
 
 
-def diagnostic_details(launch, folder):
+def diagnostic_details(launch, folder, reference=False):
     """Use only checked source spans and reject stale diagnostic reasons."""
-    cases = [
+    shared = [
+        ("i32 f(){i32 n=2;return n();}", "E0400", "n()", "Expected a callable value"),
+        ("i32 f(){return g::<i32>();} i32 g(){return 1;}", "E0400", "g::<i32>()",
+         "Expected a named generic function"),
+        ("void f(){match(42){Some(x)=>{} None=>{}}}", "E0400", "42", "match requires Option or Result"),
+        ("#extern_c i32 main();", "E0400", "#extern_c i32 main();",
+         "C imports must be private root declarations other than main"),
+        ("void f(){fn(i32)->i32 g=step;} bool step(i32 x){return true;}", "E0400", "step",
+         "Incompatible callable representation, signature, contracts or effects"),
+        ("void f(){i32 n=1;g(&n);} void g(u32* p){}", "E0400", "&n", "Incompatible borrow argument"),
+        ("void f(){i32[2] n=[1,2];g(view(n,0,1));} void g(slice<u32> p){}", "E0400", "view(n,0,1)",
+         "Incompatible borrow argument"),
+        ("i32 f(){return generic(1);} T generic<T>(T x){return x;}", "E0400", "generic",
+         "Generic function 'generic' requires explicit type arguments"),
+    ]
+    cases = shared if reference else shared + [
         ("type A0=fn(i32)->i32;" + "".join(f"type A{i+1}=A{i}[1];" for i in range(256)),
          "E0400", "A255[1]", "Resolved type nesting limit exceeded"),
         ("i32 f(){}", "E0400", "i32 f(){}", "Missing return on a reachable path"),
@@ -747,6 +783,8 @@ def diagnostic_details(launch, folder):
                 issue, = c.diagnostics(uri, version)
                 assert issue["code"] == code and issue["range"] == span(text, token), issue
                 assert issue["message"] == message, issue
+                if reference:
+                    continue
                 doc = dict(uri=uri, version=version)
                 assert c.request("textDocument/diagnostic", textDocument=doc)["items"] == [issue]
                 assert c.request("textDocument/documentSymbol", textDocument=doc) == []
@@ -852,6 +890,16 @@ def project_session(exe, stream, folder, trace):
             assert issue["code"] == "E0400" and issue["range"] == span(mismatch, "true")
             assert issue["message"] == "Expected i32, got bool"
             assert symbols() == [] and pull() == [issue]
+            # Quoted names must come from the last identifier in a checked
+            # qualified use. Comments can include arbitrary JSON punctuation.
+            (moved / "pkg/util.c100").write_text("module pkg.util; pub T id_2<T>(T x){return x;}")
+            target = 'util /* "🌙.other" */ . // comment\r\n id_2'
+            generic = source.replace("util.value()", target + "(1)")
+            c.change(uri, 10, generic)
+            issue, = c.diagnostics(uri, 10)
+            assert issue["code"] == "E0400" and issue["range"] == span(generic, target), issue
+            assert issue["message"] == "Generic function 'id_2' requires explicit type arguments", issue
+            assert pull() == [issue]
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -863,7 +911,7 @@ def project_session(exe, stream, folder, trace):
         assert "unsaved.c100" not in actions and actions.count("execve(") == 1
         assert 'openat2(3, "pkg/util.c100"' in actions
         assert 'openat2(4, "std/math.c100"' in actions
-        assert actions.count('["c100-ir", "--editor-check"]') == 12
+        assert actions.count('["c100-ir", "--editor-check"]') == 14
         assert actions.count('["c100-ir", "--project-navigation"]') == 5
 
 
@@ -1571,6 +1619,7 @@ def main():
             reference = session([args.zero.resolve(), "lsp"], folder, False)
             outline = navigation_session([args.zero.resolve(), "lsp"], folder, False)
             inferred_locals([args.zero.resolve(), "lsp"], folder, False)
+            diagnostic_details([args.zero.resolve(), "lsp"], folder, reference=True)
         for level in (0, 2):
             _, exe = compile_module(folder, "editor", module, level, tools)
             launch = [exe, "--stdio", stream]
