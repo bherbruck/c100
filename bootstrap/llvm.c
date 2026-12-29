@@ -274,9 +274,19 @@ static void floating(Emitter *e, Ins x) {
     unsigned nan=++e->id, raw=++e->id, normalized=++e->id;
     uint64_t canonical=bits==32 ? UINT32_C(0x7fc00000) : UINT64_C(0x7ff8000000000000);
     line("  %%v%u = fcmp uno %s %%v%u, %%v%u\n",nan,type,z,z);
-    line("  %%v%u = bitcast %s %%v%u to i%u\n",raw,type,z,bits);
-    line("  %%v%u = select i1 %%v%u, i%u %" PRIu64 ", i%u %%v%u\n",
-         normalized,nan,bits,canonical,bits,raw);
+    if (e->map && !e->packed) {
+        /* Keep promoted recurrences in floating registers. The constant
+         * bitcast is the same quiet encoding. Ordered values keep all
+         * their bits and the branch weight never rules out NaNs. */
+        line("  %%v%u = select i1 %%v%u, %s bitcast (i%u %" PRIu64 " to %s), %s %%v%u, "
+             "!prof !{!\"branch_weights\", i32 1, i32 2000}\n",
+             raw,nan,type,bits,canonical,type,type,z);
+        line("  %%v%u = bitcast %s %%v%u to i%u\n",normalized,type,raw,bits);
+    } else {
+        line("  %%v%u = bitcast %s %%v%u to i%u\n",raw,type,z,bits);
+        line("  %%v%u = select i1 %%v%u, i%u %" PRIu64 ", i%u %%v%u\n",
+             normalized,nan,bits,canonical,bits,raw);
+    }
     if (bits==32) {
         unsigned word=++e->id;
         line("  %%v%u = zext i32 %%v%u to i64\n",word,normalized);
@@ -506,9 +516,22 @@ static bool direct_constant(const Function *f, unsigned after, unsigned first, u
     return after>first && f->code[after-1].op==K_CONST && f->code[after-1].imm==value;
 }
 
-static bool private_frame(Leaf *leaf, const Function *f, bool optimize) {
+/* A hosted loop keeps inputs and call windows in the original runtime
+ * allocation. Only scalar data cells with no escaping address can move to
+ * a private home. The closed program bounds the width of every call result,
+ * including indirect calls, which do not encode their result width in IR. */
+typedef struct {
+    unsigned map[LEAF_CELLS];
+    bool scalar_calls;
+} FloatFrame;
+
+static bool classify_frame(Leaf *leaf, const Function *f, bool optimize, FloatFrame *fp) {
     if (f->slots>LEAF_CELLS || f->count>LEAF_OPS || !f->slots) return false;
-    bool loop = false;
+    bool loop = false, numerical = false;
+    if (fp) {
+        if (f->result!=1 || f->input>f->slots) return false;
+        for (unsigned i=0; i<f->slots; ++i) fp->map[i]=i>=f->input;
+    }
     memset(leaf,0,sizeof *leaf);
     leaf->address=leaf->small;
     for (unsigned pc=0; pc<f->count; ++pc) {
@@ -517,12 +540,21 @@ static bool private_frame(Leaf *leaf, const Function *f, bool optimize) {
             if (x.dst<f->input || leaf->address[x.dst]) return false;
             leaf->address[x.dst] = x.a+1;
             leaf->defined[x.dst] = pc;
+            if (fp) fp->map[x.dst]=0; /* eliminated address token */
         } else if (x.op==K_BRANCH || x.op==K_JUMP) {
             if (x.imm<=pc) loop = true;
             leaf->leader[x.imm] = true;
             if (pc+1<f->count) leaf->leader[pc+1] = true;
-        } else if (x.op==K_CALL) leaf->recursive = true;
+        } else if (x.op==K_CALL) {
+            if (fp) {
+                if (!fp->scalar_calls || !x.imm || x.b>=f->slots || x.imm>f->slots-x.b)
+                    return false;
+                for (unsigned i=0; i<x.imm; ++i) fp->map[x.b+i]=0;
+                fp->map[x.dst]=0;
+            } else leaf->recursive = true;
+        } else if (x.op==K_FLOAT || x.op==K_FLOAT_CAST) numerical=true;
     }
+    if (fp && !numerical) return false;
     if (leaf->recursive) {
         Node *d = f->decl;
         if (!optimize || loop || f->slots>64 || f->count>128 || f->input!=2 || f->result!=1 ||
@@ -540,10 +572,11 @@ static bool private_frame(Leaf *leaf, const Function *f, bool optimize) {
         case K_ADDR: case K_JUMP: continue;
         case K_CONST: dst=1; break;
         case K_COPY:
-            if (leaf->recursive && x.imm!=1) return false;
+            if ((leaf->recursive || fp) && x.imm!=1) return false;
             dst=a=x.imm;
             break;
         case K_CALL:
+            if (fp) { a=dst=1; b=x.imm; break; }
             if (x.imm!=2 || !direct_constant(f,written[x.a],first,f->id) ||
                 !direct_constant(f,written[x.b],first,0)) return false;
             a=dst=1;
@@ -551,6 +584,7 @@ static bool private_frame(Leaf *leaf, const Function *f, bool optimize) {
             break;
         case K_LOAD: case K_STORE: {
             unsigned at = x.op==K_LOAD ? x.a : x.dst;
+            if (fp && (x.imm!=1 || !leaf->address[at])) return false;
             if (leaf->recursive && (x.op!=K_LOAD || !leaf->address[at] ||
                 leaf->address[at]==1 || x.imm!=1)) return false;
             if (leaf->address[at]) {
@@ -563,9 +597,18 @@ static bool private_frame(Leaf *leaf, const Function *f, bool optimize) {
             break;
         }
         case K_VIEW: case K_INDEX:
-            if (leaf->recursive) return false;
+            if (leaf->recursive || fp) return false;
             a=2;
             b=dst=x.op==K_VIEW ? 2 : 1;
+            break;
+        case K_FLOAT:
+            if (!fp || (((x.imm>>16)&65535)==FP_FUSED &&
+                        !data_cells(leaf,x.imm>>32,1,f->slots))) return false;
+            a=b=dst=1;
+            break;
+        case K_FLOAT_CAST:
+            if (!fp) return false;
+            a=dst=1;
             break;
         case K_OP: a=b=dst=1; break;
         case K_CAST: a=dst=1; break;
@@ -584,6 +627,17 @@ static bool private_frame(Leaf *leaf, const Function *f, bool optimize) {
         }
     }
     return true;
+}
+
+static bool private_frame(Leaf *leaf, const Function *f, bool optimize) {
+    return classify_frame(leaf,f,optimize,NULL);
+}
+
+static unsigned float_frame(Leaf *leaf, const Function *f, FloatFrame *fp) {
+    if (!classify_frame(leaf,f,false,fp)) return 0;
+    unsigned count=0;
+    for (unsigned i=0; i<f->slots; ++i) if (fp->map[i]) fp->map[i]=++count;
+    return count;
 }
 
 static bool private_leaf(Leaf *leaf, const Function *f) {
@@ -866,6 +920,11 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
     Promotion work={0};
     bool *reachable = core && optimize && !selected ? packed_program(p) : NULL;
     bool packed = reachable && prepare_promotion(&work,p,reachable);
+    bool hosted=optimize && !core && !host && !shared && !selected && !p->tasks;
+    FloatFrame fp={.scalar_calls=true};
+    if (hosted)
+        for (Function *f=p->first; f; f=f->next)
+            if (f->result>1) fp.scalar_calls=false;
     Emitter state = {.out=out,.core=core,.shared=shared,.patch=selected!=NULL,.packed=packed,.work=&work}, *e = &state;
     line("target triple = \"%s\"\n"
          "declare void @%s(ptr,ptr,i64,i1)\n"
@@ -888,8 +947,8 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
              "declare double @llvm.fma.f64(double,double,double)\n");
     if (packed) line("declare i32 @llvm.vector.reduce.add.v16i32(<16 x i32>)\n"
                      "declare hidden ptr @c100_reserve(ptr,i32,i64,i64)\n");
-    if (core) line("declare void @llvm.memset.inline.p0.i64(ptr, i8, i64, i1)\n"
-                   "declare i64 @c100_recursive_budget(ptr, i32)\n");
+    if (core || hosted) line("declare void @llvm.memset.inline.p0.i64(ptr, i8, i64, i1)\n");
+    if (core) line("declare i64 @c100_recursive_budget(ptr, i32)\n");
     if (p->tasks)
         line("declare i64 @rt_create(ptr,ptr,i32,ptr,i32,i32,i32,i64,i64)\n"
              "declare void @rt_cancel(ptr,i64)\ndeclare i64 @rt_cancelled(ptr)\ndeclare i64 @rt_now_ticks(ptr)\n"
@@ -951,7 +1010,8 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
         bool local = core && !e->async &&
             (optimize ? private_frame(&leaf,f,true) : private_leaf(&leaf,f));
         unsigned hot=packed && core && !local ? compact_frame(&leaf,f,&work) : 0;
-        e->map=hot ? work.map : NULL;
+        if (hosted) hot=float_frame(&leaf,f,&fp);
+        e->map=hot ? (hosted ? fp.map : work.map) : NULL;
         if (core) {
             bool loop=false,call=false;
             for (unsigned i=0; i<f->count; ++i) {
@@ -1021,7 +1081,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
                 line("  %%hot = alloca [%u x i64], align 8\n",hot);
                 line("  call void @llvm.memset.inline.p0.i64(ptr %%hot, i8 0, i64 %u, i1 false)\n",hot*8);
             }
-            Pointer dest=hot && work.map[0] ? (Pointer){"%hot"} : (Pointer){"%frame"};
+            Pointer dest=hot && e->map[0] ? (Pointer){"%hot"} : (Pointer){"%frame"};
             move_bytes(e,dest,(Pointer){"%args"},(uint64_t)f->input*8);
             line("  br label %%i0\n");
         }
@@ -1113,8 +1173,8 @@ void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core, const c
     module(p,out,host,shared,core,NULL,triple(target),false);
 }
 
-bool emit_core_optimized(Program *p, FILE *out, const char *target) {
-    return module(p,out,false,false,true,NULL,triple(target),true);
+bool emit_optimized(Program *p, FILE *out, bool core, const char *target) {
+    return module(p,out,false,false,core,NULL,triple(target),true);
 }
 
 void emit_selected(Program *p, FILE *out, const bool *selected) {

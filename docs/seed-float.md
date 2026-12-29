@@ -487,6 +487,32 @@ stored bits. This matters on a loop backedge where `x` could now hold a
 signaling input NaN. A read of `y` never packs that input as an
 arithmetic result.
 
+### Scalar loop storage in stage zero
+
+For an ordinary synchronous executable at O2 the stage-zero LLVM
+emitter can give private scalar cells distinct local storage. A
+candidate must contain a backedge and a floating-point operation or
+conversion, have one result cell and use at most 128 frame cells and
+512 checked instructions. The compiler still reserves the full
+zero-initialized runtime frame with the same depth and allocation
+checks. Each private cell also starts at zero. The original inputs
+and contiguous call arguments and results stay in the runtime frame.
+
+A local address can only feed a single-cell load or store in its
+defining basic block. These uses become direct copies. The compiler
+checks every operand for address escapes, including a fused operation's
+third input. An indirect memory access, slice operation, multi-cell
+copy or unsupported instruction prevents promotion. If any function
+in the program returns multiple cells, a candidate containing a call
+also keeps its original storage. This bounds the result area even for
+an indirect call. Shared libraries, live images, async programs and
+O0 keep the previous lowering.
+
+Eligible arithmetic uses the same floating-type NaN selection as
+ordinary direct loops. The unordered test and canonical quiet bits
+remain, including for fused operations. The [paired results](../bench/fp-cold.md)
+cover reductions with and without an integer conversion.
+
 ### Private direct calls in C exports
 
 Two independent checks can extend an internal edge across a helper.
