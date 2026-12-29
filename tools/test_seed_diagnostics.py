@@ -780,17 +780,19 @@ def inline_fields(cli, zero):
                 else:
                     assert report["ok"]
         # A one-word thin field still charges the full callback input.
-        for size in (1365, 1366):
+        # Keep the old 4,096-cell boundary as positive coverage as well.
+        for size in (1365, 1366, 2730, 2731):
             signature = f"struct R{{fn(S[{size}])->i32 f;}};"
             row = "struct S{u8 a;u8 b;bool c;};"
+            cells = size * 3
             for order in (signature + row, row + signature):
                 src.write_text("module slots;" + order)
                 assert json.loads(run(zero, "check", src, "--json"))["ok"]
-                report = json.loads(run(cli, "check", src, "--json", status=int(size > 1365)))
-                if size > 1365:
+                report = json.loads(run(cli, "check", src, "--json", status=int(cells > 8192)))
+                if cells > 8192:
                     d, = report["diagnostics"]
                     assert d["code"] == "E0200" and d["resource"] == "cells-per-array", d
-                    assert (d["requested"], d["limit"]) == (4098, 4096), d
+                    assert (d["requested"], d["limit"]) == (cells, 8192), d
                 else:
                     assert report["ok"]
 
