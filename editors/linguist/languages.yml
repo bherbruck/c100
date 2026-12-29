@@ -1,0 +1,7 @@
+C100:
+  type: programming
+  color: "#0E8179"
+  extensions:
+  - ".c100"
+  tm_scope: source.c100
+  ace_mode: text
