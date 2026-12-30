@@ -271,7 +271,17 @@ def check_ieee(issue, replay, interchange):
         assert f"pad {precision+1} {precision} 3 {precision+1}".encode() in linked_proof
         reject_rows(unit, "blend", linked_proof, b"prd ", 2)
         reject_rows(unit, "blend", linked_proof, b"pad ", 4)
-        assert replay(unit.replace(b"1.0", b"2.0", 1), linked_proof, "blend", 1).startswith(b"E0700")
+        # Widening x now produces a concrete counterexample before the
+        # verifier can inspect the supplied certificate.
+        wider = unit.replace(b"1.0", b"2.0", 1)
+        refuted = issue(wider, "blend", 1)
+        assert refuted.startswith(b"E0701")
+        assert replay(wider, linked_proof, "blend", 1) == refuted
+        # With a valid bound on the wider box the old evidence must still
+        # fail as stale, even though a fresh certificate checks both ways.
+        valid = wider.replace(b"rational(3,", b"rational(6,", 1)
+        assert interchange(valid, "blend") != linked_proof
+        assert replay(valid, linked_proof, "blend", 1).startswith(b"E0700")
     good = issue(product_src, "product")
     for old, new in ((b"return x * y;", b"return y * x;"),
                      (b"return x * y;", b"#check(true);return x * y;"),
