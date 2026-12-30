@@ -106,6 +106,7 @@ help_text() {
         'c100 run FILE --async NAME --trace [--seed N] [--steps N] [--input-hex HEX] [--root DIR] [--locked PIN]' \
         'c100 run --project DIR --async NAME --trace [--seed N] [--steps N] [--input-hex HEX] [--locked PINS]' \
         'c100 run FILE [--root DIR] [--locked PIN] [--threads | --serial] [--opt 0|2] [--print-result]' \
+        'c100 build FILE (--threads-record | --threads-replay) --async NAME [--root DIR] [--locked PIN] [--opt 0|2] -o FILE' \
         'build and run accept --threads --async NAME [--stdin] on files and projects' \
         'lock FILE and lock --project DIR --entry also accept --threads --async NAME' \
         'build and run also accept --async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]' \
@@ -402,6 +403,7 @@ directory_names() {
     printf '\000'
 }
 project= pins= entries= proof_task= proof_ms= manifest_route= lock_task= thread_task=
+original_actions=$actions task_slot=
 lock_writer=--lock-project project_lowering= core_receipt=
 trace_seed=0 trace_steps=10000
 task= inputmode=0 script= runtime_arg= grant= peer_slot= listen_slot= serve_slot= udp_slot= dns_slot= tls_peer_slot= tls_client= tls_listen_slot= tls_mutual= tls_named= tls_batch= tls_ca= tls_chain= tls_key=
@@ -422,8 +424,9 @@ while :; do
         36:0) lock_writer=--linux-loopback-lock; project_lowering=--linux-loopback-project-locked; continue ;;
         44:0) lock_writer=--linux-loopback-tls-lock; project_lowering=--linux-loopback-tls-project-locked; continue ;;
         236:0) strict_certificate=1; continue ;;
-        298:0) [ -z "$thread_task" ] || fail 'duplicate thread task'
-               thread_task=1; lock_writer=--threads-lock-project; continue ;;
+        298:0|324:0|325:0)
+               [ -z "$thread_task" ] || fail 'duplicate thread task'
+               thread_task=${field%%:*}; lock_writer=--threads-lock-project; continue ;;
         14:0|15:0|16:0) inputmode=${field%%:*}; continue ;;
     esac
     role=${field%%:*} slot=${field#*:}
@@ -496,7 +499,7 @@ while :; do
         68) lock_task=$selected ;;
         157) proof_task=$selected ;;
         306) proof_ms=$selected ;;
-        23) task=$selected ;;
+        23) task=$selected; task_slot=$slot ;;
         36) trace_seed=$selected ;;
         286) trace_steps=$selected ;;
         13) inputmode=$role; script=$selected ;;
@@ -517,6 +520,14 @@ done
 # A threaded task must keep the exact lock, snapshot and receipt actions
 # selected by the planner. A malformed reply cannot turn it into a raw run.
 if [ -n "$thread_task" ]; then
+    if [ "$thread_task" != 298 ]; then
+        [ "$outarg" != 0 ] && [ "$original_actions" = "$thread_task:0 23:$task_slot $actions" ] ||
+            fail 'invalid CPU trace selectors'
+        case "$1/$inputmode/$actions" in
+            'build/0/291 295 '[89]' 10 11') ;;
+            *) fail 'invalid CPU trace build plan' ;;
+        esac
+    fi
     case $inputmode/$native_cache/$lock_writer in
         0//--threads-lock-project|14//--threads-lock-project) ;;
         *) fail 'invalid thread task options' ;;
@@ -842,6 +853,8 @@ entry_source=${source-}
 entry_pin=$pin
 case "$project/$1/$actions" in
     '/lock/3 11') entry_begin=C; entry_end=L; entry_pin= ;;
+    '/build/291 295 '[89]' 10 11')
+        case $thread_task in 324|325) entry_begin=C; entry_end=G ;; esac ;;
     '61/build/'*' 11') entry_begin=B; entry_end=F ;;
     '61/prove/39 11'|'61/prove/39 11 41') entry_begin=B; entry_end=E ;;
     '/prove/39 11'|'/prove/39 11 41')
@@ -892,7 +905,11 @@ compile() {
         --threads-lock-project) set -- "$1" --async "${lock_task:-$task}" ;;
         --threads-project-locked)
             if [ -n "$thread_task" ] && [ -n "$task" ]; then
-                set -- "$1" --async "$task"
+                case $thread_task in
+                    324) set -- --threads-project-locked-record --async "$task" ;;
+                    325) set -- --threads-project-locked-replay --async "$task" ;;
+                    *) set -- "$1" --async "$task" ;;
+                esac
                 if [ "$inputmode" = 14 ]; then set -- "$@" --stdin; fi
             fi ;;
         --project|--project-locked|--project-print-result|--project-locked-print-result|\

@@ -995,12 +995,13 @@ i32 main(){
             assert not command([exe, *args], b"", 2)
 
         # Preserve the exact graph reader and task selection. Mode 17
-        # is only a lock writer and must reject runtime input grants.
+        # writes a lock. CPU logs reserve standard streams for the runtime.
         for flag, mode in (("--threads-project",15), ("--threads-project-locked",18),
-                           ("--threads-lock-project",17)):
+                           ("--threads-lock-project",17), ("--threads-project-locked-record",18),
+                           ("--threads-project-locked-replay",18)):
             for suffix in ([], ["--stdin"]):
                 args = [flag, "--async", "job", *suffix]
-                if mode == 17 and suffix:
+                if suffix and (mode == 17 or flag.endswith(("-record", "-replay"))):
                     denied(*args)
                 else:
                     assert command([exe, *args]) == bytes([mode, mode, 1])

@@ -563,6 +563,9 @@ def input_selectors(folder):
     for raw, expected in (
         ("lock --project root --entry --async job -o pins", "8 3 0 8 68:6 66 68 237"),
         ("lock --project root --entry --threads --async job -o pins", "9 3 0 9 298:0 68:7 66 68 237"),
+        ("build src --threads-record --async job -o out", "7 0 0 7 324:0 23:5 291 295 8 10 11"),
+        ("build src --root lib --async job --threads-replay --locked pin --opt 2 -o out",
+         "13 4 9 13 325:0 23:6 291 295 9 10 11"),
         ("run src --threads --async job --stdin", "6 0 0 0 298:0 23:5 14:0 291 295 8 10 12"),
         ("build --project app --threads --async job --locked pins -o out",
          "10 3 8 10 298:0 23:6 61 290 295 8 10 11"),
@@ -615,10 +618,20 @@ def input_selectors(folder):
     for fields in ("150:2 23:3 1", "23:0 1", "13: 1", "127:-1 1", "23:02 1",
                    "150:2:2 1", "44:2 1", "999:1 1", "23:2", "45:2 1", "36:0 1", "272:0 1",
                    "47 1 2 2", "5 8 10 12", "7 9 10 11", "291", "294 5 8 10 12", "298:0 1",
-                   "298:0 23:2 294 8 10 12", "298:0 23:2 295 8 10 12"):
+                   "298:0 23:2 294 8 10 12", "298:0 23:2 295 8 10 12",
+                   "324:0 23:2 295 8 10 11", "325:0 23:2 291 295 9 10 12",
+                   "324:0 325:0 23:2 291 295 9 10 11"):
         proc = subprocess.run([proxy / "c100", "check", "app"], cwd=proxy,
                               env={"PATH": "", "FIELDS": fields}, capture_output=True, timeout=5)
         assert proc.returncode == 2 and not proc.stdout and not (proxy / "invoked").exists(), (fields, proc)
+
+    (proxy / "c100-plan").write_text('#!/bin/sh\nprintf "7 0 0 7 %s " "$FIELDS"\n')
+    for fields in ("324:0 23:5 23:5", "325:0 23:5 14:0", "36:1 324:0 23:5", "325:0 23:5 68:5"):
+        proc = subprocess.run([proxy/"c100", "build", "app", "--threads-record", "--async", "run", "-o", "out"],
+                              cwd=proxy, env={"PATH": "", "FIELDS": fields+" 291 295 8 10 11"},
+                              capture_output=True, timeout=5)
+        assert proc.returncode == 2 and b"invalid CPU trace selectors" in proc.stderr, (fields, proc)
+        assert not proc.stdout and not (proxy/"invoked").exists() and not (proxy/"out").exists()
 
 
 def exercise_tasks(folder):
@@ -7370,8 +7383,50 @@ async i32 read_one() {
                 calls = trace.read_text()
                 assert calls.count("CLONE_THREAD")==2 and "fork(" not in calls, calls
 
-        out.write_bytes(b"previous")
+        # Build against the same graph by explicit pin and by private
+        # snapshot. Replaying a recorded cancellation must re-run the
+        # source's sentinel check without launching any helper threads.
+        capture = ["--threads-record", "--async", "run"]
+        replay = ["--threads-replay", "--async", "run"]
+        call("build", *pinned, *capture, "-o", out)
+        raw = subprocess.run([out], capture_output=True, timeout=15)
+        assert raw.returncode == 42 and not raw.stderr and raw.stdout[48:56] == b"C10JOBS1", raw
+        call("build", *file, *replay, "--opt", "2", "-o", out)
+        cmd = [out]
+        if shutil.which("strace"):
+            cmd = ["strace", "-f", "-qq", "-e", "trace=clone,clone3,fork,vfork,poll,futex", "-o", trace, out]
+        result = subprocess.run(cmd, input=raw.stdout, capture_output=True, timeout=15)
+        assert (result.returncode, result.stdout, result.stderr) == (42,b"",b""), result
+        if len(cmd)>1:
+            assert not trace.read_bytes(), trace.read_text()
+
+        def reject_trace(data):
+            proc = subprocess.run([out], input=data, capture_output=True, timeout=15)
+            assert (proc.returncode,proc.stdout,proc.stderr)==(101,b"",b"T0012 at [0,0)\n"), proc
+
+        reject_trace(raw.stdout[:-1])
         prior = lib.read_bytes()
+        lib.write_bytes(prior + b" // changed")
+        previous = out.read_bytes()
+        assert b"E0304" in call("build", *pinned, *replay, "-o", out, status=1, C100_LLC="/missing")
+        assert out.read_bytes() == previous
+        call("build", *file, *replay, "-o", out)
+        reject_trace(raw.stdout)
+        lib.write_bytes(prior)
+        out.write_bytes(b"previous")
+        for mode in (capture, replay):
+            for bad in (["--cache",root/"cache"], ["--serial"], ["--threads"], ["--stdin"],
+                        ["--print-result"], ["--input-hex","41"], ["--trace"], ["--input-file"],
+                        ["--threads-record"], ["--threads-replay"], ["--require-cert","run","cert"]):
+                call("build", *file, *mode, *bad, "-o", out, status=2)
+            call("build", *file, mode[0], "-o", out, status=2)
+            call("build", *project, *mode, "-o", out, status=2)
+            call("lock", *file, *mode, "-o", out, status=2)
+            call("run", *file, *mode, status=2)
+            plain = root/"plain.c100"
+            plain.write_text("module plain; async i32 run(){return 1;}")
+            assert b"E0600" in call("build", plain, *mode, "-o", out, status=1)
+        assert out.read_bytes() == b"previous"
         for target in (locked, pinned):
             assert b"E0600" in call("run", *target, "--async", "run", status=1)
             for bad in (["--cache",root/"cache"], ["--serial"], ["--print-result"],
@@ -7402,6 +7457,14 @@ async i32 read_one() {
                      REAL_LD=shutil.which(os.environ.get("C100_LD","ld")))
                 assert path.read_bytes() == original+b" " and out.read_bytes() == b"previous"
                 path.write_bytes(original)
+        for mode, path in ((capture, lib), (replay, pin), (replay, entry), (capture, out), (replay, root/"new")):
+            original = path.read_bytes() if path.exists() else b""
+            call("build", *pinned, *mode, "-o", path if not original else out, status=2,
+                 C100_LD=ld, MUTATE=path, REAL_LD=shutil.which(os.environ.get("C100_LD","ld")))
+            assert path.read_bytes() == original+b" "
+            if original:
+                path.write_bytes(original)
+            assert out.read_bytes() == b"previous"
         assert not (root/"cache").exists() and not list(root.glob(".c100.*"))
     print("Async CPU joins held imports, lock receipts and publication through final review")
 

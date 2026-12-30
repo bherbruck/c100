@@ -1168,6 +1168,20 @@ result is the process exit status. Other input grants, `--print-result`,
 `--serial`, `--trace`, test modes, proof gates and `--cache` are excluded.
 No synchronous cache entry can satisfy a threaded task request.
 
+For [offline replay](seed-async.md#replay-a-suspended-pair-offline),
+replace `--threads` with `--threads-record` or `--threads-replay` on
+`build FILE --async NAME`. Record to stdout and replay from stdin by
+running the binaries. These profiles take no application input. They
+exclude `--project`, `run` and the other combinations above. The launcher
+uses `--threads-project-locked-record` or `--threads-project-locked-replay`
+with the same three descriptors and the same final task check.
+
+The file trace builds also hold the destination directory open and
+compare input, tool and destination metadata before rename. An existing
+destination must have a single link. A new destination uses a no-replace
+move. Keep files stable through publication. A replacement after the
+final check can race the rename of an existing output.
+
 ### Reproduce a native map on one worker
 
 Select `--serial` instead of `--threads` on a synchronous `run`, `build` or

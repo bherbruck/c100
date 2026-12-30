@@ -28,6 +28,8 @@ const i32 OUTPUT = 7;
 const i32 OPT = 8;
 const i32 PRINT = 9;
 const i32 THREAD_FLAG = 298;
+const i32 THREAD_RECORD = 324;
+const i32 THREAD_REPLAY = 325;
 const i32 SERIAL_FLAG = 299;
 const i32 ALLOW_POOL = 310;
 const i32 ALLOW_THREADS = 311;
@@ -373,6 +375,11 @@ i32 actionKeyword(i32 start,i32 end,i32 a,i32 b,i32 c,i32 size) {
     if (size==8 && a==45045115 && b==101114105 && c==97108000) { return SERIAL_FLAG; }
     // --threads
     if (size==9 && a==45045116 && b==104114101 && c==97100115) { return THREAD_FLAG; }
+    // --threads-record / --threads-replay
+    if (size==16 && a==45045116 && b==104114101 && c==97100115 && triple(start+9,end)==45114101) {
+        if (triple(start+12,end)==99111114 && io_read(start+15)==100) { return THREAD_RECORD; }
+        if (triple(start+12,end)==112108097 && io_read(start+15)==121) { return THREAD_REPLAY; }
+    }
     // --print-result
     if (size == 14 && a == 45045112 && b == 114105110 && c == 116045114 && triple(start+9,end) == 101115117 && triple(start+12,end) == 108116000) { return PRINT; }
     return 0;
@@ -8306,6 +8313,7 @@ i32 filePlan(i32 command, i32 end) {
     i32 nativeCache=0;
     bool native = command == BUILD || command == RUN;
     i32 workers=0;
+    i32 timeline=0;
     bool publish = command == BUILD || command == LOCK;
     i32 root = 0;
     i32 pin = 0;
@@ -8339,6 +8347,11 @@ i32 filePlan(i32 command, i32 end) {
         if (end < 0) { return 2; }
         index = index+1;
         i32 key = keyword(start,end);
+        if (command==BUILD && workers==0 && (key==THREAD_RECORD || key==THREAD_REPLAY)) {
+            workers=THREAD_FLAG;
+            timeline=key;
+            continue;
+        }
         if ((key==THREAD_FLAG || key==SERIAL_FLAG) && (native || command==LOCK) && workers==0) { workers=key; continue; }
         if ((key == LOOPBACK || key == LOOPBACK_TLS) && !local && (native || command == LOCK)) {
             local = true;
@@ -8471,6 +8484,7 @@ i32 filePlan(i32 command, i32 end) {
                  object!=0 || adapter!=0 || exports!=0)) { return 2; }
     if (!api && (exports!=0 || (command==C_HEADER && guards!=0))) { return 2; }
     if (guards > 0 && (task != 0 || local || (reportCheck && !distinctRequirements(guards)))) { return 2; }
+    if (timeline!=0 && (task==0 || input!=0)) { return 2; }
     if (command==LOCK && task!=0 && workers==0) { return 2; }
     if (!taskWorkers(command,workers,task,input,trace,print,guards)) { return 2; }
     if (workers!=0 && (api || importProfile || adapter!=0 || object!=0 || core || local)) { return 2; }
@@ -8487,7 +8501,10 @@ i32 filePlan(i32 command, i32 end) {
     // Even an unpinned file task gets a private lock, translation of
     // that exact graph, and a final review before execution or rename.
     bool threadTask=workers==THREAD_FLAG && task!=0;
-    if (threadTask) { planSelector(THREAD_FLAG,0); }
+    if (threadTask) {
+        if (timeline!=0) { planSelector(timeline,0); }
+        else { planSelector(THREAD_FLAG,0); }
+    }
     launchArguments(task,input,argument,credentials,tlsEndpoint);
     if (trace) { return tracePlan(false,seed,steps); }
     if (command==CHECK && importProfile) { planSelector(FOREIGN_LOCK,0); }
@@ -9621,14 +9638,14 @@ i32 fileLockReceipt(i32 p) {
 }
 
 // NUL Z B (project) or C (file) returns a checked stamp.
-// F (project build), E (project certificate) and D (file certificate)
-// take saved NUL current. Issuers append the replay and product bytes.
+// F (project build), G (file build), E (project certificate) and
+// D (file certificate) take saved NUL current. Issuers append the replay and product bytes.
 // L (file lock) takes saved NUL candidate-stamp check candidate-stamp
 // current. Reject changes before deciding how to publish the lock.
 // N requires a no-clobber move. R replaces an unchanged regular file.
 i32 entryPublication() {
     i32 op=io_read(2);
-    bool file=op==67 || op==68 || op==76;
+    bool file=op==67 || op==68 || op==71 || op==76;
     if (op==66 || op==67) {
         if (entrySnapshot(3,file,0)<0) { return 2; }
         return io_finish();
@@ -9643,7 +9660,7 @@ i32 entryPublication() {
     if (current<0) { return 2; }
     i32 end=entrySnapshot(current,file,3);
     if (end<0) { return 2; }
-    if (op==70 || op==76) {
+    if (op==70 || op==71 || op==76) {
         if (io_read(end)!= -1) { return 2; }
     } else {
         if ((op!=68 && op!=69) || !issuedBytes(end)) { return 2; }

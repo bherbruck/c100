@@ -348,18 +348,17 @@ thread failures or expose a command-line trace format.
 
 #### Replay a suspended pair offline
 
-The installed Linux x86-64 compiler can record and replay a single
-module with virtual timers and `await parallel`. These experimental raw
-IR profiles accept exactly `--threads-record --async NAME` or
-`--threads-replay --async NAME`. Build both variants from the same
-source and compiler.
+Use the installed Linux x86-64 compiler to record and replay an async
+file entry with virtual timers and `await parallel`. Both builds must
+use the same compiler, entry and source graph. An imported module can
+contain the jobs. Use `--root DIR` for a separate import root.
 
 ```sh
 mkdir -p build
+src=tests/parallel/cpu_await.c100
+c100 lock "$src" --threads --async run -o build/pair.lock
 for mode in record replay; do
-    bin/c100-ir "--threads-$mode" --async run < tests/parallel/cpu_await.c100 > "build/$mode.ll"
-    llc -filetype=obj -O=2 -o "build/$mode.o" "build/$mode.ll"
-    ld -static --build-id=none -e _start "build/$mode.o" -o "build/$mode"
+    c100 build "$src" "--threads-$mode" --async run --locked build/pair.lock -o "build/$mode"
 done
 build/record > build/pair.events
 echo $?
@@ -375,6 +374,14 @@ startup waits and two completion waits per pair on the same checked
 FIFO scheduler. It runs the generated checked worker bodies serially
 and takes the same conditional publication branch. No worker, futex,
 descriptor poll or application input grant is needed for replay.
+
+The build uses a [private graph snapshot](direct-dist.md#run-a-suspending-cpu-pair)
+even when you omit `--locked`. A stale dependency pin fails with E0304.
+After a source change, rebuilding the replay binary with a fresh pin
+still rejects old recordings if the graph revision changed (T0012).
+The raw `c100-ir --threads-record --async NAME` and
+`--threads-replay --async NAME` forms remain available for a single
+module on standard input.
 
 The scheduler assigns monotonically increasing task IDs at construction.
 In these profiles only, the upper 32 bits of the cancellation cell store
@@ -414,7 +421,7 @@ producer exit status with the file.
 
 Ordinary maps and synchronous blocks are excluded because they change
 pool growth and introduce unrecorded completion paths. The application's
-byte source is empty. External I/O, captured worker failures, projects,
+byte source is empty. External I/O, captured worker failures, `--project`,
 live generations and real deadlines remain outside these profiles.
 The high-level `c100 run --trace` still uses its existing scripted VM
 protocol. [Worker tests](../tools/test_worker_limits.py) exercise the
