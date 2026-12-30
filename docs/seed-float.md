@@ -484,6 +484,15 @@ and loop backedges. A copied or reconstructed input NaN therefore
 keeps its own payload. No runtime tag travels with a value or crosses
 the ABI. See the [initial measurements](../bench/mesh-locals.md).
 
+Synchronous direct C-import programs can use this rule for locals
+initialized from a numeric literal. All later writes must be inside
+loops. A call argument counts as an observation, so imported code sees
+the canonical bits for an arithmetic NaN. The integer test also works
+if an intervening call changed the floating-point controls. Calls retain
+their normal control barriers. The rule applies to standalone files
+and to unlocked and locked projects. See the [strict reduction
+measurements](../bench/fp-reductions.md).
+
 Direct C exports can also look through `abs` on an internal edge.
 Clearing the sign preserves the NaN class. If the result goes straight
 to arithmetic or comparison, only that class matters for a NaN.

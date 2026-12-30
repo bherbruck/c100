@@ -139,6 +139,17 @@ i32 packed(i32 rounds){
     return 7;
 }
 
+i32 delayed(i32 rounds){
+    f64 x=1.0;
+    while(rounds>0){
+        x=x*f64_from_bits(18442240474082181121);
+        rounds=rounds-1;
+    }
+    i32 ignored=change(1);
+    #check(f64_bits(x)==9221120237041090560);
+    return 7;
+}
+
 i32 main(){
     i32 n=scenario();
     if(n<=3){return branch(n);}
@@ -152,6 +163,7 @@ i32 main(){
     if(n<=16){return after_probe(n==16);}
     if(n==17){f64 x=cast<f64>(nested(1));return 7;}
     if(n==19){return packed(n);}
+    if(n==20){return delayed(n);}
     f32 y=cast<f32>(2147483647+nested(1));
     return 7;
 }
@@ -314,6 +326,7 @@ SITES = (
     "cast<f64>(nested(1))", # the operand itself changes the environment
     "2147483647+nested(1)", # operand overflow wins over the cast guard
     None,          # signaling NaNs, smallest subnormal and negative zero
+    None,          # integer observation after the foreign mode change
 )
 
 
@@ -346,6 +359,102 @@ def check(argv, status=0, error=b"", env=None):
     p = subprocess.run(argv, capture_output=True, timeout=90, env=env)
     assert (p.returncode, p.stdout, p.stderr) == (status, b"", error), (
         argv, env, status, error, p.returncode, p.stdout[:250], p.stderr[:500])
+
+
+# Keep the only read of the reduction at the imported ABI. The C
+# adapter receives a canonical NaN. An opaque later write can instead
+# carry a signaling payload around a backedge without doing arithmetic.
+def reduction_case(width):
+    ty = f"f{width}"
+    bits = f"u{width}"
+    canonical = 0x7fc00000 if width == 32 else 0x7ff8000000000000
+    signaling = 0xff800011 if width == 32 else 0xfff0000000000011
+    negative = 1 << (width-1)
+    return f"""
+#extern_c {bits} inspect{width}({ty} x);
+{bits} reduction{width}(i32 n,{bits} payload){{
+    {ty} x=1.0;
+    while(n>0){{
+        x=x*{ty}_from_bits(payload);
+        n=n-1;
+    }}
+    return inspect{width}(x);
+}}
+{bits} back{width}(i32 n){{
+    {ty} x=1.0;
+    {bits} last=0;
+    while(n>0){{
+        last=inspect{width}(x);
+        if(n==2){{x={ty}_from_bits({signaling});}}
+        else {{x=x*{ty}_from_bits({signaling});}}
+        n=n-1;
+    }}
+    return last;
+}}
+{bits} twice{width}(i32 n){{
+    {ty} x=1.0;
+    while(n>0){{x=x*{ty}_from_bits({signaling});n=n-1;}}
+    #check(inspect{width}(x)=={canonical});
+    return {ty}_bits(x);
+}}
+{bits} borrow{width}(i32 n){{
+    {ty} x=0.0;
+    while(n>0){{x=x/0.0;n=n-1;}}
+    auto p=&x;
+    return {ty}_bits(*p);
+}}
+{bits} capture{width}(i32 n){{
+    {ty} x=0.0;
+    while(n>0){{x=x/0.0;n=n-1;}}
+    auto fnc=fn[&x]()->{bits}{{return {ty}_bits(x);}};
+    return fnc();
+}}
+i32 verify{width}(i32 n){{
+    #check(reduction{width}(n,{signaling})=={canonical});
+    #check(reduction{width}(n,{canonical+17})=={canonical});
+    #check(reduction{width}(1,{negative})=={negative});
+    #check(reduction{width}(1,1)==1);
+    #check(back{width}(n)=={signaling});
+    #check(twice{width}(n)=={canonical});
+    #check(borrow{width}(n)=={canonical});
+    #check(capture{width}(n)=={canonical});
+    return 7;
+}}
+"""
+
+
+def reduction_boundary(folder, driver, level, standalone):
+    source = folder / "reduce.c100"
+    executable = folder / "reduce"
+    adapter = folder / "reduce.c"
+    source.write_text("module reduction; #extern_c i32 scenario();\n" +
+                      reduction_case(32) + reduction_case(64) + """
+i32 main(){
+    i32 n=scenario();
+    #check(verify32(n)==7);
+    return verify64(n);
+}
+""")
+    adapter.write_text("""#include <string.h>
+int32_t c100_import_scenario(void){return 3;}
+uint32_t c100_import_inspect32(float x){uint32_t n;memcpy(&n,&x,sizeof(n));return n;}
+uint64_t c100_import_inspect64(double x){uint64_t n;memcpy(&n,&x,sizeof(n));return n;}
+""")
+    if standalone and level == "0":
+        project, pins = folder / "project", folder / "pins"
+        project.mkdir()
+        (project / "main.c100").write_bytes(source.read_bytes())
+        graph = ["--project", project]
+        check([driver, "lock", *graph, "--entry", "--c-imports", "-o", pins])
+        for args in ([source], graph, [*graph, "--locked", pins]):
+            ir = subprocess.check_output([driver, "emit-llvm", *args, "--c-imports"])
+            # One observation can move packing to the ABI boundary. The
+            # backedge, second read, borrow and capture restore eager stores.
+            marks = [line[-1:] for line in ir.splitlines()
+                     if line.startswith(b"%delay") and b" = or i1 false" in line]
+            assert marks == [b"1", b"0", b"0", b"0", b"0"] * 2, marks
+    check([driver, "build", source, "--opt", level, "--c-imports", adapter, "-o", executable])
+    check([executable], 7)
 
 
 def verify(folder, driver, level):
@@ -401,3 +510,4 @@ if __name__ == "__main__":
                 if opt == "0":
                     loop_ir(Path(tmp), compiler.resolve(strict=True), compiler == args.installed)
                 verify(Path(tmp), compiler.resolve(strict=True), opt)
+                reduction_boundary(Path(tmp), compiler.resolve(strict=True), opt, compiler == args.installed)
