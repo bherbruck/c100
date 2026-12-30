@@ -2,7 +2,9 @@
 
 The Linux x86-64 stream compiler accepts `--linux-loopback-tls` as a
 separate explicit provider grant. Choose a loopback pair, an
-[outbound client](#outbound-tls-client), a [mutual TLS client](#mutual-tls-client),
+[outbound client](#outbound-tls-client) with optional
+[offline revocation checks](#offline-revocation-checks),
+a [mutual TLS client](#mutual-tls-client),
 a [single listener](#inbound-tls-listener),
 a [mutual TLS listener](#mutual-tls-listener) with an optional
 [client name](#named-client-authorization), a [bounded listener](#bounded-tls-listener)
@@ -231,6 +233,50 @@ mkdir -p build/client-project
 cp build/client.c100 build/client-project/main.c100
 bin/c100 run --project build/client-project --linux-loopback-tls --tls-peer "$CA" other.test "$peer"
 ```
+
+## Offline revocation checks
+
+To require certificate revocation lists (CRLs), replace both uses of
+`linux_dial` in the [client example](#outbound-tls-client) with
+`linux_dial_crl`. Declare `#extern_c i64 linux_dial_crl(i64 until,i64 timer);`.
+The executable requires a separate `--tls-peer-crl BUNDLE HOST PIN`
+grant. It rejects `--tls-peer` even if its trust file contains CRLs.
+The original client grant does not enable revocation checks.
+
+Supply a local PEM file containing only the intended trusted CA
+certificates and current signed CRLs for all issuers in the chain.
+For a server signed by an intermediate, include the trusted root,
+the root's CRL and the intermediate's CRL. The server supplies its
+intermediate certificate. Example commands for the modified client
+and a controlled server on loopback follow.
+
+```sh
+cat root.pem root.crl.pem intermediate.crl.pem > build/trust.pem
+bin/c100 run build/client.c100 --linux-loopback-tls --tls-peer-crl build/trust.pem other.test "4:7f000002:${PORT:?set test port}"
+bin/c100 run --project build/client-project --linux-loopback-tls --tls-peer-crl build/trust.pem other.test "4:7f000002:${PORT:?set test port}"
+```
+
+Use the modified source in both locations and rebuild any locks.
+The same hostname, SNI, DNS SAN, numeric address and port checks
+apply. The first dial consumes the grant. Keep the existing absolute
+deadline, cancellation timer and `net.with_peer` cleanup.
+
+OpenSSL 3 reads the explicit trust bundle during setup. A load or
+configuration failure exits with status 2 before dialing. A readable
+trust file can lack a CRL for the server's chain. The provider decides
+coverage during the handshake, after receiving that chain. Missing,
+expired, future-dated or incorrectly signed required CRLs and revoked
+certificates fail the handshake with `-71`. The handle cannot transfer
+application data after failure. There is no unverified retry.
+
+Give the launcher a small, trusted, current bundle and a reliable system
+clock. Keep the files stable at startup. Refresh the bundle out of band
+and restart the program to use it. The graph lock covers program source
+only. The provider may accept an older signed list that is still valid.
+C100 keeps no history of CRL numbers. File parsing and cryptographic
+verification are synchronous provider calls outside the cooperative
+wait mechanism. This profile performs no network retrieval or OCSP.
+The separate mutual TLS and listener grants do not enable CRL checks.
 
 ## Mutual TLS client
 
@@ -548,11 +594,11 @@ The program never receives the provider pointer, descriptor, paths or key
 material. The client sends SNI and verifies the chain against the supplied
 CA file and the authorized hostname (`localhost` for the loopback pair). Wildcards and Common Name fallback are
 disabled. `linux_mtls`, `linux_mtls_name` and `linux_mtls_next` require
-client certificates. This profile
-does not offer application-selected hosts, certificate
-revocation services, ALPN, session tickets or earlier protocol versions.
+client certificates. Only `linux_dial_crl` requires offline revocation
+checks. Application-selected hosts, online revocation services, ALPN,
+session tickets and earlier protocol versions are unavailable.
 
-After `linux_dial`, `linux_mtls_dial`, `linux_admit`, `linux_mtls`,
+After `linux_dial`, `linux_dial_crl`, `linux_mtls_dial`, `linux_admit`, `linux_mtls`,
 `linux_mtls_name`, `linux_tls_next` or `linux_mtls_next`, or after
 loopback write readiness and `linux_connected`,
 drive the following operations on each stream. Try buffered operations before waiting on a socket.
@@ -677,6 +723,7 @@ programs omit them.
 | `configureTls` | `@grant73` | Require TLS 1.3 for both roles, peer verification for the client, a matching PEM identity for the server and disabled session tickets. |
 | `tlsPeerName` | `@clien183` | Check the numeric grant result, DNS identity and explicit CA argument. |
 | `tlsPeerTrust` | `@clien184` | Require a single client context with TLS 1.3 and explicit trust. |
+| `tlsPeerRevocation` | `@revok208` | Require peer verification and enable and read back both CRL flags on the fresh client context. |
 | `tlsDialCredentials` | `@creds202` | Require explicit paths, a verifying client context and a matching client chain and key. |
 | `tlsListenerGrant` | `@servr195` | Require the numeric listener grant and two explicit credential paths. |
 | `tlsListenerContext` | `@servr196` | Require one TLS 1.3 server context with matching chain and private key. Disable tickets and caching. |
@@ -700,6 +747,12 @@ argument for the arity check. The grant callback checks that argument
 and the pin separately. `SSL_CTX_get_verify_mode` reports the configured
 mode. A null borrowed pointer from `SSL_get0_peer_certificate` overrides
 even a successful `SSL_get_verify_result` before application I/O.
+
+For `--tls-peer-crl`, C100 requires `SSL_VERIFY_PEER` before enabling
+`X509_V_FLAG_CRL_CHECK` and `X509_V_FLAG_CRL_CHECK_ALL` on the borrowed
+verification parameters. It rejects missing flags and either
+`X509_V_FLAG_NO_CHECK_TIME` or `X509_V_FLAG_USE_CHECK_TIME`.
+OpenSSL performs signature, time and revocation checks.
 
 For `--mtls-name`, `tlsPeerName` also checks the name syntax. The adapter
 borrows the existing verification parameters with `SSL_CTX_get0_param`.
@@ -800,6 +853,11 @@ The suite compiles the outbound example above and connects only to
 controlled listeners on 127.0.0.2 and ::1. It checks SNI, authentication,
 shutdown, cancellation and timeout. It rejects a wildcard SAN, TLS 1.2,
 invalid grants and attempts to exchange bytes before verification.
+The CRL cases accept direct and intermediate chains with current lists.
+They reject revoked leaves and intermediates, missing issuer coverage,
+invalid dates, a damaged signature and a list from the wrong CA.
+A trace checks that failure to enable the required verification
+settings opens no socket.
 Independent C100 clients and listeners exchange data over both loopback
 families with separate trust roots. Negative cases change the trusted
 issuer, server name and client certificate purpose. A controlled server

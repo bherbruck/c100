@@ -71,6 +71,9 @@ endpoint. The dial callback acquires the socket. To serve a
 on one pinned endpoint, use `serve_peers` with a `Service` containing
 `linux_next` and `linux_stop`. The library owns peer cleanup and
 listener retirement for the duration of the loop.
+For [offline server revocation checks](../docs/seed-tls.md#offline-revocation-checks),
+use `linux_dial_crl` in `net.with_peer` with `--tls-peer-crl` and
+a local PEM bundle of trusted CA certificates and signed CRLs.
 To connect with a [client certificate](../docs/seed-tls.md#mutual-tls-client),
 use `linux_mtls_dial` in `net.with_peer` and grant a client chain and key
 for one verified numeric peer with `--mtls-peer`.

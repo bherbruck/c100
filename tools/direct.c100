@@ -79,6 +79,7 @@ const i32 REPORT_CHECK = 164;
 const i32 LOOPBACK_TLS = 31;
 const i32 TLS_FILES = 32;
 const i32 TLS_PEER = 313;
+const i32 TLS_PEER_CRL = 326;
 const i32 TLS_LISTEN = 317;
 const i32 TLS_SERVE = 319;
 const i32 TLS_MUTUAL = 320;
@@ -291,6 +292,9 @@ i32 tlsKeyword(i32 start,i32 end,i32 a,i32 b,i32 c,i32 size) {
     // --mtls-peer
     if (size==11 && a==45045109 && b==116108115 && c==45112101 &&
         triple(start+9,end)==101114000) { return TLS_CLIENT; }
+    // --tls-peer-crl
+    if (size==14 && a==45045116 && b==108115045 && c==112101101 &&
+        triple(start+9,end)==114045099 && triple(start+12,end)==114108000) { return TLS_PEER_CRL; }
     // --tls-peer
     if (size==10 && a==45045116 && b==108115045 && c==112101101 && io_read(start+9)==114) { return TLS_PEER; }
     // --tls
@@ -3926,7 +3930,7 @@ i32 tlsEnd(i32 end,i32 endpoint) {
         if ((endpoint==TLS_MUTUAL || named) && io_read(start)==45) { return -1; }
         if ((endpoint==TLS_LISTEN || endpoint==TLS_SERVE) && ((i<2 && io_read(start)==45) ||
                                      (i==2 && !peerPin(start,end)))) { return -1; }
-        if ((endpoint==TLS_PEER || endpoint==TLS_CLIENT) && ((i==0 && io_read(start)==45) || (i==1 && !tlsHost(start,end)) ||
+        if ((endpoint==TLS_PEER || endpoint==TLS_PEER_CRL || endpoint==TLS_CLIENT) && ((i==0 && io_read(start)==45) || (i==1 && !tlsHost(start,end)) ||
                        (i==2 && !peerPin(start,end)))) { return -1; }
         i=i+1;
     }
@@ -3958,7 +3962,7 @@ i32 tlsEnd(i32 end,i32 endpoint) {
 }
 
 bool tlsGrant(i32 key) {
-    return key==TLS_FILES || key==TLS_PEER || key==TLS_LISTEN ||
+    return key==TLS_FILES || key==TLS_PEER || key==TLS_PEER_CRL || key==TLS_LISTEN ||
            key==TLS_SERVE || key==TLS_MUTUAL || key==TLS_CLIENT || key==TLS_NAMED || key==TLS_NAMED_SERVICE;
 }
 

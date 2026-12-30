@@ -1132,6 +1132,10 @@ The [outbound TLS client](seed-tls.md#outbound-tls-client) also uses
 `//+dest` and adds `//+vnam` for `tlsPeerName` (`@clien183`) and
 `tlsPeerTrust` (`@clien184`). They check the identity and require
 TLS 1.3 and explicit trust before the application runs.
+The [offline CRL client](seed-tls.md#offline-revocation-checks) adds
+`//+crls` for `tlsPeerRevocation` (`@revok208`). Before dialing it
+requires peer verification, CRL checks at every chain depth and
+provider time checks.
 The [mutual TLS client](seed-tls.md#mutual-tls-client) adds `//+mtld`
 for `tlsDialCredentials` (`@creds202`). It checks explicit paths and
 requires client verification mode before loading and matching a client
