@@ -76,6 +76,14 @@ rollback tests even if the command planner tests fail, then checks the
 archive again on success. The `installed-native` check requires all three
 jobs to succeed and all three tar archives to have the same SHA-256 digest.
 
+Open a [validation run](https://github.com/bherbruck/c100/actions/workflows/ci.yml)
+to see **Installed compiler parity** in the job summary. Each comparison
+shows its step outcome and corpus digest alongside the archive digest.
+The execution tables count matched results and matched traps separately.
+Adapter requirements and excluded loops appear below each table. The
+counts cover only the selected entry points. Consult the step log for
+differences, a failed baseline check or an interrupted comparison.
+
 With a freshly built bootstrap, unpacked standalone compiler, matching
 LLVM `opt` and `llc`, and GNU `ld` on PATH, run
 

@@ -20,7 +20,15 @@ jobs:
           clang --version
           python3 --version
           nm --version
+      - name: Install LLVM for standalone replay of hosted scheduler traces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-18
+          /usr/lib/llvm-18/bin/llc --version
       - name: Check, bootstrap and package
+        env:
+          C100_LLC: /usr/lib/llvm-18/bin/llc
+          C100_LD: /usr/bin/ld
         run: make ci-compiler
       - name: Exercise optional OpenSSL 3 transport on loopback
         run: |
@@ -563,13 +571,40 @@ jobs:
           done
           cmp build/layout build/reference/layout
       - name: Compare isolated sources and generated cases
+        id: isolated
         run: |
           direct=build/c100-ir-linux-x86_64/bin/c100-ir
           python3 tools/test_seed_parity.py --stream "$direct" --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100 --require-parity --compare-vm --compare-native --verify-llvm "$C100_OPT" --baseline docs/check-parity.json --report build/check-parity.json
       - name: Compare imported graphs even if isolated cases failed
+        id: imported
         if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
         run: |
           python3 tools/test_seed_parity.py --imports --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100 --require-parity --compare-vm --compare-native --verify-llvm "$C100_OPT" --baseline docs/import-parity.json --report build/import-parity.json
+
+      - name: Summarize installed compiler comparisons
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        env:
+          ARCHIVE: ${{ steps.unpack.outputs.archive }}
+          ISOLATED: ${{ steps.isolated.outcome }}
+          IMPORTED: ${{ steps.imported.outcome }}
+        run: |
+          PYTHONPATH=tools python3 - >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, os
+          from pathlib import Path
+          from test_seed_parity import parity_summary
+          print("## Installed compiler parity")
+          print(f'Archive SHA-256 `{os.environ["ARCHIVE"]}`')
+          for title, result, filename in (
+              ("Isolated sources", "ISOLATED", "check-parity.json"),
+              ("Imported graphs", "IMPORTED", "import-parity.json"),
+          ):
+              print(f'\n### {title} · {os.environ[result]}\n')
+              path = Path("build") / filename
+              if path.is_file():
+                  print(parity_summary(json.loads(path.read_bytes())))
+              else:
+                  print("No comparison report was produced. See the step log.")
+          PY
 
       # The worker suite alone takes over 12 minutes. Use the parity
       # checkout's verified stages while the other job runs offline audits.

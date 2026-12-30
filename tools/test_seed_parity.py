@@ -959,6 +959,43 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     return report
 
 
+def parity_summary(report):
+    """Render a completed CI comparison without including fixture text."""
+    digest = report["corpusSHA256"]
+    if not re.fullmatch("[0-9a-f]{64}", digest):
+        raise ValueError("Invalid corpus SHA-256")
+
+    def count(section, key):
+        return int(report[section].get(key, 0))
+
+    def outcomes(section, prefix):
+        return f'{count(section, prefix + "Result"):,} / {count(section, prefix + "Trap"):,}'
+
+    return "\n".join((
+        f'{int(report["inputs"]):,} inputs · {count("counts", "accepted"):,} accepted · '
+        f'{count("counts", "rejected"):,} rejected · {len(report["gaps"])} check differences',
+        "",
+        f'{len(report["messageDifferences"])} primary message differences · '
+        f'{len(report["secondaryDifferences"])} secondary diagnostic differences',
+        "",
+        "| Execution | Synchronous results / traps | Async results / traps |",
+        "|---|---:|---:|",
+        f'| Interpreter | {count("vm", "matchedResult") + count("vm", "matchedResultWithExplicitFuel"):,} / '
+        f'{count("vm", "matchedTrap"):,} | {outcomes("async", "matched")} |',
+        f'| Native O0 | {outcomes("nativeO0", "matched")} | {outcomes("async", "debug")} |',
+        f'| Native O2 | {outcomes("nativeO2", "matched")} | {outcomes("async", "native")} |',
+        "",
+        f'Excluded unbounded loops across both native levels · '
+        f'{count("nativeO2", "unboundedLoopExcluded")} synchronous · '
+        f'{count("async", "unboundedLoopExcluded")} async',
+        "",
+        f'Explicit adapters required · {count("llvm", "explicitAdapter")} main · '
+        f'{count("libraryLLVM", "explicitAdapter")} library · {count("async", "explicitAdapter")} async',
+        "",
+        f'Corpus SHA-256 `{digest}`',
+    ))
+
+
 def require_parity(report):
     """Require an exact comparison even without an earlier release report."""
     if report["gaps"]:

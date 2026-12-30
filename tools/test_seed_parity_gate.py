@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import unittest
 
-from test_seed_parity import ARRAY_PARAMETERS, accessor_library, combined_variants, require_parity, sources
+from test_seed_parity import ARRAY_PARAMETERS, accessor_library, combined_variants, parity_summary, require_parity, sources
 from test_seed_parity import compare_vm, compare_tasks, compare_native
 from test_seed_parity import check, enforce_baseline, import_cases, isolated_files, TREES, symbol_rows
 
@@ -17,6 +17,24 @@ IMPORTS = json.loads((DOCS / "import-parity.json").read_bytes())
 
 
 class ParityGate(unittest.TestCase):
+    def test_summary_separates_results_traps_and_exclusions(self):
+        for baseline in (LITERALS, IMPORTS):
+            report = deepcopy(baseline)
+            report["vm"] = dict(matchedResult=5, matchedResultWithExplicitFuel=1, matchedTrap=2)
+            report["async"] = dict(matchedResult=7, matchedTrap=1, debugResult=4, debugTrap=3,
+                                   nativeResult=8, nativeTrap=0, unboundedLoopExcluded=2)
+            report["gaps"] = [{"origin": "untrusted fixture text"}]
+            summary = parity_summary(report)
+            self.assertIn("| Interpreter | 6 / 2 | 7 / 1 |", summary)
+            self.assertIn(" | 4 / 3 |", summary)
+            self.assertIn(" | 8 / 0 |", summary)
+            self.assertIn("2 async", summary)
+            self.assertNotIn("untrusted", summary)
+            self.assertIn(report["corpusSHA256"], summary)
+            report["corpusSHA256"] = "invalid"
+            with self.assertRaises(ValueError):
+                parity_summary(report)
+
     def test_timeout_has_fixture_identity(self):
         # A hung reference engine is a failure, never a new corpus exclusion.
         with patch("test_seed_parity.subprocess.run") as run:
