@@ -21109,7 +21109,8 @@ bool tlsNamed() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==13 || tlsNamedService
 bool tlsMutual() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==11 || tlsNamed(); }
 bool tlsInbound() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==8 || tlsServe() || tlsMutual(); }
 bool tlsIdentity() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==12; }
-bool tlsOutbound() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==3 || tlsIdentity(); }
+bool tlsCrl() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==15; }
+bool tlsOutbound() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==3 || tlsIdentity() || tlsCrl(); }
 
 bool tlsSignature(i32 s, i32 count, i32 a, i32 b, i32 c) {
     // One TLS profile per executable. A remote client cannot introduce
@@ -21133,6 +21134,7 @@ bool tlsSignature(i32 s, i32 count, i32 a, i32 b, i32 c) {
         return true;
     }
     i32 profile=0;
+    if (/* dial_crl */ a==100105097 && b==108095099 && c==114108000) { profile=15; }
     if (/* mtls */ a==109116108 && b==115000000 && c==0) { profile=11; }
     if (/* mtls_dial */ a==109116108 && b==115095100 && c==105097108) { profile=12; }
     if (/* mtls_name */ a==109116108 && b==115095110 && c==97109101) { profile=13; }
@@ -21146,7 +21148,7 @@ bool tlsSignature(i32 s, i32 count, i32 a, i32 b, i32 c) {
     }
     bool inbound=a==97100109 && b==105116000 && c==0; // admit
     if (inbound || (/* dial */ a==100105097 && b==108000000 && c==0)) {
-        if (count!=2 || tlsServe() || tlsMutual() || tlsIdentity() || io_get(NATIVE_NAMES,TOKEN_LIMIT)==4 ||
+        if (count!=2 || tlsServe() || tlsMutual() || tlsIdentity() || tlsCrl() || io_get(NATIVE_NAMES,TOKEN_LIMIT)==4 ||
             (inbound && tlsOutbound()) || (!inbound && tlsInbound())) { return false; }
         i32 first=firstType(s);
         if (namedType(first)!=I64 || namedType(nextType(first))!=I64) { return false; }
@@ -64718,7 +64720,11 @@ void irPeerAdapter() {
     if (tlsInbound()) { irTlsListenerOption(); } else {
     if (dnsProfile()) { irDnsOption(); } else {
     if (tlsMode()) {
-        if (tlsIdentity()) {
+        if (tlsCrl()) {
+    //|@peer_option = private constant [15 x i8] c"--tls-peer-crl\00"
+    irTail(8426903063984357377,12968655750796260201,8655976972309280661,7814920925278199251);
+    irTail(8242481978657484147,43535129708,0,0);
+        } else { if (tlsIdentity()) {
     //|@peer_option = private constant [12 x i8] c"--mtls-peer\00"
     irTail(8426903063984357377,12968655750796260201,8655973673774397333,8389411352744648147);
     irTail(16527278682263090028,2594,0,0);
@@ -64726,7 +64732,7 @@ void irPeerAdapter() {
     //|@peer_option = private constant [11 x i8] c"--tls-peer\00"
     irTail(8426903063984357377,12968655750796260201,8655972574262769557,7814920925278199251);
     irTail(2514517879642140019,10,0,0);
-        }
+        } }
     } else {
         if (tcpInbound()) {
     //|@peer_option = private constant [13 x i8] c"--tcp-listen\00"
@@ -64809,7 +64815,11 @@ void irPeerAdapter() {
     if (serveProfile() || tcpInbound() || tlsInbound()) { irIncomingStream(); return; }
     if (udpProfile()) { irUdpPeer(); return; }
     if (tlsMode()) {
-        if (tlsIdentity()) {
+        if (tlsCrl()) {
+    //|define internal i64 @c100_import_linux_dial_crl(i64 %until, i64 %timer) {
+    irTail(10414284422986253057,8405869101509325155,7594299842627005535,16105116824833843083);
+    irTail(12712933273386117492,175841321,0,0);
+        } else { if (tlsIdentity()) {
     //|define internal i64 @c100_import_linux_mtls_dial(i64 %until, i64 %timer) {
     irTail(10414284422986253057,8405869101509325155,8389466651834608735,9286012766456345452);
     irTail(7883961013964993759,45015378352,0,0);
@@ -64817,7 +64827,7 @@ void irPeerAdapter() {
     //|define internal i64 @c100_import_linux_dial(i64 %until, i64 %timer) {
     irTail(10414284422986253057,8405869101509325155,7594299842627005535,14225861273643441803);
     irTail(755232725940398452,0,0,0);
-        }
+        } }
     } else {
     //|define internal i64 @c100_import_linux_peer(i64 %until, i64 %timer) {
     irTail(10414284422986253057,8405869101509325155,7309447166195821663,14225861273643441840);
@@ -71335,7 +71345,196 @@ frame:
     irTail(2685,0,0,0);
 }
 
+void irCrlPolicy() {
+    //+crls
+    /*~
+define internal i1 @revok208(i32 %depth, i64 %p44935~:FA8, ptr~:F;41~:FA4~:FA7) "no-builtins" {
+entry:
+  br label %frame
+body:
+%next = add ~<AA1
+%x30537 = icmp ult~:ZB512
+br i1 ~:b<,~;X=b30538~:HC9
+~:@;:
+call void @guard(i1 false,~;X:11~:A;220392~:E>753)
+unreachable
+~;H:8:
+%ou~<x:lloca i1
+store~>s@5~>Y<v~:F:
+~:XE~?R=~:X:8
+~:X;~:K:p4~?d@v~:F:
+~:XE~?v=~:X:4
+~:XE7~:XA7
+~>b:43 = load i6~:xA35
+~:Y;4 = or i64 0, 0
+~:O;5~@A=eq~:T:~:O;3,~:B<4
+~@E@45~?vB4~@TC46
+~:@:7:
+~BL?~:K:9
+~:@:6:
+~;@:50~<cL8
+~:Y;1~<cC
+~:O;2~<cI50~<c<51
+~;oD8
+~:@;:
+~:RD9
+~:@;:
+~:s;3 = phi i1 [~;F;45,~:e<7 ],~:O=52~:O=8 ]
+~>Q@53~>BB5~>`C54
+~:@:5:
+~<BC57
+~:@:4:
+~;@;8~>Q=ptr~>Q@41
+~:Y;9~:Y=~>qD5
+~:Y:60 = ~F@:i32~<S<~J><next~Ip<~:P:9)
+~:B:6~?d=32 0, 1
+~:O;~?d>ne~:T:~:O;~?d=61
+~=BD6
+~:@;:
+~:RD7
+~:@;:
+~:s;~?dG53~?N<55~?d@6~?d=56 ]
+~?d@6~?dC40~:HC1
+~:@:0:
+~:g;~Em=1 0, 0
+~GA;~;E>~?>=out
+~<r?post
+~;@:1:
+~:P?~:K:2
+~:@;:
+~;;;~@kM4
+~:Y;~@kM8
+~:Y:70~<Y<~Ec;12
+~:P;1~ABF6~ABK69~:F@70)
+~:B;2~;P<~AO<
+~:O;3~AOI71~AO<72
+~?a@7~?aC6~ELC66
+~:@:5:
+~:g;~?aC
+~?aC7~=t=out
+~?J?post
+~;@:6:
+~:P?~:K:7
+~:@;:
+~;;;5~?A=~?aD7
+~:Y;6~:Y=~?aE
+~:Y;7~?J>~>f>5~?JJ76)
+~<w<~:L>~OgA89
+~:N;~As>~;kC89
+~:Y;9~>K<~AS;4
+~:O:81~@<A~;Z>9, 0
+~?v@81~?gB82~:HC3
+~:@;:
+~=L:~UmO~U`@00~:E@7)
+~Ul@
+~;G:2:
+~;u;0 = udiv~<Y@8~B\=9
+~:A:8~Ah=~=V<
+~:O;6~=VI84, 0
+~=VA6~=GC~S>C88
+~:@;:
+~=Vl9)
+~=V@
+~;G:7:
+~;u;5 = urem~<Y@~MO=84
+~:A;~@sC3
+~:O:90~=V=~SwA85~:v=9
+~=\@9~LOC9~AHC92
+~:@;:
+~EoC94
+~:@:1:
+~;@;5~C]M
+~:Y;6~<cB2
+~:O;8~<c=~@@A96, 0
+~<]A~_BC99~:HA600
+~:@;:
+~@@_16~:E?23)
+~@@@
+~;];:
+~;u;7 ~C]E9~?C=96
+%x30601~=VC
+~:O;~M=B~:v<601, 0
+~=V?60~LwB604~:HC5
+~:@;:
+~=Vl5)
+~=V@
+~;G:4:
+~;u;2 ~C]E97~=V;601
+~:A;~@sC0
+~:O;7~=V=~C]@602~:v=6
+~BiD3
+~:@;:
+~:RD4
+~:@;:
+~:s;8~WpF90~WZ<92~Wp?607~:O=3 ]
+~?JA~BgB60~BgC10
+~:@;:
+~<BB612
+b~:h::
+~;@:13~EKM
+~:Y;~KRC2097152
+~:U;6~>W=~AtA14, 0
+~<c@1~KXB61~KXB618
+~:@;:
+~At_3~:E@45)
+~At@
+~;G:7:
+~;u;5 ~EQD613~@w<14
+~:A;~KXC2
+~:O:21~=VJ9, 0
+~=V@2~KCB62~RRB623
+~:@;:
+~=Vl7)
+~=V@
+~;G:2:
+~;u;0 ~EQD61~Hn<619
+~:A:2~@yC0
+~:O;5~=V=~EQA20~:v<24
+~BoD1
+~:@;:
+~:RD2
+~:@;:
+~:s;6~EQE~Db:~:e;0~EQ@25~:O=1 ]
+~YY<~?M=6~DB<out
+~;i?post
+post:
+%answer~Dt>~pu=out
+ret~;C:~:\;
+~v;::
+~EN<~ry@64
+~:N:47~:N?ptr
+~:N;4~:NB
+~:N;1~:NB
+~:N:38~:N?i64
+~:N;5~:NB
+~=>?body
+}
+    |*/
+    irWide(10418225072660202241,10139353390726765194,3778737139784663936,11977330923645647156,302874789527422722,3273956546969155335,2482493246390498658,13376105983089736480,7130444375332919584,8416785861503968367,17834906546113649289,8419677869268827941,11436058039467446020,14303322218398701439,8460011507592560394,8325860624583517377,3657534437178092645,3965422986142625842,7019078319017046837,8008985377665367906,10691936518656324725,249570087108861962,736356149381563911,3751782984030669280,519057467293828855,9161740248580110113,6376856618722058844,2726791242611861385,9200385095665014911,11225080901429494360,2356967853905331327,2711662301551230873,4107596462450695039,146651684138003202,10694193622715466487,2361996916213907690);
+    irWide(9200392791448584797,80603440830292161,1466061479056099687,10139385617767771137,12130586082367401600,9381212048632413989,9586091462902425346,5585877911556134592,9584996462058439943,14170297006035016542,185957693351994785,8462165119585935574,9154293498442089076,3792600919942697902,374415693914478082,1130967692015522991,80889438497763586,9513396283425144196,149656454016604215,4043391719082811432,193096287974459705,6160835665449998790,224996911050250114,505781606595609274,9895956184518899504,9161744423249339509,1611445475884474204,7893223556202978561,6703708649284599727,147798577425744435,77610141085402697,10881012908123173620,12539170567133345329,80886677240086813,717762424163141726,1637312464436189174);
+    irBlob(1172608273445417219,220033715825733891,2594663977763956465,14628007377995512112,3748970215087210783,2954958566498224649,152901785065685279,2028873964968877864,293691099021584386,8338174611026833533,11443671957298655351,11629722533725080834);
+    irTail(9706952696409492773,14487520586928882442,1382901958376164869,3690701076688997889);
+    irTail(7712145496953717813,687370,0,0);
+    irTlsVerifyMode();
+    //|declare ptr @SSL_CTX_get0_param(ptr)
+    //|declare i32 @X509_VERIFY_PARAM_set_flags(ptr, i64)
+    //|declare i64 @X509_VERIFY_PARAM_get_flags(ptr)
+    //|define internal i32 @crl_enable(i32 %depth, i64 %settings, i64 %flags) {
+    //|  %params = inttoptr i64 %settings to ptr
+    //|  %ok = call i32 @X509_VERIFY_PARAM_set_flags(ptr %params, i64 %flags)
+    //|  ret i32 %ok
+    //|}
+    //|define internal i64 @crl_active(i32 %depth, i64 %settings) {
+    //|  %params = inttoptr i64 %settings to ptr
+    //|  %mask = call i64 @X509_VERIFY_PARAM_get_flags(ptr %params)
+    //|  ret i64 %mask
+    //|}
+    irBlob(6021534298747266049,16600083870441753683,12167720559872859952,4120852313542629122,6870599987257235039,13651359680903135568,257510516930340447,2379279536880256546,10416536222799938472,13790692350385484387,14224747450714852534,199692647230913907);
+    irBlob(7999104367248550180,337638964618766963,13903604955028725787,3748116632392499486,9010281889632109315,8414531716184277770,172826865856222660,14051547223675989350,7770237334203164422,687370,0,0);
+}
+
 void irDialAdapter() {
+    if (tlsCrl()) { irCrlPolicy(); }
     if (tlsIdentity()) { irDialCredentials(); }
     //|@dial_host = internal global ptr null
     //|define internal i64 @dial_word(i32 %depth, i64 %address, i64 %index) {
@@ -71402,7 +71601,17 @@ void irDialAdapter() {
     irBlob(15674929631817991937,2336179177134847126,7249882348119557849,3996020471376155840,7476473666906928690,7594404274524767587,8317150971625103243,7597677486211424863,10045763398446310768,11186381580981860969,11124624954100593507,13865848261917082378);
     irBlob(7810190990158106825,7237118289000780393,10433081173890017320,6870333879892071251,17413288235432895854,7017547215677849801,11674948048322594570,18119280320800036866,735106449433536201,11345594984530273159,10718700817797810804,3762812053701288848);
     irTail(243585553638013443,721547601256213581,2828367237,0);
-    if (tlsIdentity()) {
+    if (tlsCrl()) {
+    //|  br i1 %ready, label %revocation, label %bad
+    //|revocation:
+    //|  %params = call ptr @SSL_CTX_get0_param(ptr %client)
+    //|  %settings = ptrtoint ptr %params to i64
+    //|  %enabled = call i1 @revok208(i32 0, i64 %handle, i64 %settings, ptr @tls_verify_mode, ptr @crl_enable, ptr @crl_active)
+    //|  br i1 %enabled, label %done, label %bad
+    irBlob(15747569993640494849,764031507662224227,7881793511931054596,6866955150209695859,170909076863603779,9775294341439552531,9838521749710617971,2317950284882810585,7809912045902137049,3633237813070446770,7549493266714343472,8412212851518694583);
+    irTail(8747795532834894700,7814417974415027551,14269941014824329311,7249457310650123380);
+    irTail(2298635699,0,0,0);
+    } else { if (tlsIdentity()) {
     //|  br i1 %ready, label %identity, label %bad
     //|identity:
     //|  %matched = call i1 @dial_credentials(i64 1, i64 %handle, ptr %stack)
@@ -71412,7 +71621,7 @@ void irDialAdapter() {
     } else {
     //|  br i1 %ready, label %done, label %bad
     irTail(12926627777046300417,45539826533,0,0);
-    }
+    } }
     //|done:
     //|  ret void
     //|bad:

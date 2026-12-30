@@ -5466,6 +5466,19 @@ usize cpuRows(CpuRead read) {
     return 0;
 }
 
+// Require a current signed CRL at every chain depth. Add CRL_CHECK (4)
+// and CRL_CHECK_ALL (8), then read back the effective flags. Reject
+// USE_CHECK_TIME (2) and NO_CHECK_TIME (2097152) on this fresh context.
+type ApplyCrlFlags = fn(usize params,usize flags)->i32;
+type ReadCrlFlags = fn(usize params)->usize;
+bool tlsPeerRevocation(usize client,usize params,CheckTlsKey verifyMode,
+                       ApplyCrlFlags enable,ReadCrlFlags inspect) {
+    if (client==0 || params==0 || verifyMode(client)!=1) { return false; }
+    if (enable(params,12)!=1) { return false; }
+    usize flags=inspect(params);
+    return flags/4%4==3 && flags/2%2==0 && flags/2097152%2==0;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -5930,6 +5943,7 @@ void emit(i32 size) {
 // @targs204 selects threaded task and lock profiles.
 // @trace206 and @trace207 validate CPU scheduler events and framing.
 // @allow205 restricts an authenticated TLS client by its DNS SAN.
+// @revok208 requires offline CRL verification for a pinned TLS peer.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -6123,6 +6137,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+thop\n */ 752223632187141935)) { return 153; }
     if (bytesAt(p+4,/* //+cnam\n */ 751363839578812207)) { return 154; }
     if (bytesAt(p+4,/* //+tlog\n */ 749690374576615215)) { return 155; }
+    if (bytesAt(p+4,/* //+crls\n */ 753064801246850863)) { return 156; }
     return 0;
 }
 
@@ -6345,6 +6360,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==205) { ints=2; limit=5; }
     if (index==206) { ints=8; limit=9; }
     if (index==207) { ints=0; limit=1; }
+    if (index==208) { ints=2; limit=5; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -6631,6 +6647,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==153) { first=204; limit=205; prefix=495656788340; }
     if (policy==154) { first=205; limit=206; prefix=512970484833; }
     if (policy==155) { first=206; limit=208; prefix=435459027572; }
+    if (policy==156) { first=208; limit=209; prefix=461431530866; }
     return policyBodies(p,first,limit,prefix,starts);
 }
 
@@ -6678,7 +6695,7 @@ i32 policyBodies(i32 p,i32 first,i32 limit,u64 prefix,slice_mut<i32> starts) {
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79 || index==142 || index==172 || index==177;
         i32 calls=0;
-        if (index>=36 && index<=207) {
+        if (index>=36 && index<=208) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -6955,9 +6972,9 @@ i32 readShort(i32 p,i32 limit) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && io_mode()!=2 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[155] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[156] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[209] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    i32[210] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -7058,7 +7075,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=155)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=156)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

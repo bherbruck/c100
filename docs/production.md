@@ -275,6 +275,11 @@ both optimization settings. Keep timing separate from CI correctness.
   against an exact numeric endpoint, DNS SAN and explicit trust file.
   Exercise both address families offline through the installed `run`
   command and directly built executables.
+- [x] Require [offline revocation checks](seed-tls.md#offline-revocation-checks)
+  on a dedicated pinned outbound TLS grant. Verify the leaf and
+  intermediate certificates against signed CRLs and test missing,
+  stale and invalid lists. Online status, automatic refresh and
+  revocation on mutual TLS grants remain open.
 - [x] Accept [one inbound TLS 1.3 connection](seed-tls.md#inbound-tls-listener)
   on a numeric IPv4 or IPv6 endpoint with an explicit server chain and
   matching key. Test split transfers, handshake failure, cancellation

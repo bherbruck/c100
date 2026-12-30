@@ -12,11 +12,11 @@ help_text() {
         'c100 --help | --version' \
         'c100 ci [--plan] [--opt 2]' \
         'c100 build --project DIR --linux-loopback-tls [--locked DIR] [--opt 0|2] -o FILE' \
-        'c100 run --project DIR --linux-loopback-tls (--tls CA CHAIN KEY | --tls-peer CA HOST PIN | --mtls-peer CA HOST PIN CHAIN KEY | --tls-listen CHAIN KEY PIN | --mtls-listen CHAIN KEY CA PIN | --mtls-name CHAIN KEY CA NAME PIN | --mtls-serve CHAIN KEY CA NAME PIN COUNT | --tls-serve CHAIN KEY PIN COUNT) [--locked DIR] [--opt 0|2]' \
+        'c100 run --project DIR --linux-loopback-tls (--tls CA CHAIN KEY | --tls-peer CA HOST PIN | --tls-peer-crl BUNDLE HOST PIN | --mtls-peer CA HOST PIN CHAIN KEY | --tls-listen CHAIN KEY PIN | --mtls-listen CHAIN KEY CA PIN | --mtls-name CHAIN KEY CA NAME PIN | --mtls-serve CHAIN KEY CA NAME PIN COUNT | --tls-serve CHAIN KEY PIN COUNT) [--locked DIR] [--opt 0|2]' \
         'c100 build|run --project DIR --linux-loopback [--locked DIR] [--opt 0|2] (build requires -o FILE, run accepts --input-file PATH or --tcp-peer PIN or --udp-peer PIN or --tcp-listen PIN or --tcp-serve PIN COUNT or --dns-query PIN HOST A|AAAA)' \
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH or --tcp-peer PIN or --udp-peer PIN or --tcp-listen PIN or --tcp-serve PIN COUNT or --dns-query PIN HOST A|AAAA)' \
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
-        'c100 run FILE --linux-loopback-tls (--tls CA CHAIN KEY | --tls-peer CA HOST PIN | --mtls-peer CA HOST PIN CHAIN KEY | --tls-listen CHAIN KEY PIN | --mtls-listen CHAIN KEY CA PIN | --mtls-name CHAIN KEY CA NAME PIN | --mtls-serve CHAIN KEY CA NAME PIN COUNT | --tls-serve CHAIN KEY PIN COUNT) [--root DIR] [--locked PIN] [--opt 0|2]' \
+        'c100 run FILE --linux-loopback-tls (--tls CA CHAIN KEY | --tls-peer CA HOST PIN | --tls-peer-crl BUNDLE HOST PIN | --mtls-peer CA HOST PIN CHAIN KEY | --tls-listen CHAIN KEY PIN | --mtls-listen CHAIN KEY CA PIN | --mtls-name CHAIN KEY CA NAME PIN | --mtls-serve CHAIN KEY CA NAME PIN COUNT | --tls-serve CHAIN KEY PIN COUNT) [--root DIR] [--locked PIN] [--opt 0|2]' \
         'c100 check --project DIR [--entry [--json] [--async NAME] [--require-cert NAME[@RULE] CERT]...] [--locked DIR]' \
         'c100 lock --project DIR [--entry [--c-api | --async NAME | --linux-loopback | --linux-loopback-tls]] (-o NEW_DIR | --verify DIR)' \
         'c100 interpret --project DIR [--locked DIR] [--async NAME [--input-hex HEX]]' \
@@ -404,7 +404,7 @@ directory_names() {
 project= pins= entries= proof_task= proof_ms= manifest_route= lock_task= thread_task=
 lock_writer=--lock-project project_lowering= core_receipt=
 trace_seed=0 trace_steps=10000
-task= inputmode=0 script= runtime_arg= grant= peer_slot= listen_slot= serve_slot= udp_slot= dns_slot= tls_peer_slot= tls_client= tls_listen_slot= tls_mutual= tls_named= tls_batch= tls_ca= tls_chain= tls_key=
+task= inputmode=0 script= runtime_arg= grant= peer_slot= listen_slot= serve_slot= udp_slot= dns_slot= tls_peer_slot= tls_crl= tls_client= tls_listen_slot= tls_mutual= tls_named= tls_batch= tls_ca= tls_chain= tls_key=
 adapter= foreign_source= declarations= strict_certificate=
 native_cache= cache_result= cache_path= proof_target= certificate=
 # C100 assigns each optional argument a role before executable actions.
@@ -451,7 +451,8 @@ while :; do
         lock_writer=--linux-loopback-tls-lock
         continue
     fi
-    if [ "$role" = 313 ] || [ "$role" = 321 ]; then
+    if [ "$role" = 313 ] || [ "$role" = 321 ] || [ "$role" = 326 ]; then
+        if [ "$role" = 326 ]; then tls_crl=1; fi
         if [ "$role" = 321 ]; then
             [ "$((slot+4))" -le "$argc" ] || fail 'incomplete mutual TLS peer grant'
             tls_client=1
@@ -2466,6 +2467,8 @@ perform() {
                     shift "$((tls_peer_slot-1))"
                     if [ -n "$tls_client" ]; then
                         "$work/product" --mtls-peer "$1" "$2" "$3" "$4" "$5"
+                    elif [ -n "$tls_crl" ]; then
+                        "$work/product" --tls-peer-crl "$1" "$2" "$3"
                     else
                         "$work/product" --tls-peer "$1" "$2" "$3"
                     fi

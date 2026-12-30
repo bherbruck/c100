@@ -257,6 +257,66 @@ i32 want_direction(i64 status) {
     return source
 
 
+def crl_bundles(folder):
+    # Trust only the root. In the two-level cases the server supplies
+    # the intermediate and the bundle supplies both issuers' signed CRLs.
+    def issue(*args):
+        subprocess.run([shutil.which("openssl"), *args], cwd=folder, check=True,
+                       capture_output=True, timeout=10)
+
+    def sign(csr, cert, ca, serial, extensions):
+        (folder/"extensions").write_text(extensions)
+        issue("x509", "-req", "-in", csr+".csr", "-CA", ca+".pem", "-CAkey", ca+".key",
+              "-set_serial", str(serial), "-days", "1", "-extfile", "extensions", "-out", cert+".pem")
+
+    def pem(name):
+        return (folder/(name+".pem")).read_bytes()
+
+    def bundle(label, *parts):
+        (folder/(label+".pem")).write_bytes(pem("root")+b"".join(pem(n) for n in parts))
+
+    def list_for(name, ca="root", revoked=None, dates=()):
+        (folder/"index").write_text("")
+        (folder/"ca.cnf").write_text(f"""[ca]
+default_ca=authority
+[authority]
+database=index
+certificate={ca}.pem
+private_key={ca}.key
+default_md=sha256
+default_crl_days=1
+""")
+        if revoked:
+            issue("ca", "-config", "ca.cnf", "-revoke", revoked+".pem", "-batch")
+        issue("ca", "-config", "ca.cnf", "-gencrl", "-out", name+".pem", *dates)
+
+    issue("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+          "-subj", "/CN=Intermediate", "-keyout", "inter.key", "-out", "inter.csr")
+    sign("inter", "inter", "root", 21, "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n")
+    sign("leaf", "child", "inter", 22, "basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"
+                                        "subjectAltName=DNS:other.test\n")
+    (folder/"chain.pem").write_bytes(pem("child")+pem("inter"))
+    list_for("clean")
+    list_for("old", dates=("-crl_lastupdate", "20000101000000Z", "-crl_nextupdate", "20000102000000Z"))
+    list_for("future", dates=("-crl_lastupdate", "20990101000000Z", "-crl_nextupdate", "20990102000000Z"))
+    issue("crl", "-in", "clean.pem", "-badsig", "-out", "bad-signature.pem")
+    list_for("foreign", "other")
+    list_for("leaf-revoked", revoked="wrong")
+    list_for("ca-revoked", revoked="inter")
+    list_for("sub", "inter")
+    list_for("sub-revoked", "inter", revoked="child")
+    bundle("current", "clean")
+    bundle("expired", "old")
+    bundle("early", "future")
+    bundle("invalid-crl", "bad-signature")
+    bundle("mismatch", "foreign")
+    bundle("revoked", "leaf-revoked")
+    bundle("chain-good", "clean", "sub")
+    bundle("chain-bad", "ca-revoked", "sub")
+    bundle("chain-leaf", "clean", "sub-revoked")
+    bundle("chain-missing", "sub")
+
+
 def credentials(folder):
     openssl = shutil.which("openssl")
     assert openssl, "OpenSSL 3 is required for disposable local test certificates"
@@ -438,17 +498,17 @@ i32 main() {
         run(build(folder, "step", module + EVENT_LOG, level, tools), args=())
 
 
-def peer_cli_cases(cli, folder, tools, source, exercise, mutual=False):
+def peer_cli_cases(cli, folder, tools, source, exercise, mutual=False, crl=False):
     planner = cli.with_name("c100-plan")
-    label = "mutual-client" if mutual else "client"
+    label = "mutual-client" if mutual else "offline-crl" if crl else "client"
     root = folder / (label+" $root")
     root.mkdir()
     entry = root / "main.c100"
     entry.write_bytes(source)
     lock, pins = folder / (label+".lock"), folder / (label+" pins")
     ca = "trust $file.pem"
-    shutil.copyfile(folder/"root.pem", folder/ca)
-    flag = "--mtls-peer" if mutual else "--tls-peer"
+    shutil.copyfile(folder/("current.pem" if crl else "root.pem"), folder/ca)
+    flag = "--mtls-peer" if mutual else "--tls-peer-crl" if crl else "--tls-peer"
     identity = ("client $chain", "client $key") if mutual else ()
     if mutual:
         shutil.copyfile(folder/"clientAuth.pem", folder/identity[0])
@@ -467,15 +527,16 @@ def peer_cli_cases(cli, folder, tools, source, exercise, mutual=False):
         assert not list(folder.glob(".c100.*"))
         return proc.stderr
 
+    role = b"326" if crl else b"313"
     # Only the index of the CA path goes in the plan. The validated
     # hostname and endpoint occupy the next two original argv positions.
     project = ("--project", root)
-    plan(["run", entry, *grant, MODE], b"9 0 0 0 321:4 291 43 8 46 12" if mutual else b"7 0 0 0 313:4 291 43 8 46 12")
+    plan(["run", entry, *grant, MODE], b"9 0 0 0 321:4 291 43 8 46 12" if mutual else b"7 0 0 0 "+role+b":4 291 43 8 46 12")
     plan(["run", *project, MODE, *grant, "--locked", pins, "--opt", "2"],
-         b"14 3 12 0 44:0 321:6 61 290 43 9 46 12" if mutual else b"12 3 10 0 44:0 313:6 61 290 43 9 46 12")
+         b"14 3 12 0 44:0 321:6 61 290 43 9 46 12" if mutual else b"12 3 10 0 44:0 "+role+b":6 61 290 43 9 46 12")
     max_host = ".".join(["a"*63]*3+["a"*61])
     plan(["run", entry, MODE, flag, ca, max_host, "6:"+"0"*31+"1:65535", *identity],
-         b"9 0 0 0 321:5 291 43 8 46 12" if mutual else b"7 0 0 0 313:5 291 43 8 46 12")
+         b"9 0 0 0 321:5 291 43 8 46 12" if mutual else b"7 0 0 0 "+role+b":5 291 43 8 46 12")
     for selection in ((entry,), project):
         for args in (["build", *selection, MODE, *grant, "-o", "out"],
                      ["lock", *selection, MODE, *grant, "-o", "out"],
@@ -490,6 +551,7 @@ def peer_cli_cases(cli, folder, tools, source, exercise, mutual=False):
                     plan(["run", *selection, MODE, *words])
         for more in (grant, LAUNCH, ("--input-file", "f"), ("--input-tcp", "4"),
                      ("--mtls-peer", *grant[1:4], "chain", "key"), ("--tls-peer", *grant[1:4]),
+                     ("--tls-peer-crl", *grant[1:4]),
                      ("--mtls-listen", "chain", "key", ca, grant[3]), ("--tls-listen", "chain", "key", grant[3]),
                      ("--tls-serve", "chain", "key", grant[3], "2"), ("--tcp-peer", grant[3]),
                      ("--tcp-listen", grant[3]), ("--tcp-serve", grant[3], "2"), ("--udp-peer", grant[3]),
@@ -515,7 +577,12 @@ def peer_cli_cases(cli, folder, tools, source, exercise, mutual=False):
         base = ("run", *selection, MODE)
         # An ambient variable or the local server grant cannot authorize a dial.
         call(*base, "--locked", pin, status=2, tls_peer_slot="1", tls_client="1",
-             C100_TLS_PEER=grant[3], C100_MTLS_PEER=grant[3])
+             C100_TLS_PEER=grant[3], C100_MTLS_PEER=grant[3], tls_crl="1", C100_TLS_PEER_CRL=grant[3])
+        if crl:
+            call(*base, "--tls-peer", *grant[1:4], status=2)
+            exercise(cli, options=base, trust="revoked")
+        else:
+            call(*base, "--tls-peer-crl", *grant[1:4], status=2)
         call(*base, *LAUNCH, status=2)
         if mutual:
             call(*base, "--tls-peer", *grant[1:4], status=2)
@@ -1267,18 +1334,30 @@ def mutual_pair(folder, stream, tools, source, level, trace, named=False, batch=
     print("C100 mutual TLS peers passed IPv4, IPv6 and certificate rejection checks", flag, level)
 
 
-def client_only(folder, stream, tools, level, trace, cli=None, mutual=False):
+def client_only(folder, stream, tools, level, trace, cli=None, mutual=False, crl=False):
     # The shipped walkthrough is the exact application used in this test.
     source = (ROOT/"docs/seed-tls.md").read_bytes().split(b"\n```c100\nmodule client;", 1)[1]
     source = b"module client;"+source.split(b"\n```", 1)[0]+b"\n"
-    entry = b"linux_mtls_dial" if mutual else b"linux_dial"
+    entry = b"linux_mtls_dial" if mutual else b"linux_dial_crl" if crl else b"linux_dial"
     source = source.replace(b"linux_dial", entry)
     ir = project(stream, MODE+"-project", source)
     assert b"call ptr @TLS_server_method(" not in ir and b"@c100_import_linux_write" not in ir
     assert (b"@creds202" in ir)==mutual and (b"@SSL_get_signature_type_nid" in ir)==mutual
     assert (b"--mtls-peer" in ir)==mutual and (b"--tls-peer" in ir)!=mutual
+    assert (b"@revok208" in ir)==crl and (b"@X509_VERIFY_PARAM_set_flags" in ir)==crl
+    if crl:
+        signature = b"#extern_c i64 linux_dial_crl(i64 until,i64 timer);"
+        core = b"module revocation; "+signature+b" i32 main(){return 0;}"
+        assert command([stream, "--linux-loopback"], core, status=1).startswith(b"E0400")
+        for bad in (b"u64 until,i64 timer", b"i64 until", b"i64 until,i64 timer,i64 extra"):
+            wrong = core.replace(b"i64 until,i64 timer", bad)
+            assert command([stream, MODE], wrong, status=1).startswith(b"E0400")
+        for name in (b"dial", b"mtls_dial", b"admit", b"mtls_name", b"tls_next", b"mtls_next"):
+            other = signature.replace(b"dial_crl", name)
+            for body in (other+signature, signature+other):
+                assert command([stream, MODE], core.replace(signature, body), status=1).startswith(b"E0400")
     app = build(folder, "client", ir, level, tools)
-    flag = "--mtls-peer" if mutual else "--tls-peer"
+    flag = "--mtls-peer" if mutual else "--tls-peer-crl" if crl else "--tls-peer"
     identity = ("clientAuth.pem", "client.key") if mutual else ()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as unused:
         unused.bind(("127.0.0.2", 0))
@@ -1290,6 +1369,30 @@ def client_only(folder, stream, tools, level, trace, cli=None, mutual=False):
                      (flag, "root.pem", "site.test", loop, "extra"), (flag, "--tls", "site.test", loop),
                      (flag, "missing.pem", "site.test", loop), (flag, "root.pem", "site.test", "4:00000000:1")):
             run(app, (*args, *identity), 2)
+        if crl:
+            run(app, ("--tls-peer", "current.pem", "localhost", loop), 2)
+            failures = (
+                (b"call ptr @SSL_CTX_get0_param(ptr %client)", b"inttoptr i64 0 to ptr"),
+                (b"call i32 @SSL_CTX_get_verify_mode(ptr %context)", b"add i32 0, 0"),
+                (b"call i32 @X509_VERIFY_PARAM_set_flags(ptr %params, i64 %flags)", b"add i32 0, 0"),
+                # Refuse either missing CRL flag, a substituted verification
+                # time, or disabled freshness checks on the new context.
+                *((b"call i64 @X509_VERIFY_PARAM_get_flags(ptr %params)", b"add i64 0, "+str(n).encode())
+                  for n in (4, 8, 14, 2097164)))
+            for target, value in failures:
+                assert ir.count(target)==1
+                faulty = build(folder, "crl-start", lifecycle(ir.replace(target,value),0), level,tools)
+                args = (flag, "current.pem", "localhost", loop)
+                if trace:
+                    calls = folder/"crl-start.log"
+                    cmd = [shutil.which("strace"), "-qq", "-o", calls, "-e", "trace=network", faulty, *args]
+                    failed = subprocess.run(cmd, cwd=folder, env={"PATH": ""}, capture_output=True, timeout=8)
+                    assert (failed.returncode, failed.stdout, failed.stderr)==(2, b"", b"")
+                    assert "socket(" not in calls.read_text() and "connect(" not in calls.read_text()
+                else:
+                    run(faulty, args, 2)
+        else:
+            run(app, ("--tls-peer-crl", "current.pem", "localhost", loop, *identity), 2)
         basic = ("root.pem", "localhost", loop)
         if mutual:
             prefix = (flag, *basic)
@@ -1318,8 +1421,10 @@ def client_only(folder, stream, tools, level, trace, cli=None, mutual=False):
         else:
             run(app, ("--mtls-peer", *basic, "clientAuth.pem", "client.key"), 2)
 
-    def exercise(exe, cert="wrong", host="other.test", trust="root", ok=False, ipv6=False,
+    def exercise(exe, cert="wrong", host="other.test", trust=None, ok=False, ipv6=False,
                  legacy=False, stall=False, blocked=False, options=(), request=True, denied=False):
+        if trust is None:
+            trust = "current" if crl else "root"
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(folder/(cert+".pem"), folder/"leaf.key")
         if mutual:
@@ -1404,7 +1509,7 @@ def client_only(folder, stream, tools, level, trace, cli=None, mutual=False):
                 assert dial.count("close("+fd+")")==1 and "ping" not in dial and "PING" not in dial
 
     if cli:
-        peer_cli_cases(cli, folder, tools, source, exercise, mutual)
+        peer_cli_cases(cli, folder, tools, source, exercise, mutual, crl)
     exercise(app, ok=True)
     # Also check stream use after an authentication failure.
     repeated = source.replace(b"auto start=net.TlsControl", b"#check("+entry+b"(until,0)==-13); auto start=net.TlsControl")
@@ -1426,6 +1531,12 @@ def client_only(folder, stream, tools, level, trace, cli=None, mutual=False):
     exercise(probe, cert="cn", host="localhost")
     exercise(probe, cert="wildcard", host="node.site.test")
     exercise(probe, legacy=True)
+    if crl:
+        for trust in ("root", "revoked", "mismatch", "expired", "early", "invalid-crl"):
+            exercise(probe, trust=trust)
+        exercise(probe, cert="chain", trust="chain-good", ok=True)
+        for trust in ("chain-bad", "chain-leaf", "chain-missing", "current"):
+            exercise(probe, cert="chain", trust=trust)
     if mutual:
         # No client signature permits no application data, even if the
         # provider accepted the server chain and returned handshake success.
@@ -1803,6 +1914,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="C100 TLS ") as name:
         folder = Path(name)
         credentials(folder)
+        crl_bundles(folder)
         teardown_probe(folder, args.stream, tools)
         step_probe(folder, args.stream, tools)
         if args.cli:
@@ -1811,6 +1923,7 @@ def main():
             command([compile_module(folder, "scripted", scripted, level, tools)[1]])
             client_only(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None)
             client_only(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None, mutual=True)
+            client_only(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None, crl=True)
             server_only(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None)
             server_only(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None, mutual=True)
             server_only(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None, named=True)
