@@ -103,6 +103,8 @@
 - bench/fp-inputs.json
 - bench/fp-inputs.md
 - bench/fp-live.json
+- bench/fp-reductions.json
+- bench/fp-reductions.md
 - bench/fp-weights.json
 - bench/fp-weights.md
 - bench/fp_controls.py

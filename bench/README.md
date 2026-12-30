@@ -30,7 +30,9 @@ oracle and per-tool measurements. The [public geometry calls](geometry-staging.m
 measure strict loop lowering and the cost of staging borrowed views.
 The [strict numerical loops](fp-inputs.md)
 measure both precisions after an input call, with separate process and
-kernel CPU samples. The [indexed mesh study](mesh-views.md)
+kernel CPU samples. The [private reduction comparison](fp-reductions.md)
+measures the effect of delaying arithmetic NaN packing until the final
+bit check on the standalone C-import path. The [indexed mesh study](mesh-views.md)
 uses the installed compiler's public borrowed views to process 8,192
 triangles and verify every output word. The [process pool study](pool.md)
 compares warm and cold calls with serial and isolated execution.

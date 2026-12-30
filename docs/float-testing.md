@@ -90,14 +90,21 @@ public `build --c-imports` and `build --c-api` commands on Linux x86-64.
 It needs a C compiler for the trusted test adapter and caller. CI runs it
 in the foreign-code tests after the isolated package audit.
 
-The adapter selects 12 control-flow paths in each binary, first without
-changing the environment, then with x87 rounding changed, MXCSR rounding
-changed and sticky MXCSR flags set independently. Both rounding changes
-must trap at the first executed floating-point operation. The test derives
-the exact T0014 byte span from the source for branches, loop backedges,
-indirect callbacks, a call in the right operand and a shared postcondition.
-An earlier failed check must keep its T0003 span. Exits that skip every
+The adapter selects 21 control-flow paths in each binary. Six modes
+cover unchanged controls, x87 rounding, MXCSR rounding, sticky MXCSR
+flags, flush-to-zero and denormals-are-zero. Either rounding change or
+subnormal mode must trap at the first affected floating-point operation.
+The test derives the exact T0014 byte span from the source for branches,
+loop backedges, indirect callbacks, a call in the right operand and a
+shared postcondition. An earlier failed check must keep its T0003 span. Exits that skip every
 subsequent operation must succeed. Sticky flags alone must also succeed.
+
+A separate adapter checks the exact bits of binary32 and binary64
+loop results at the C boundary. Cases include signaling and quiet NaNs,
+negative zero, the smallest subnormal, a later payload written across a
+backedge, a second ordinary read, a borrow and a closure capture. The
+standalone checks also compare the deferral decisions for a file, a
+project and the same project with a verified lock.
 
 A C caller changes flush-to-zero between invocations of one exported
 function. An empty loop and a skipped branch still commit their writes.
