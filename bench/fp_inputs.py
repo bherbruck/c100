@@ -79,6 +79,8 @@ def measure(args, folder):
         variants.update(zip(("old-standalone", "old-cold"), args.before))
     if args.old_cold:
         variants["old-cold"] = args.old_cold
+    if args.old_standalone:
+        variants["old-standalone"] = args.old_standalone
     cc = os.getenv("CC", "cc")
     report = dict(cpu=args.cpu, iterations=N, rounds=args.rounds, clocks="microseconds",
                   versions={t: subprocess.check_output([t, "--version"], text=True).splitlines()[0]
@@ -144,6 +146,7 @@ if __name__ == "__main__":
     compare = parser.add_mutually_exclusive_group()
     compare.add_argument("--before", nargs=2, type=Path, metavar=("STANDALONE", "COLD"))
     compare.add_argument("--old-cold", type=Path, help="compare cold builds with one shared standalone")
+    compare.add_argument("--old-standalone", type=Path, help="compare standalone builds with one shared cold compiler")
     parser.add_argument("--launch", action="store_true",
                         help="omit the internal CPU timer, time only whole processes")
     parser.add_argument("--rounds", type=int, default=31)
